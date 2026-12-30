@@ -89,6 +89,8 @@ GIT_TEST_PROTOCOL_VERSION, else 2; receive-pack never uses version 2."
 (defun ngit-transport--parse-url (url)
   "Return (KIND . FIELDS) for supported URL."
   (cond
+   ((string-prefix-p "ext::" url)
+    (cons 'ext (list (substring url 5))))
    ((and (fboundp 'ngit-windows-p) (ngit-windows-p)
          (or (string-match-p "\\`[A-Za-z]:[/\\\\]" url)
              (string-prefix-p "\\\\" url)))
@@ -420,8 +422,20 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
 (defun ngit-transport--protocol (url)
   "Return the protocol name that URL is checked under."
   (cond ((string-match "\\`\\([A-Za-z][A-Za-z0-9+.-]*\\)://" url) (match-string 1 url))
-        ((eq (car (ngit-transport--parse-url url)) 'ssh) "ssh")
+        ((memq (car (ngit-transport--parse-url url)) '(ssh ext))
+         (symbol-name (car (ngit-transport--parse-url url))))
         (t "file")))
+
+(defun ngit-transport--ext-command (url service)
+  "Expand an ext:: URL's command for SERVICE into an argv list."
+  (let* ((template (cadr (ngit-transport--parse-url url)))
+         (parts (split-string template " +" t))
+         (short (string-remove-prefix "git-" service)))
+    (unless parts (ngit-transport--fail "fatal: empty ext:: command"))
+    (mapcar (lambda (part)
+              (setq part (replace-regexp-in-string "%s" short part t t))
+              (replace-regexp-in-string "%S" service part t t))
+            parts)))
 
 (defun ngit-transport-open (repo url service)
   "Open URL for SERVICE and return a binary transport connection."
@@ -437,9 +451,13 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
                   (_git-conn (when (eq (car parsed) 'git)
                                (ngit-git-transport-open parsed service version)))
                   (ssh (eq (car parsed) 'ssh))
+                  (ext (eq (car parsed) 'ext))
+                  (_ext-check (when ext (ngit-transport-check-allowed repo "ext")))
                   (argv (if (eq (car parsed) 'git) nil
                           (if ssh
                             (ngit-transport--ssh-command repo (cdr parsed) service version)
+                          (if ext
+                              (ngit-transport--ext-command url service)
                           (let* ((environment (getenv "GIT_WORK_TREE"))
                                  (worktree
                                   (and repo
@@ -454,7 +472,7 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
                             (list (ngit-transport--executable service)
                                   (expand-file-name (car (cdr parsed))
                                                     (if (and root (string-prefix-p root cwd))
-                                                        root default-directory))))))))
+                                                        root default-directory)))))))))
              (if (eq (car parsed) 'git)
                  _git-conn
                (setcar argv (ngit-transport--executable (car argv)))

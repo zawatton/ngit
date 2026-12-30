@@ -40,18 +40,19 @@
                              (mapconcat #'identity (append ordered lines) "\n")
                              (if (or ordered lines) "\n" "")))))
 
-(defun ngit-tr--fetch-parallel-output (outputs)
+(defun ngit-tr--fetch-parallel-output (outputs options)
   "Write grouped fetch OUTPUTS, assigning auto-follow tag notices first.
 OUTPUTS contains (REMOTE . TEXT) pairs in remote order."
-  (let ((first (car outputs)) tags)
-    (dolist (entry (cdr outputs))
-      (let (kept)
-        (dolist (line (split-string (cdr entry) "\n" t))
-          (if (string-match-p "\\[\\(?:new tag\\|tag update\\)\\]" line)
-              (push line tags)
-            (push line kept)))
-        (setcdr entry (if kept (concat (mapconcat #'identity (nreverse kept) "\n") "\n") ""))))
-    (when (and first tags)
+  (let ((first (car outputs)) tags (all-tags (member "--tags" options)))
+    (unless all-tags
+      (dolist (entry outputs)
+        (let (kept)
+          (dolist (line (split-string (cdr entry) "\n" t))
+            (if (string-match-p "\\[\\(?:new tag\\|tag update\\)\\]" line)
+                (unless (member line tags) (push line tags))
+              (push line kept)))
+          (setcdr entry (if kept (concat (mapconcat #'identity (nreverse kept) "\n") "\n") "")))))
+    (when (and first (not all-tags) tags)
       (setcdr first (concat (cdr first)
                             (mapconcat #'identity (nreverse tags) "\n") "\n")))
     (dolist (entry outputs)
@@ -112,8 +113,8 @@ OUTPUTS contains (REMOTE . TEXT) pairs in remote order."
                 (setq result 1)
                 (ngit-native-write-stderr
                  (format "could not fetch '%s' (exit code: %d)\n" remote status))))))
-      (unless (or quiet porcelain)
-        (ngit-tr--fetch-parallel-output completed))
+      (unless quiet
+        (ngit-tr--fetch-parallel-output completed options))
       (unless (or (member "--no-write-fetch-head" options)
                   (member "--dry-run" options))
         (ngit-tr--fetch-parallel-order-head repo remote-order old-fetch-head))

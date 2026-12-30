@@ -79,6 +79,7 @@
          (conn
           (cond
            ((or (ngit-windows-p) (null parsed) (eq (car parsed) 'git)
+                (eq (car parsed) 'ext)
                 (and (not program) (not native)))
             (ngit-transport-open repo url service))
            ((eq (car parsed) 'ssh)
@@ -2380,13 +2381,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                                      (lambda (a b) (string< (car a) (car b))))
                              refs))
                  (tag-first
-                  (and stdin-refspecs (= (nth 2 adv) 0)
-                       (seq-some
-                        (lambda (ref)
-                          (let ((name (ngit-refname-text (car ref))))
-                            (and (string-prefix-p "refs/tags/" name)
-                                 (/= (string-bytes name) (length name)))))
-                        refs)))
+                  (and stdin-refspecs (ngit-tr--stdin-tag-first-p refs)))
                  (mapping (ngit-tr--fetch-map refs specs (if refmap (remove "" refmap) tracking) explicit tags))
                  (ngit-tr--include-tag
                   (and (not (or tags no-tags))
@@ -2548,10 +2543,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                        (mergep (or (and stdin-refspecs
                                         (or (equal src "HEAD")
                                             (string-prefix-p "refs/heads/" src)
-                                            (and (= (nth 2 adv) 0)
-                                                 (string-prefix-p "refs/tags/" src)
-                                                 (/= (string-bytes (ngit-refname-text src))
-                                                     (length (ngit-refname-text src))))))
+                                            (and tag-first (string-prefix-p "refs/tags/" src))))
                                    (and (nth 4 item) (not stdin-refspecs))
                                    (and (not explicit) (equal src merge))
                                    (and (not explicit) (equal src "HEAD"))))
@@ -3142,6 +3134,19 @@ A tag that is only the source of a refspec is still followed, as in git."
                     (list 'blob oid))
                   out)))))
     (nreverse out)))
+
+(defun ngit-tr--stdin-tag-first-p (refs)
+  "Whether an auto-follow tag sorts before a branch in advertised REFS."
+  (let (tags branches)
+    (dolist (ref refs)
+      (let ((name (ngit-refname-text (car ref))))
+        (cond ((string-prefix-p "refs/tags/" name)
+               (push (substring name 10) tags))
+              ((string-prefix-p "refs/heads/" name)
+               (push (substring name 11) branches)))))
+    (seq-some (lambda (tag)
+                (seq-some (lambda (branch) (string< tag branch)) branches))
+              tags)))
 
 (defun ngit-tr--push-object-oid (oid)
   (unless (ngit-hex-p oid ngit-hash-hex) (ngit--die "fatal: bad object %s" oid))

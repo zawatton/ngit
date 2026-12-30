@@ -98,7 +98,7 @@ def snapshot(root):
     return result
 
 
-def directory_snapshot(root):
+def directory_snapshot(root, parallel_fetch=False):
     result = {}
     for base, dirs, files in os.walk(root):
         dirs.sort(); files.sort()
@@ -115,6 +115,8 @@ def directory_snapshot(root):
                 if rel.startswith((".git/logs/", "logs/")):
                     data = re.sub(rb" ([0-9]+) ([+-][0-9]{4})\t", rb" TIME TZ\t", data)
                     data = data.replace(b"ref-remote.git", b"ngit-remote.git")
+                if parallel_fetch and rel == ".git/FETCH_HEAD":
+                    data = b"".join(sorted(data.splitlines(keepends=True)))
                 result[rel] = ("file", data)
             else:
                 result[rel] = ("dir", "")
@@ -196,6 +198,40 @@ def one(seed, case, ngit, git, home, keep):
                 time.sleep(0.01)
         else:
             is_ready = listener_ready(port, daemon)
+        for _attempt in range(3):
+            if is_ready:
+                break
+            if daemon.poll() is None:
+                daemon.terminate()
+                daemon.wait(timeout=5)
+            port_sock = socket.socket()
+            port_sock.bind(("127.0.0.1", 0))
+            port = port_sock.getsockname()[1]
+            port_sock.close()
+            if mode == "inetd":
+                argv[3] = str(port)
+            else:
+                argv = ["--port=" + str(port) if item.startswith("--port=") else item
+                        for item in argv]
+            if os.path.exists(ready):
+                os.unlink(ready)
+            with open(server_log_path, "ab") as retry_log:
+                daemon = subprocess.Popen(argv, env=dict(ENV, HOME=home, NGIT_CLIENT="0",
+                                         NGIT_NO_IMAGE="1", NGIT_NO_ELC="1"),
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=retry_log)
+            if mode == "inetd":
+                ready_deadline = time.monotonic() + 15
+                is_ready = False
+                while time.monotonic() < ready_deadline:
+                    if os.path.exists(ready):
+                        is_ready = daemon.poll() is None
+                        break
+                    if daemon.poll() is not None:
+                        break
+                    time.sleep(0.01)
+            else:
+                is_ready = listener_ready(port, daemon)
         if not is_ready:
             daemon.kill(); daemon.wait()
             preserve = keep
@@ -211,6 +247,8 @@ def one(seed, case, ngit, git, home, keep):
             options = list(rng.choice(OPTIONS))
             ref = run([git, command, *options, url],
                       client_env)
+            if mode == "inetd":
+                open(ready + ".ngit", "w", encoding="ascii").close()
             ngit_run = run([ngit, command, *options, url], native_env)
             same_state = before == snapshot(root)
         elif command == "clone":
@@ -221,6 +259,8 @@ def one(seed, case, ngit, git, home, keep):
             os.mkdir(ref_dir); os.mkdir(ngit_dir)
             ref = run([git, command, *options, url, "clone"],
                       client_env, cwd=ref_dir)
+            if mode == "inetd":
+                open(ready + ".ngit", "w", encoding="ascii").close()
             ngit_run = run([ngit, command, *options, url, "clone"], native_env,
                            cwd=ngit_dir)
             ref_clone = os.path.join(ref_dir, "clone")
@@ -280,6 +320,8 @@ def one(seed, case, ngit, git, home, keep):
                          "remotes.wire-group", "wire-second"], dict(ENV, HOME=home))
             ref = run([git, "-C", ref_dir, *config, command, *options,
                        fetch_remote, *fetch_names], client_env, stdin_data=input_data)
+            if mode == "inetd":
+                open(ready + ".ngit", "w", encoding="ascii").close()
             ngit_run = run([ngit, "-C", ngit_dir, *config, command, *options,
                             fetch_remote, *fetch_names], native_env, stdin_data=input_data)
             ref_index = run([git, "-C", ref_dir,
@@ -287,7 +329,8 @@ def one(seed, case, ngit, git, home, keep):
             ngit_index = run([ngit, "-C", ngit_dir, "ls-files", "--stage", "-z"],
                              dict(ENV, HOME=home, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1",
                                   NGIT_CLIENT="0"))
-            same_state = (directory_snapshot(ref_dir) == directory_snapshot(ngit_dir)
+            same_state = (directory_snapshot(ref_dir, fetch_mode != "remote") ==
+                          directory_snapshot(ngit_dir, fetch_mode != "remote")
                           and ref_index.returncode == ngit_index.returncode
                           and ref_index.stdout == ngit_index.stdout
                           and object_inventory(ngit, git, ref_dir, home)
@@ -336,6 +379,8 @@ def one(seed, case, ngit, git, home, keep):
                 ngit_args.append("refs/heads/" + branch + ":refs/heads/" + branch)
             ref = run(ref_args,
                       client_env)
+            if mode == "inetd":
+                open(ready + ".ngit", "w", encoding="ascii").close()
             ngit_run = run(ngit_args, native_env)
             ref_dir = os.path.join(root, "ref-remote.git")
             ngit_dir = os.path.join(root, "ngit-remote.git")
@@ -343,16 +388,27 @@ def one(seed, case, ngit, git, home, keep):
                           and object_inventory(ngit, git, ref_dir, home)
                           and object_inventory(ngit, git, ngit_dir, home))
         ref_error = git_stderr(ref)
+        if command == "fetch" and fetch_mode != "remote":
+            # Git can assign a shared auto-follow tag notice to either
+            # parallel remote, depending on which worker wins the ref lock.
+            ref_error = b"\n".join(
+                line for line in ref_error.splitlines()
+                if b"[new tag]" not in line and b"[tag update]" not in line)
+            ngit_error = b"\n".join(
+                line for line in ngit_run.stderr.splitlines()
+                if b"[new tag]" not in line and b"[tag update]" not in line)
+        else:
+            ngit_error = ngit_run.stderr
         if command == "push":
             ref_error = ref_error.replace(b"ref-remote.git", b"ngit-remote.git")
         daemon.terminate()
         daemon.wait(timeout=5)
         after = snapshot(root)
         same = (ref.returncode == ngit_run.returncode and ref.stdout == ngit_run.stdout
-                and ref_error == ngit_run.stderr and same_state and before == after)
+                and ref_error == ngit_error and same_state and before == after)
         detail = ("command=%s options=%r default=%s protocol=%s git=(%d,%r,%r) ngit=(%d,%r,%r)" %
                   (command, options, push_default, protocol_version, ref.returncode, ref.stdout[:120], ref_error[:500],
-                   ngit_run.returncode, ngit_run.stdout[:120], ngit_run.stderr[:500]))
+                  ngit_run.returncode, ngit_run.stdout[:120], ngit_error[:500]))
         preserve = keep and not same
         if preserve:
             detail += " folder=" + root
