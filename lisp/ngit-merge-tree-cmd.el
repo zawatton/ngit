@@ -58,10 +58,12 @@
     (if (equal ours theirs)
         (progn
           ;; An explicit, different base leaves two changed sides even when
-          ;; their results agree. Score their common renames once.
+          ;; their results agree. Score shared renames once for their
+          ;; attribute lookups. Skipping scoring cannot change this result.
           (when (and base-name (not (equal (car ancestor) ours))
                      (ngit-merge-renames-p repo))
-            (ngit-merge-rename-map repo (car ancestor) ours))
+            (let ((ngit-merge-report-rename-limits nil))
+              (ngit-merge-rename-map repo (car ancestor) ours)))
           (list :tree ours))
       (let ((ngit-merge-ancestor-label (cdr ancestor)))
         (condition-case nil
