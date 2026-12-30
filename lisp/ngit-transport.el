@@ -1553,6 +1553,7 @@ then lets a repository of another format go on."
                  (oid (or (nth 1 target) (nth 1 head)))
                  (head-ref (and target (string-prefix-p "refs/heads/" (car target)) (car target)))
                  (http-clone (and conn (fboundp 'ngit-http-p) (ngit-http-p conn)))
+                 (dumb-http-clone (and http-clone (fboundp 'ngit-http-dumb-p) (ngit-http-dumb-p conn)))
                  (msg (concat "clone: from " (ngit-tr--display-url url)))
                  (ngit-tr--clone t) (ngit-tr--include-tag (and single (not no-tags)))
                  wants packed loose-tags copied)
@@ -1702,7 +1703,8 @@ then lets a repository of another format go on."
                 (unless bare
                   (ngit--install-tracking repo (ngit-refname-text (substring (nth 2 head) 11))
                                             origin (ngit-refname-text (nth 2 head)) t)))
-              (when (and http-clone (not bare) (null refs) (not (nth 2 head)))
+              (when (and http-clone (not bare) (not (nth 2 head))
+                         (or (null refs) dumb-http-clone))
                 (let ((branch (ngit-tr--branch repo)))
                   (when branch
                     (let ((name (ngit-refname-text branch)))
