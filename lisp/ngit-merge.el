@@ -586,6 +586,41 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
    (concat (format "error: unknown option `%s'\n" option)
            (ngit-cli--usage-text "read-tree"))))
 
+(defun ngit-merge--trial-output (result strategy verbosity)
+  "Print the queued diagnostics for a strategy being discarded."
+  (let* ((recursive (equal strategy "recursive"))
+         (messages (plist-get result :messages))
+         (groups (and recursive (reverse (plist-get result :path-messages))))
+         (ordered
+          (if groups
+              (apply #'append
+                     (mapcar (lambda (group)
+                               (let ((lines (cdr group)))
+                                 (if (and (car lines) (cadr lines)
+                                          (string-prefix-p "CONFLICT (" (car lines))
+                                          (string-prefix-p "Auto-merging " (cadr lines)))
+                                     (append (list (cadr lines) (car lines)) (cddr lines))
+                                   lines)))
+                             groups))
+            messages)))
+    (dolist (line messages)
+      (when (string-prefix-p "warning:" line)
+        (if recursive (ngit-native-write-stderr (concat line "\n"))
+          (ngit--emit line "\n"))))
+    (unless (and recursive (<= verbosity 0))
+      (dolist (line ordered)
+        (unless (or (string-prefix-p "warning:" line)
+                    (and recursive (= verbosity 1) (string-prefix-p "Auto-merging " line)))
+          (ngit--emit line "\n"))))))
+
+(defun ngit-merge--trial-conflict-count (result)
+  (cl-count-if (lambda (entry) (> (aref entry 3) 0))
+               (plist-get result :entries)))
+
+(defun ngit-merge--trial-needs-fallback-p (result)
+  (or (plist-get result :conflicted) (plist-get result :conflicts)
+      (plist-get result :strategy-failed)))
+
 (defun ngit-merge--branch-options (repo)
   "Return the configured option arguments for the checked-out branch."
   (let ((head (ngit-read-ref repo "HEAD")))
@@ -831,8 +866,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                           "hint: Diverging branches can't be fast-forwarded, you need to either:\nhint:\nhint: \tgit merge --no-ff\nhint:\nhint: or:\nhint:\nhint: \tgit rebase\nhint:\nhint: Disable this message with \"git config advice.diverging false\"\n" "")
                       "fatal: Not possible to fast-forward, aborting.")))
          (t
-          (when (and (cdr strategies) (or (not quiet) (equal strategy "resolve"))
-                     (or (null head) (not (equal head remote))))
+          (when (and (cdr strategies) (or (null head) (not (equal head remote))))
             (ngit--emit "Trying merge strategy " strategy "...\n"))
           (when (and (member strategy '("recursive" "subtree")) (>= verbosity 5))
             (ngit-merge--recursive-verbose repo head name bases))
@@ -880,64 +914,41 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                       (ngit-merge-xopts-call
                                        "merge" xopts t merge-body)
                                     (funcall merge-body))))))
-                 (result ;; FETCH_HEAD goes by the commit it names (handle_fetch_head).
-                  (condition-case err
-                      (if (equal strategy "resolve")
-                          (ngit-merge-resolve-porcelain
-                           repo head remote bases xopts (and (not no-commit) (null (cdr strategies))))
-                        (funcall merge-run))
-                    (ngit-merge-driver-failed
-                     (ngit--die-with
-                      2 "error: failed to execute internal merge for %s\nMerge with strategy ort failed."
-                      (cadr err)))))
-                 (_ (when (and (cdr strategies)
-                               (member strategy '("ort" "recursive" "resolve"))
-                               (or (plist-get result :conflicted)
-                                   (plist-get result :conflicts)
-                                   (plist-get result :strategy-failed)))
-                      (let ((remaining (cdr strategies)) lines)
-                        (while (and remaining
-                                    (or (plist-get result :conflicts)
-                                        (plist-get result :conflicted)
-                                        (plist-get result :strategy-failed)))
-                          (let ((next (car remaining)))
-                            (setq lines
-                                    (if (equal strategy "recursive")
-                                      (let ((groups (reverse (plist-get result :path-messages))))
-                                        (if groups
-                                            (apply #'append
-                                                   (mapcar (lambda (item)
-                                                             (let ((group-lines (cdr item)))
-                                                               (if (and (car group-lines) (cadr group-lines)
-                                                                        (string-prefix-p "CONFLICT (" (car group-lines))
-                                                                        (string-prefix-p "Auto-merging " (cadr group-lines)))
-                                                                   (list (cadr group-lines) (car group-lines))
-                                                                 group-lines)))
-                                                           groups))
-                                          (plist-get result :messages)))
-                                      (plist-get result :messages)))
-                            (dolist (line (plist-get result :messages))
-                              (when (string-prefix-p "warning:" line)
-                                (if (equal strategy "recursive")
-                                    (ngit-native-write-stderr (concat line "\n"))
-                                  (ngit--emit line "\n"))))
-                            (unless (and (equal strategy "recursive") (<= verbosity 0))
-                              (dolist (line lines)
-                                (unless (or (string-prefix-p "warning:" line)
-                                            (and (equal strategy "recursive") (= verbosity 1)
-                                                 (string-prefix-p "Auto-merging " line)))
-                                  (ngit--emit line "\n"))))
-                            (ngit--emit "Rewinding the tree to pristine...\n")
-                            (when (or (not quiet) (equal strategy "resolve"))
-                              (ngit--emit "Trying merge strategy " next "...\n"))
-                            (cond
-                             ((equal next "ours")
-                              (setq result (ngit-merge-trees repo ours ours ours "HEAD" "HEAD")
-                                    strategy next remaining nil))
-                             ((member next '("ort" "recursive"))
-                              (setq strategy next remaining (cdr remaining)
-                                    result (funcall merge-run)))
-                             (t (setq remaining nil))))))))
+                 (try-strategy
+                  (lambda (trivial)
+                    (condition-case err
+                        (pcase strategy
+                          ("resolve"
+                           (ngit-merge-resolve-porcelain repo head remote bases xopts trivial))
+                          ("ours" (ngit-merge-trees repo ours ours ours "HEAD" "HEAD"))
+                          ("octopus" (list :strategy-failed t))
+                          (_ (funcall merge-run)))
+                      (ngit-merge-driver-failed
+                       (ngit--die-with
+                        2 "error: failed to execute internal merge for %s\nMerge with strategy ort failed."
+                        (cadr err))))))
+                 (result (funcall try-strategy (and (not no-commit) (null (cdr strategies)))))
+                 (_ (when (cdr strategies)
+                      (let ((remaining (cdr strategies))
+                            best best-count)
+                        (while (and remaining (ngit-merge--trial-needs-fallback-p result))
+                          (unless (plist-get result :strategy-failed)
+                            (let ((count (ngit-merge--trial-conflict-count result)))
+                              (when (or (null best-count) (<= count best-count))
+                                (setq best strategy best-count count))))
+                          (ngit-merge--trial-output result strategy verbosity)
+                          (setq strategy (pop remaining))
+                          (ngit--emit "Rewinding the tree to pristine...\n"
+                                      "Trying merge strategy " strategy "...\n")
+                          (setq result (funcall try-strategy nil)))
+                        (when (and best (not (equal best strategy))
+                                   (ngit-merge--trial-needs-fallback-p result)
+                                   (or (plist-get result :strategy-failed)
+                                       (< best-count (ngit-merge--trial-conflict-count result))))
+                          (ngit-merge--trial-output result strategy verbosity)
+                          (ngit--emit "Rewinding the tree to pristine...\n"
+                                      "Using the " best " strategy to prepare resolving by hand.\n")
+                          (setq strategy best result (funcall try-strategy nil))))))
                  (_ (when (and (equal strategy "recursive") (< verbosity 2))
                       (setq result
                             (plist-put result :messages
@@ -948,7 +959,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                  (conflicts (plist-get result :conflicts))
                  (conflicted (or conflicts (plist-get result :conflicted))))
             (when (plist-get result :strategy-failed)
-              (ngit--die-with 2 "Merge with strategy %s failed." strategy))
+              (if (cdr strategies)
+                  (ngit--die-with 2 "No merge strategy handled the merge.")
+                (ngit--die-with 2 "Merge with strategy %s failed." strategy)))
             (when (equal strategy "subtree")
               (setq result
                     (plist-put result :keep-auto-merge t))
@@ -977,7 +990,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                      (progn
                        (ngit-native-write-stderr "Aborting\n")
                        (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
-                       (ngit--die-with 2 "Merge with strategy ort failed."))
+                       (if (cdr strategies)
+                           (ngit--die-with 2 "No merge strategy handled the merge.")
+                         (ngit--die-with 2 "Merge with strategy %s failed." (or strategy "ort"))))
                    (signal (car err) (cdr err))))))
             (when (plist-get result :resolve-texts)
               (ngit-octopus--write-conflict-texts repo (plist-get result :resolve-texts)))
