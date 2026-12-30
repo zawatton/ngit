@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Check signed push nonce slop and hook variables against Git."""
 import json
-import hashlib
-import hmac
 import os
 import re
 import shutil
@@ -129,11 +127,10 @@ def main():
                              + repr(hook_log) + "\ncat >/dev/null\n")
             os.chmod(hook, 0o755)
             old_nonce = get_nonce(command, remote, root, env)
-            timestamp = str(int(time.time()) + 30)
-            mac = hmac.new((remote + ":" + timestamp).encode(),
-                           NONCE_SEED.encode(), hashlib.sha1).hexdigest()
-            old_nonce = timestamp + "-" + mac
             cases.append((slop, remote, old_nonce, hook_log))
+        newest = max(int(item[2].split("-", 1)[0]) for item in cases)
+        while int(time.time()) <= newest:
+            time.sleep(0.05)
         for slop, remote, old_nonce, hook_log in cases:
             name = "%s%d" % (receiver, slop)
             run(["git", "-C", source, "remote", "add", name, remote], root, env)
@@ -146,38 +143,33 @@ def main():
                           "HEAD:refs/heads/stale"], root, push_env, check=False)
             has_ref = run(["git", "--git-dir", remote, "show-ref", "--verify", "--quiet",
                            "refs/heads/stale"], root, env, check=False).returncode == 0
+            age = abs(int(time.time()) - int(old_nonce.split("-", 1)[0]))
             if result.returncode != 0 or not has_ref:
                 failures += 1
-                print("seed=%s case=future-valid-30s receiver=%s slop=%d path=%r nonce=%s status=%d ref=%s stderr=%r" %
-                      (NONCE_SEED, receiver, slop,
-                       open(path_log).read() if os.path.exists(path_log) else "not-launched",
-                       old_nonce, result.returncode, has_ref,
+                print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=%d status=%d ref=%s stderr=%r" %
+                      (NONCE_SEED, age, receiver, slop, result.returncode, has_ref,
                        result.stderr.decode("utf-8", "replace")))
+                continue
+            try:
+                hook_fields = open(hook_log, encoding="utf-8").read().splitlines()[0].split("|")
+                signature_status, hook_status, hook_slop = hook_fields[:3]
+            except (OSError, ValueError, IndexError):
+                signature_status, hook_status, hook_slop = "missing", "missing", ""
+            expected_status = "SLOP" if slop > 0 else "BAD"
+            slop_valid = (hook_slop.isdigit() and int(hook_slop) > 0) if slop > 0 else not hook_slop
+            if hook_status != expected_status or not slop_valid:
+                failures += 1
+                print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=%d signature=%s status=%s hook-slop=%s nonce=%s" %
+                      (NONCE_SEED, age, receiver, slop, signature_status,
+                       hook_status, hook_slop, old_nonce))
+                if os.path.exists(current_log):
+                    print("  current=%s" % open(current_log).read())
+            elif slop > 0:
+                print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=%d accepted; hook reported %s seconds" %
+                      (NONCE_SEED, age, receiver, slop, hook_slop))
             else:
-                try:
-                    hook_fields = open(hook_log, encoding="utf-8").read().splitlines()[0].split("|")
-                    signature_status, hook_status, hook_slop = hook_fields[:3]
-                except (OSError, ValueError):
-                    signature_status, hook_status, hook_slop = "missing", "missing", ""
-                expected_status = "SLOP" if slop > 0 else "BAD"
-                slop_valid = (hook_slop.isdigit() and int(hook_slop) > 0) if slop > 0 else not hook_slop
-                if hook_status != expected_status or not slop_valid:
-                    failures += 1
-                    print("seed=%s case=future-valid-30s receiver=%s slop=%d path=%r signature=%r hook status=%r slop=%r nonce=%s" %
-                          (NONCE_SEED, receiver, slop,
-                           open(path_log).read() if os.path.exists(path_log) else "not-launched",
-                           signature_status, hook_status, hook_slop, old_nonce))
-                    if os.path.exists(current_log):
-                        print("  current=%s cert=%s" %
-                              (open(current_log).read(),
-                               open(hook_log, encoding="utf-8").read().split("\n", 1)[1]
-                               .split("\n\n", 1)[0].replace("\nnonce ", " | nonce ")))
-                elif slop > 0:
-                    print("seed=%s case=future-valid-30s receiver=%s slop=%d accepted; hook reported %s seconds" %
-                          (NONCE_SEED, receiver, slop, hook_slop))
-                else:
-                    print("seed=%s case=future-valid-30s receiver=%s slop=0 accepted with BAD status" %
-                          (NONCE_SEED, receiver))
+                print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=0 accepted with BAD status" %
+                      (NONCE_SEED, age, receiver))
     shutil.rmtree(root)
     print("sign-stale-nonce: 4 cases, %d differences" % failures)
     return 1 if failures else 0
