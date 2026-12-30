@@ -56,7 +56,13 @@
       (unless (or (car ancestor) unrelated)
         (ngit--die "fatal: refusing to merge unrelated histories")))
     (if (equal ours theirs)
-        (list :tree ours)
+        (progn
+          ;; An explicit, different base leaves two changed sides even when
+          ;; their results agree. Score their common renames once.
+          (when (and base-name (not (equal (car ancestor) ours))
+                     (ngit-merge-renames-p repo))
+            (ngit-merge-rename-map repo (car ancestor) ours))
+          (list :tree ours))
       (let ((ngit-merge-ancestor-label (cdr ancestor)))
         (condition-case nil
             (ngit-merge-trees repo (car ancestor) ours theirs ours-name theirs-name)
