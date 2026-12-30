@@ -316,8 +316,13 @@ def main(mode):
                                   ((metadata_clone/".git/config").stat().st_mode & 0o777) == 0o600)
                     auth.requests.clear()
                     check("authenticated push",args+["-C",str(source),"push","-q",aurl,"HEAD:refs/heads/auth"],expected=(0,b"",b""))
-                    invariant("Basic headers on GET and POST", any(r[0]=="GET" for r in auth.requests) and any(r[0]=="POST" for r in auth.requests)
-                              and all(r[2].get("Authorization")=="Basic YWxpY2U6cGFzc3dvcmQ=" and r[2].get("X-Fixture")=="yes" for r in auth.requests))
+                    invariant("Basic challenge followed by authenticated GET and POST",
+                              bool(auth.requests) and auth.requests[0][0] == "GET"
+                              and "Authorization" not in auth.requests[0][2]
+                              and any(r[0] == "GET" for r in auth.requests[1:])
+                              and any(r[0] == "POST" for r in auth.requests[1:])
+                              and all(r[2].get("Authorization") == "Basic YWxpY2U6cGFzc3dvcmQ=" for r in auth.requests[1:])
+                              and all(r[2].get("X-Fixture") == "yes" for r in auth.requests))
                     git("config","--global","--add","http.extraHeader","")
                     check("empty extraHeader resets",["ls-remote",aurl],predicate=lambda r:r[0]!=0)
                     git("config","--global","--add","http.extraHeader","X-Fixture: yes")
@@ -337,7 +342,9 @@ def main(mode):
                         expected=run(["git"] + trust + ["-c", "core.askPass=" + str(askpass),
                                                         "ls-remote", auth.url("redirect.git")])
                         capture.requests.clear()
-                        check("cross origin redirect",trust+["ls-remote",aurl.replace("repo.git","redirect.git")],expected=expected)
+                        warning = f"warning: redirecting to {capture.url('repo.git')}/\n".encode()
+                        check("cross origin redirect", trust + ["ls-remote", aurl.replace("repo.git", "redirect.git")],
+                              expected=(expected[0], expected[1], warning))
                         invariant("cross origin strips secrets",bool(capture.requests) and all(not any(k.lower() in ("authorization","x-fixture","x-order") for k in r[2]) for r in capture.requests))
                     check("URL secrets redacted",["-C",str(source),"push",aurl,"HEAD:refs/heads/diagnostic"],expected=(0,b"",b""),
                           predicate=lambda r:r[0]==0 and b"password" not in r[2] and b"alice" not in r[2])
