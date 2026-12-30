@@ -361,38 +361,47 @@
     (dotimes (i 4) (ptr-write-u8 addr (+ 4 i) (nth i parts)))
     owner))
 
-(defun ngit-daemon--accept-loop (listener max-connections serve)
-  "Accept connections on LISTENER, running SERVE in a child for each one."
-  (ngit-native--with-memory (poll 12)
-    (let ((address (nl-ffi-memory-address poll))
-          children)
-      (ptr-write-u32 address 0 listener)
-      (ptr-write-u32 address 4 1)
-      (while t
-        (let ((ready (syscall-direct 7 address 1 (if children 1000 -1) 0 0 0))
-              pid)
-          (while (> (setq pid (syscall-direct 61 -1 (+ address 8) 1 0 0 0)) 0)
-            (setq children (delq pid children))
-            (when ngit-daemon--verbose
-              (ngit-daemon--log
-               (format "[%d] Disconnected%s" pid
-                       (if (zerop (ptr-read-u32 address 8)) "" " (with error)")))))
-          (unless (memq ready '(0 -4))
-            (when (< ready 0)
-              (ngit--die "fatal: daemon poll failed (errno %d)" (- ready)))
-            (let ((client (syscall-direct 288 listener 0 0 524288 0 0)))
-              (unless (= client -4)
-                (when (< client 0)
-                  (ngit--die "fatal: daemon accept failed (errno %d)" (- client)))
-                (unwind-protect
-                    (if (and (> max-connections 0) (>= (length children) max-connections))
-                        (ngit-daemon--reset-connection client)
-                      (let ((pid (syscall-direct 57 0 0 0 0 0 0)))
-                        (cond ((= pid 0)
-                               (ngit-native-fd-close listener)
-                               (kill-emacs (funcall serve client)))
-                              ((> pid 0) (push pid children)))))
-                  (ngit-native-fd-close client))))))))))
+(defun ngit-daemon--accept-loop (listeners max-connections serve)
+  "Accept connections from LISTENERS, running SERVE once per child."
+  (let ((count (length listeners)))
+    (ngit-native--with-memory (poll (+ (* count 8) 4))
+      (let* ((address (nl-ffi-memory-address poll))
+             (status (+ address (* count 8)))
+             children (offset 0))
+        (dolist (listener listeners)
+          (ptr-write-u32 address offset listener)
+          (ptr-write-u32 address (+ offset 4) 1)
+          (setq offset (+ offset 8)))
+        (while t
+          (let ((ready (syscall-direct 7 address count (if children 1000 -1) 0 0 0))
+                pid)
+            (while (> (setq pid (syscall-direct 61 -1 status 1 0 0 0)) 0)
+              (setq children (delq pid children))
+              (when ngit-daemon--verbose
+                (ngit-daemon--log
+                 (format "[%d] Disconnected%s" pid
+                         (if (zerop (ptr-read-u32 status 0)) "" " (with error)")))))
+            (unless (memq ready '(0 -4))
+              (when (< ready 0)
+                (ngit--die "fatal: daemon poll failed (errno %d)" (- ready)))
+              (setq offset 0)
+              (dolist (listener listeners)
+                (when (not (zerop (logand (ptr-read-u8 address (+ offset 6)) 1)))
+                  (let ((client (syscall-direct 288 listener 0 0 524288 0 0)))
+                    (unless (= client -4)
+                      (when (< client 0)
+                        (ngit--die "fatal: daemon accept failed (errno %d)" (- client)))
+                      (unwind-protect
+                          (if (and (> max-connections 0) (>= (length children) max-connections))
+                              (ngit-daemon--reset-connection client)
+                            (let ((pid (syscall-direct 57 0 0 0 0 0 0)))
+                              (cond ((= pid 0)
+                                     (dolist (fd listeners) (ngit-native-fd-close fd))
+                                     (kill-emacs (funcall serve client)))
+                                    ((> pid 0) (push pid children)))))
+                        (ngit-native-fd-close client)))))
+                (setq offset (+ offset 8))))))))))
+
 
 (defun ngit-daemon--write-pid-file (path)
   "Write the daemon process ID to PATH."
@@ -412,47 +421,61 @@
                            path (ngit-transport--errno-string (if (< written 0) (- written) 5)))))))
       (ngit-native-fd-close fd))))
 
-(defun ngit-daemon--listen (host port reuse pid-file base strict folders enabled export-all relaxed
-                                 init-timeout timeout max-connections)
-  "Listen on HOST and PORT and isolate each request in a child."
+(defun ngit-daemon--open-listener (host port reuse)
+  "Return a listening socket, or nil when HOST could not be bound."
   (let* ((address (ngit-daemon--sockaddr host port))
          (fd (syscall-direct 41 2 524289 0 0 0 0))
-         (option (nl-ffi-memory-allocate 4)))
+         ready)
     (unwind-protect
         (progn
           (when (< fd 0) (ngit--die "fatal: daemon socket failed (errno %d)" (- fd)))
           (when reuse
-            (ptr-write-u32 (nl-ffi-memory-address option) 0 1)
-            (let ((rc (syscall-direct 54 fd 1 2 (nl-ffi-memory-address option) 4 0)))
-              (when (< rc 0) (ngit--die "fatal: daemon reuseaddr failed (errno %d)" (- rc)))))
+            (ngit-native--with-memory (option 4)
+              (let ((pointer (nl-ffi-memory-address option)))
+                (ptr-write-u32 pointer 0 1)
+                (let ((rc (syscall-direct 54 fd 1 2 pointer 4 0)))
+                  (when (< rc 0) (ngit--die "fatal: daemon reuseaddr failed (errno %d)" (- rc)))))))
           (let ((rc (syscall-direct 49 fd (nl-ffi-memory-address address) 16 0 0 0)))
             (if (< rc 0)
                 (progn
                   (ngit-daemon--log
-                   (format "Could not bind to %s: %s" host
-                           (ngit-transport--errno-string (- rc))))
+                   (format "Could not bind to %s: %s" host (ngit-transport--errno-string (- rc))))
                   (ngit-daemon--log
                    (format "unable to allocate any listen sockets for host %s on port %d" host port))
-                  (pcase ngit-daemon--log-destination
-                    ("none" 128)
-                    ("syslog"
-                     (ngit-daemon--log
-                      (format "fatal: unable to allocate any listen sockets on port %d" port))
-                     1)
-                    (_ (ngit--die "fatal: unable to allocate any listen sockets on port %d" port))))
+                  nil)
               (let ((rc (syscall-direct 50 fd 16 0 0 0 0)))
                 (when (< rc 0) (ngit--die "fatal: daemon listen failed (errno %d)" (- rc))))
-              (when pid-file (ngit-daemon--write-pid-file pid-file))
-              (when ngit-daemon--verbose (ngit-daemon--log "Ready to rumble"))
-              (ngit-daemon--accept-loop
-               fd max-connections
-               (lambda (client)
-                 (ngit-daemon--handle
-                  (vector 'ngit-transport 0 client client nil nil nil nil nil)
-                  base strict folders enabled export-all relaxed init-timeout timeout))))))
+              (setq ready t)
+              fd)))
       (nl-ffi-memory-release address)
-      (nl-ffi-memory-release option)
-      (when (>= fd 0) (ngit-native-fd-close fd)))))
+      (when (and (>= fd 0) (not ready)) (ngit-native-fd-close fd)))))
+
+(defun ngit-daemon--listen (hosts port reuse pid-file base strict folders enabled export-all relaxed
+                                 init-timeout timeout max-connections)
+  "Listen on HOSTS at PORT and isolate each request in a child."
+  (let (listeners)
+    (unwind-protect
+        (progn
+          (dolist (host hosts)
+            (let ((fd (ngit-daemon--open-listener host port reuse)))
+              (when fd (push fd listeners))))
+          (if listeners
+              (progn
+                (when pid-file (ngit-daemon--write-pid-file pid-file))
+                (when ngit-daemon--verbose (ngit-daemon--log "Ready to rumble"))
+                (ngit-daemon--accept-loop
+                 (setq listeners (nreverse listeners)) max-connections
+                 (lambda (client)
+                   (ngit-daemon--handle (vector 'ngit-transport 0 client client nil nil nil nil nil)
+                                        base strict folders enabled export-all relaxed init-timeout timeout))))
+            (pcase ngit-daemon--log-destination
+              ("none" 128)
+              ("syslog"
+               (ngit-daemon--log (format "fatal: unable to allocate any listen sockets on port %d" port))
+               1)
+              (_ (ngit--die "fatal: unable to allocate any listen sockets on port %d" port)))))
+      (dolist (fd listeners) (ngit-native-fd-close fd)))))
+
 
 (defun ngit-cmd-daemon (_repo args)
   "Serve Git daemon requests in inetd or loopback listener mode."
@@ -462,7 +485,7 @@
         (ngit-daemon--verbose nil) (ngit-daemon--log-destination nil)
         (enabled '("git-upload-pack"))
         (ngit-daemon--overrides (list "git-upload-pack" "git-receive-pack" "git-upload-archive"))
-        (folders nil) (listen "0.0.0.0") (port 9418) reuse pid-file relaxed
+        (folders nil) listen (port 9418) reuse pid-file relaxed
         (init-timeout 0) (timeout 0) (max-connections 32))
     (while args
       (let ((arg (pop args)))
@@ -485,7 +508,7 @@
          ((string-prefix-p "--base-path=" arg)
           (setq base (substring arg (length "--base-path="))))
          ((string-prefix-p "--listen=" arg)
-          (setq listen (substring arg (length "--listen="))))
+          (push (substring arg (length "--listen=")) listen))
          ((string-prefix-p "--port=" arg)
           (let ((value (substring arg (length "--port="))))
             (unless (string-match-p "\\`[[:space:]]*[+-]?[0-9]+\\'" value)
@@ -544,7 +567,8 @@
                   (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
               (ngit-daemon--handle conn base strict folders enabled export-all
                                    relaxed init-timeout timeout))
-          (ngit-daemon--listen listen port reuse pid-file base strict folders enabled export-all
+          (ngit-daemon--listen (or (nreverse listen) '("0.0.0.0"))
+                               port reuse pid-file base strict folders enabled export-all
                                relaxed init-timeout timeout max-connections))))))
 
 (provide 'ngit-daemon)
