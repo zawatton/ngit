@@ -89,15 +89,19 @@ changed; only commit and merge objects are written."
           (when (and args (not (string-prefix-p "-" (car args)))) (pop args)))
          ((member arg '("--onto" "--advance"))
           (when mode
-            (throw 'ngit-replay-exit (ngit-replay--usage)))
+            (ngit--die-with 128 "fatal: %s and %s are incompatible"
+                            mode arg))
           (unless args
             (throw 'ngit-replay-exit
                    (ngit-replay--option-value-error (substring arg 2))))
           (setq mode arg target (pop args)))
          ((string-match "\\`--\\(onto\\|advance\\)=\\(.+\\)\\'" arg)
-          (when mode (throw 'ngit-replay-exit (ngit-replay--usage)))
+          (when mode
+            (ngit--die-with 128 "fatal: %s and --%s are incompatible"
+                            mode (match-string 1 arg)))
           (setq mode (concat "--" (match-string 1 arg)) target (match-string 2 arg)))
-         ((string-prefix-p "--" arg) nil)
+         ((string-prefix-p "--" arg)
+          (ngit--option-error "replay" arg "error: unknown option `%s'" arg))
          ((string-prefix-p "-" arg)
           (ngit--option-error "replay" arg "error: unknown option `%s'" arg))
          (t (push arg ranges)))))
