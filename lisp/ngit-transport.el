@@ -2191,6 +2191,8 @@ A tag that is only the source of a refspec is still followed, as in git."
 (defvar ngit-tr--parser-command "fetch"
   "Whose usage text a bad fetch option shows: `pull' runs the fetch parser.")
 
+(declare-function ngit-maint-after-refetch "ngit-maint" (repo quiet))
+
 (defun ngit-cmd-fetch (repo args)
   (when (equal args '("-h")) (ngit--option-help "fetch"))
   (let ((ngit-tr--action
@@ -2201,6 +2203,7 @@ A tag that is only the source of a refspec is still followed, as in git."
         remote specs prune tags no-tags quiet force append verbose
         all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs prefetch
         atomic jobs keep update-head-ok progress negotiate-only show-forced-updates unshallow
+        (auto-maintenance t)
         submodules submodules-default submodule-prefix (ngit-tr--fetch-tips nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
         (ngit-tr--shallow-since nil) (ngit-tr--shallow-exclude nil)
@@ -2312,7 +2315,9 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((member a '("--no-quiet" "--no-verbose")) (setq quiet nil verbose nil))
               ((member a '("-f" "--force")) (setq force t))
               ((member a '("-a" "--append")) (setq append t))
-              ((member a '("--no-auto-maintenance" "--no-auto-gc" "--no-write-commit-graph")) nil)
+              ((member a '("--no-auto-maintenance" "--no-auto-gc")) (setq auto-maintenance nil))
+              ((member a '("--auto-maintenance" "--auto-gc")) (setq auto-maintenance t))
+              ((equal a "--no-write-commit-graph") nil)
               ((or (member a '("-o" "--server-option" "--no-server-option"))
                    (string-prefix-p "--server-option=" a) (string-prefix-p "-o" a))
                (setq args (ngit-tr--parse-server-option a args)))
@@ -2411,6 +2416,12 @@ A tag that is only the source of a refspec is still followed, as in git."
                 porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress prefetch
                 check-forced stdin-refspecs))
               (top (ngit-repo-toplevel repo)))
+          (when (and (= status 0) ngit-tr--refetch auto-maintenance)
+            (require 'ngit-maint)
+            (condition-case failure
+                (ngit-maint-after-refetch repo quiet)
+              (ngit-fatal
+               (ngit-native-write-stderr (concat (cadr failure) "\nerror: task 'gc' failed\n")))))
           ;; Nothing is loaded for a repository that shows no sign of submodules.
           (if (and (= status 0) (not (eq submodules 'no)) top
                    (or ngit-tr--fetch-tips (eq submodules 'yes)
