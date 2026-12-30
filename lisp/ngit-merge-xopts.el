@@ -13,7 +13,6 @@
 (defvar ngit-xdiff-algorithm)
 (defvar ngit-xdiff--whitespace-options)
 (defvar ngit-merge-rename-minimum)
-(defvar ngit-merge-renormalize nil)
 
 (autoload 'ngit--parse-rename-score "ngit-diff")
 
@@ -47,11 +46,11 @@ ignores one."
        ((member option '("ignore-space-change" "ignore-all-space"
                          "ignore-space-at-eol" "ignore-cr-at-eol"))
         (push (intern option) ngit-xdiff--whitespace-options))
-       ((or (string-match "\\`find-renames\\(?:=\\([0-9.]+%?\\)\\)?\\'" option)
-            (string-match "\\`rename-threshold=\\([0-9.]+%?\\)\\'" option))
-        (setq ngit-merge-rename-minimum
-              (and (match-string 1 option)
-                   (ngit--parse-rename-score (match-string 1 option)))))
+       ((equal option "find-renames") (setq ngit-merge-rename-minimum nil))
+       ((string-match "\\`\\(?:find-renames\\|rename-threshold\\)=\\([0-9]*\\(?:\\.[0-9]*\\)?%?\\)\\'" option)
+        (let ((threshold (match-string 1 option)))
+          (setq ngit-merge-rename-minimum
+                (unless (equal threshold "") (ngit--parse-rename-score threshold)))))
        ;; git's ort detects renames even under no-renames.
        ((member option '("no-renames" "no-renormalize"))
         (when (equal option "no-renormalize") (setq ngit-merge-renormalize nil)))

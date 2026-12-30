@@ -7,7 +7,7 @@
 (require 'ngit-rev)
 (require 'ngit-xdiff)
 (declare-function ngit-cli--usage-text "ngit-cli-usage")
-(autoload 'ngit--parse-rename-score "ngit-diff")
+(autoload 'ngit-merge-xopts-call "ngit-merge-xopts")
 
 (defun ngit-merge-tree-cmd--usage ()
   (require 'ngit-cli-usage)
@@ -131,7 +131,8 @@
   (ngit-native-map-stdin-records
    "\n"
    (lambda (line)
-     (let ((case-fold-search nil))
+     (let ((case-fold-search nil)
+           (line (string-remove-suffix "\r" line)))
        (unless (string-match "\\`\\(?:\\([^ ]+\\) -- \\)?\\([^ ]+\\) \\([^ ]+\\) *\\'" line)
          (ngit--die "fatal: malformed input line: '%s'." line))
        (ngit-merge-tree-cmd--output
@@ -265,7 +266,6 @@
   (let ((mode nil) (zero nil) (stdin nil) (names nil) (messages nil)
         (base nil) (unrelated nil) (strategy nil) (ngit-merge-subtree-shift nil) (other-option nil)
         (ngit-merge-favor nil)
-        (ngit-merge-renormalize nil)
         (ngit-merge-rename-minimum nil)
         (ngit-xdiff-algorithm ngit-xdiff-algorithm)
         (ngit-xdiff--whitespace-options nil))
@@ -312,36 +312,17 @@
       (unless (or stdin (= (length args) 2)) (ngit-merge-tree-cmd--usage))
       (when (and stdin base)
         (ngit--die "fatal: options '--merge-base' and '--stdin' cannot be used together"))
-      (dolist (option (nreverse strategy))
-        (when (string-match "\\`\\(?:find-renames\\|rename-threshold\\)=\\(.+\\)\\'" option)
-          (setq ngit-merge-rename-minimum
-                (ngit--parse-rename-score (match-string 1 option))))
-        (pcase option
-          ("ours" (setq ngit-merge-favor 'ours))
-          ("theirs" (setq ngit-merge-favor 'theirs))
-          ((or "patience" "histogram")
-           (setq ngit-xdiff-algorithm (intern option)))
-          ((or "diff-algorithm=myers" "diff-algorithm=minimal"
-               "diff-algorithm=patience" "diff-algorithm=histogram")
-           (setq ngit-xdiff-algorithm (intern (substring option 15))))
-          ((or "ignore-space-change" "ignore-all-space"
-               "ignore-space-at-eol" "ignore-cr-at-eol")
-           (push (intern option) ngit-xdiff--whitespace-options))
-          ("renormalize" (setq ngit-merge-renormalize t))
-          ("no-renormalize" (setq ngit-merge-renormalize nil))
-          ((or "no-renames" "find-renames" "rename-threshold") nil)
-          ((pred (lambda (value)
-                   (string-match-p "\\`\\(?:find-renames\\|rename-threshold\\)=.+\\'" value))) nil)
-          ((pred (lambda (value)
-                   (string-match-p "\\`subtree=.+\\'" value)))
-           (setq ngit-merge-subtree-shift (substring option 8)))
-          ("subtree" (setq ngit-merge-subtree-shift ""))
-          (_ (ngit--die "fatal: unknown strategy option: -X%s" option))))
-      (if stdin (ngit-merge-tree-cmd--batch repo names messages unrelated)
-       (ngit-merge-tree-cmd--output
-         repo
-         (ngit-merge-tree-cmd--merge repo base (car args) (cadr args) unrelated)
-         zero nil names messages))))))
+      (let ((merge-tree
+             (lambda ()
+               (if stdin
+                   (ngit-merge-tree-cmd--batch repo names messages unrelated)
+                 (ngit-merge-tree-cmd--output
+                  repo (ngit-merge-tree-cmd--merge repo base (car args) (cadr args) unrelated)
+                  zero nil names messages)))))
+        (if strategy
+            (ngit-merge-xopts-call "merge-tree" (nreverse strategy) t merge-tree)
+          (funcall merge-tree)))))))
+
 
 (provide 'ngit-merge-tree-cmd)
 ;;; ngit-merge-tree-cmd.el ends here

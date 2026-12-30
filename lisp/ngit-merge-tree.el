@@ -47,13 +47,16 @@ Other merge callers retain their tree-only naming policy.")
       (aset out 3 (or stage 0))
       out)))
 
-(defvar ngit-merge-renormalize nil)
+(defvar ngit-merge-renormalize 'config
+  "Whether to renormalize content, or read the repository configuration.")
 (defvar ngit-merge-verbosity 2)
 
 (defun ngit-merge--blob (repo path entry)
   (let ((data (if entry (cdr (ngit-read-object repo (aref entry 1))) "")))
-    (if (and ngit-merge-renormalize entry)
-        (progn (require 'ngit-worktree) (ngit-convert-to-git repo path data 'renormalize))
+    (if (and (eq ngit-merge-renormalize t) entry)
+        (progn
+          (require 'ngit-convert)
+          (ngit-convert-to-git repo path (ngit-convert-to-worktree repo path data) 'renormalize))
       data)))
 
 (defun ngit-merge--binary (data)
@@ -160,9 +163,13 @@ repository merely to replay a few unrelated paths."
   (when ngit-merge-subtree-shift
     (let ((shifted (ngit-merge-shift repo base-tree ours-tree theirs-tree ngit-merge-subtree-shift)))
       (setq base-tree (car shifted) theirs-tree (cdr shifted))))
-  (or (and (not virtual) (not ngit-merge-in-memory)
-           (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
-      (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual)))
+  (let ((ngit-merge-renormalize
+         (if (eq ngit-merge-renormalize 'config)
+             (ngit-config-bool repo "merge.renormalize" nil)
+           ngit-merge-renormalize)))
+    (or (and (not virtual) (not ngit-merge-in-memory)
+             (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
+        (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual))))
 
 (defun ngit-merge--full (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
