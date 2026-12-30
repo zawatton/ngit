@@ -22,6 +22,8 @@
 (defvar ngit-daemon--overrides nil)
 (defvar ngit-daemon--interpolated-path nil)
 (defvar ngit-daemon--user-path nil)
+(defvar ngit-daemon--base-path nil)
+(define-error 'ngit-daemon-unreachable-path "Daemon path is unreachable")
 (defvar ngit-daemon--verbose nil)
 (defvar ngit-daemon--log-destination "stderr")
 
@@ -131,9 +133,11 @@
                (or (null folders)
                    (seq-some
                     (lambda (folder)
-                      (let ((root (directory-file-name (file-truename folder))))
-                        (if strict (equal root resolved)
-                          (ngit-daemon--inside-p root resolved))))
+                      (if strict
+                          (equal (directory-file-name folder)
+                                 (directory-file-name candidate))
+                        (ngit-daemon--inside-p (directory-file-name (file-truename folder))
+                                               resolved)))
                     folders)))
       resolved)))
 
@@ -143,7 +147,7 @@
     (when path
       (require 'ngit-pack-server)
       (condition-case nil
-          (ngit-pack-server-repo path base)
+          (ngit-pack-server-repo path base strict)
         (error nil)))))
 
 (defun ngit-daemon--resolve-path (base request strict folders relaxed metadata)
@@ -158,8 +162,10 @@
            (cond (user-path (ngit-daemon--user-directory raw))
                  (ngit-daemon--interpolated-path
                   (ngit-daemon--interpolate ngit-daemon--interpolated-path raw metadata))
-                 (base (expand-file-name (substring raw 1) base))
+                 (base (concat (directory-file-name ngit-daemon--base-path) raw))
                  (t raw))))
+      (when (and strict (not relaxed) candidate (not (file-exists-p candidate)))
+        (signal 'ngit-daemon-unreachable-path nil))
       (or (and candidate (ngit-daemon--open-path candidate base strict folders))
           (and candidate (not strict)
                (ngit-daemon--open-path (concat candidate ".git") base nil folders))
@@ -167,7 +173,7 @@
                (ngit-daemon--open-path raw base strict folders))
           (if (and base (not user-path) (file-exists-p raw)
                    (not (ngit-daemon--inside-p base (file-truename raw))))
-              (error "absolute path denied")
+              (signal 'ngit-daemon-unreachable-path nil)
             (error "access denied or repository not exported: %s" raw))))))
 
 (defun ngit-daemon--log (message)
@@ -271,17 +277,16 @@
                            service repository conn enabled export-all requested))))
               (setenv "GIT_PROTOCOL" old-protocol)))
           0))
+      (ngit-daemon-unreachable-path 1)
       (error
        (when (string-match-p "ambiguous deepen-not" (error-message-string err))
          (when ngit-daemon--inetd (ngit-daemon--reset-connection conn)))
        (when (and request-parsed
-                  (not (equal (error-message-string err) "absolute path denied"))
                   (not (string-match-p "ambiguous deepen-not" (error-message-string err))))
          (condition-case nil
              (ngit-daemon--reply-error conn (error-message-string err))
            (error nil)))
        (if (and request-parsed
-                (not (equal (error-message-string err) "absolute path denied"))
                 (not (string-match-p "ambiguous deepen-not" (error-message-string err))))
            255
          1)))))
@@ -369,6 +374,7 @@
   "Serve Git daemon requests in inetd or loopback listener mode."
   (let (base (inetd nil) (strict nil) (export-all nil)
         (ngit-daemon--interpolated-path nil) (ngit-daemon--user-path nil)
+        (ngit-daemon--base-path nil)
         (ngit-daemon--verbose nil) (ngit-daemon--log-destination "stderr")
         (enabled '("git-upload-pack"))
         (ngit-daemon--overrides (list "git-upload-pack" "git-receive-pack" "git-upload-archive"))
@@ -449,7 +455,8 @@
         (if inetd 1
           (ngit--die "fatal: base-path '%s' does not exist or is not a directory" base))
       (when base
-        (setq base (file-name-as-directory (file-truename base))))
+        (setq ngit-daemon--base-path base
+              base (file-name-as-directory (file-truename base))))
       (if inetd
           (let ((ngit-daemon--inetd t)
                 (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))

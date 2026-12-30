@@ -36,8 +36,8 @@
                      (concat (file-name-directory display) target))))
       gitdir)))
 
-(defun ngit-pack-server-repo (path &optional root)
-  "Open PATH as a repository, optionally limiting discovery to ROOT."
+(defun ngit-pack-server-repo (path &optional root exact)
+  "Open PATH within ROOT. With EXACT, use the supplied repository directory."
   (when (and (getenv "GIT_NAMESPACE") (not (equal (getenv "GIT_NAMESPACE") "")))
     (error "fatal: pack services do not support GIT_NAMESPACE"))
   (let* ((process-environment (copy-sequence process-environment))
@@ -45,7 +45,7 @@
          (name (if (string-empty-p name) "/" name)))
     (setenv "GIT_DIR" nil)
     (or (catch 'repo
-          (dolist (suffix '("/.git" "" ".git/.git" ".git"))
+          (dolist (suffix (if exact '("") '("/.git" "" ".git/.git" ".git")))
             (let* ((display (concat (if (equal name "/") "" name) suffix))
                    (display (if (string-empty-p display) "/" display))
                    (entry (expand-file-name display))
