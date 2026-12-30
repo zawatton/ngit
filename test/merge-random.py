@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential randomized tests for ngit's merge-related commands.
 
-Usage: merge-random.py NGIT --seeds S --seconds N [--keep]
+Usage: merge-random.py NGIT --seeds S (--seconds N | --cases N) [--keep]
 The first slice exercises rerere commands. Later merge slices use the same
 fresh-repository, output, and repository-state comparison machinery.
 """
@@ -66,7 +66,8 @@ def git(cwd, *args, check=True):
 def make_template(root, rng, number):
     repo = os.path.join(root, "template-%d" % number)
     os.mkdir(repo)
-    git(repo, "init", "-q", "-b", "main")
+    object_format = "sha256" if number % 7 == 0 else "sha1"
+    git(repo, "init", "-q", "-b", "main", "--object-format=" + object_format)
     git(repo, "config", "user.name", "A")
     git(repo, "config", "user.email", "a@x")
     git(repo, "config", "rerere.enabled", rng.choice(["true", "true", "false"]))
@@ -124,6 +125,16 @@ def make_template(root, rng, number):
     return repo
 
 
+def compare_result(command, args, expected, actual, gitrepo, ngitrepo):
+    left, right = snapshot(gitrepo), snapshot(ngitrepo)
+    if expected != actual:
+        return command, args, expected, actual
+    for name in sorted(set(left) | set(right)):
+        if left.get(name) != right.get(name):
+            return command + " state " + name, args, expected, actual
+    return None
+
+
 def compare(ngit, template, root, seed, case, rng):
     gitrepo = os.path.join(root, "git-%d" % case)
     ngitrepo = os.path.join(root, "ngit-%d" % case)
@@ -135,14 +146,20 @@ def compare(ngit, template, root, seed, case, rng):
     if rng.random() < 0.18:
         base = git(gitrepo, "rev-parse", "main^")[1].strip().decode("ascii")
         side = git(gitrepo, "rev-parse", "side")[1].strip().decode("ascii")
-        replay_case = rng.choice(["onto", "contained", "advance"])
+        replay_case = rng.choice(["onto", "contained", "advance", "multi", "exclude", "empty"])
         if replay_case == "onto":
             replay_args = ["replay", "--onto", base, "%s..%s" % (base, side)]
         elif replay_case == "contained":
             replay_args = ["replay", "--contained", "--onto", "main",
                            "%s..%s" % (base, side)]
-        else:
+        elif replay_case == "advance":
             replay_args = ["replay", "--advance", "main", "%s..%s" % (base, side)]
+        elif replay_case == "multi":
+            replay_args = ["replay", "--onto", base, "%s..main" % base, "%s..side" % base]
+        elif replay_case == "exclude":
+            replay_args = ["replay", "--onto", base, "side", "^" + base]
+        else:
+            replay_args = ["replay", "--onto", "main", "side..side"]
         expected = run(["git", *replay_args], gitrepo, env)
         actual = run([ngit, *replay_args], ngitrepo, env)
         if expected != actual:
@@ -175,6 +192,12 @@ def compare(ngit, template, root, seed, case, rng):
             (["--trivial-merge", "main~1", "main", "side"], None),
             (["-X", "ours", "main", "side"], None),
             (["--stdin"], b"main side\nmain~1 -- main side\nmain main\n"),
+            (["--stdin", "-z", "--name-only"], b"main side\nmain~1 -- main side\n"),
+            (["--stdin", "--no-messages"], b"main main\r\nside main\r\n"),
+            (["--write-tree", "-Xdiff-algorithm=default", "main", "side"], None),
+            (["--write-tree", "-Xfind-renames=bad", "main", "side"], None),
+            (["--write-tree", "-Xsubtree", "main", "side"], None),
+            (["--write-tree", "-Xsubtree=sub", "main", "side"], None),
             (["--stdin"], b"")])
         expected = run(["git", "merge-tree", *helper_args], gitrepo, env, data)
         actual = run([ngit, "merge-tree", *helper_args], ngitrepo, env, data)
@@ -203,9 +226,11 @@ def compare(ngit, template, root, seed, case, rng):
         command = rng.choice(["merge-recursive", "merge-recursive-ours",
                               "merge-recursive-theirs", "merge-resolve",
                               "merge-octopus", "merge-subtree"])
-        helper_args = rng.choice([["main~1", "--", "main", "side"],
-                                  ["-h"], [], ["main~1", "main", "side"],
-                                  ["missing", "--", "main", "side"]])
+        variants = [["main~1", "--", "main", "side"], ["-h"], [],
+                    ["main~1", "main", "side"], ["missing", "--", "main", "side"]]
+        if command == "merge-octopus":
+            variants.append(["main~1", "--", "main", "main", "side"])
+        helper_args = rng.choice(variants)
         expected = run(["git", command, *helper_args], gitrepo, env)
         actual = run([ngit, command, *helper_args], ngitrepo, env)
         if expected != actual:
@@ -216,6 +241,15 @@ def compare(ngit, template, root, seed, case, rng):
             changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
             return command + " state " + changed, helper_args, expected, actual
         return None
+    if rng.random() < 0.08:
+        setting = rng.choice(['-s "ours"', '--no-ff --stat', '-m "configured message"',
+                              '--cleanup=scissors', '--squash --no-ff'])
+        for repo in (gitrepo, ngitrepo):
+            git(repo, "config", "branch.main.mergeOptions", setting)
+        args = ["merge", "--no-edit", "side"]
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("branch merge options", args, expected, actual, gitrepo, ngitrepo)
     if rng.random() < 0.12:
         # A merge-index call is meaningful only with unmerged stages.
         expected_merge = run(["git", "-c", "merge.ff=false", "merge", "side"], gitrepo, env)
@@ -328,13 +362,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("ngit")
     parser.add_argument("--seeds", required=True)
-    parser.add_argument("--seconds", required=True, type=float)
+    limits = parser.add_mutually_exclusive_group(required=True)
+    limits.add_argument("--seconds", type=float)
+    limits.add_argument("--cases", type=int)
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
     ngit = os.path.abspath(args.ngit)
     # Keep test repositories outside the product and runtime checkouts.
     root = tempfile.mkdtemp(prefix="ngit-merge-random-")
     os.chdir(root)
+    home = os.path.join(root, "home")
+    os.mkdir(home)
+    ENV["HOME"] = home
     seeds = []
     for part in args.seeds.split(","):
         lo, sep, hi = part.partition("-")
@@ -342,19 +381,21 @@ def main():
     if not seeds:
         print("FAIL no seeds supplied", flush=True)
         return 1
-    deadline = time.monotonic() + max(0, args.seconds)
+    deadline = (time.monotonic() + max(0, args.seconds)
+                if args.seconds is not None else float("inf"))
+    limit = args.cases if args.cases is not None else float("inf")
     cases = failures = 0
     failure_causes = {}
     kept = False
     try:
         next_seed = seeds[0]
-        while time.monotonic() < deadline:
+        while cases < limit and time.monotonic() < deadline:
             seed = next_seed
             next_seed += 1
             rng = random.Random(seed)
             template = make_template(root, rng, seed)
             for local_case in range(20):
-                if time.monotonic() >= deadline:
+                if cases >= limit or time.monotonic() >= deadline:
                     break
                 case = cases
                 result = compare(ngit, template, root, seed, case, rng)
@@ -374,7 +415,7 @@ def main():
                 cases += 1
             shutil.rmtree(template)
         if cases == 0:
-            print("FAIL seed=%d case=0 no cases ran" % args.seeds, flush=True)
+            print("FAIL seed=%s case=0 no cases ran" % args.seeds, flush=True)
             return 1
         print("merge-random: seeds=%s..%d cases=%d failures=%d" %
               (args.seeds, next_seed - 1, cases, failures), flush=True)

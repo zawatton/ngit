@@ -405,6 +405,10 @@ them anew only in a small repository, of up to 256 KiB of packs and 1,000
 loose objects; in a larger one they keep the deltas it has, which are
 better).
 
+External merge drivers require a local shell and are unavailable on
+Windows. The recursive merge helpers can differ from Git in rename
+conflicts, diagnostics, and the index stages they leave for resolution.
+
 Repack can choose a different delta layout from Git. Pack names depend on
 the encoded pack, so commands that read pack names on stdin require names
 from the current object store. Maintenance runs tasks synchronously.
