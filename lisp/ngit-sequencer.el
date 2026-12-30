@@ -1171,7 +1171,7 @@ when the command fails before committing; return 2."
         (when (or (getenv "GIT_NOTES_REWRITE_REF") (ngit-config-get repo "notes.rewriteRef"))
           (ngit-notes-copy-rewritten repo "rebase" rewritten "Notes added by 'git notes copy'\n"))
         (ngit-hook-run repo "post-rewrite" '("rebase") rewritten)))
-    (when (ngit-rebase-value repo "verbose")
+    (when (and (not ngit-rebase-apply-backend) (ngit-rebase-value repo "verbose"))
       ;; The final diffstat compares the top-level tree entries.
       (ngit--emit-stat
        (ngit--stat-entries
@@ -2349,7 +2349,7 @@ TODO is the list as it was before LINE was taken from it."
                          repo todo-lines ref onto original
                          (list :context apply-context :whitespace whitespace
                                :ignore-space ignore-space :quiet quiet :signoff signoff
-                               :author-date (and apply-requested cdate)
+                               :verbose verbose :author-date (and apply-requested cdate)
                                :ignore-date (and apply-requested idate)
                                :rerere rerere)))
                     (progn

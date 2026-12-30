@@ -90,8 +90,13 @@
       (when (cdr entry)
         (ngit-rebase-apply-state--write dir (car entry) (cdr entry))))
     (ngit-worktree-delete-directory merge-dir)
-    (ngit-am-rebase-run repo (plist-get opts :author-date) (plist-get opts :ignore-date)
-                        (plist-get opts :quiet))
+    (condition-case err
+        (ngit-am-rebase-run repo (plist-get opts :author-date) (plist-get opts :ignore-date)
+                            (plist-get opts :quiet))
+      (ngit-fatal
+       (when (and (plist-get opts :verbose) (file-directory-p dir))
+         (ngit-rebase-apply-state--write dir "verbose" ""))
+       (signal (car err) (cdr err))))
     (ngit-rebase-finish repo ref onto original)))
 
 (defun ngit-rebase-apply-state-author (commit)
