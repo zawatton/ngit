@@ -152,6 +152,188 @@ CASES += [
     ('verify-tag', ['--n', 'v1']),
 ]
 
+# Signing, verification, and related argument forms from the Git command synopses.
+CASES += [
+
+    # git commit
+    ('commit', ['-S', '--allow-empty', '-m', '']),
+    ('commit', ['-S', '--allow-empty', '-F', 'file']),
+    ('commit', ['-S', '--allow-empty', '-F', 'missing']),
+    ('commit', ['-S', '--allow-empty', '-F', '-']),
+    ('commit', ['-S', '-m', 'tracked', '--', 'file', 'café_日本']),
+    ('commit', ['-S', '-m', 'missing', '--', 'missing']),
+    ('commit', ['-S', '--allow-empty', '--amend', '--no-edit']),
+    ('commit', ['--gpg-sign=', '--allow-empty', '-m', 'empty key']),
+    ('commit', ['--no-gpg-si', '--allow-empty', '-m', 'plain']),
+    ('commit', ['--gpg-sign', '--no-gpg-sign', '--allow-empty', '-m', 'last wins']),
+    ('commit', ['--gpg-sign', '--allow-empty', '-m', 'empty', '--']),
+    ('commit', ['--g', '--allow-empty', '-m', 'prefix']),
+    ('commit', ['--gpg-sign', '--bad-option']),
+    ('commit', ['--gpg-sign', '--end-of-options', '-m', 'literal']),
+
+    # git tag
+    ('tag', ['-h']),
+    ('tag', ['-s', '-F', 'file', 'v2', 'topic']),
+    ('tag', ['-s', '-F', 'missing', 'v2']),
+    ('tag', ['-s', '-F', '-', 'v2']),
+    ('tag', ['-s', '-m', '', 'v2']),
+    ('tag', ['-s', '-m', 'one', '-m', 'two', 'v2']),
+    ('tag', ['-s', '--cleanup=verbatim', '-m', '  tag\n\n', 'v2']),
+    ('tag', ['-s', '--trailer=Reviewed-by: Tester', '-m', 'tag', 'v2']),
+    ('tag', ['-s', '--create-reflog', '-m', 'tag', 'v2']),
+    ('tag', ['-s', '-m', 'tag', '--', 'v2', 'HEAD^{tree}']),
+    ('tag', ['-s', '-m', 'tag', 'v2', 'missing']),
+    ('tag', ['-s', '-m', 'tag', '']),
+    ('tag', ['-s', '-m', 'tag', 'v2', 'HEAD', 'topic']),
+    ('tag', ['-u']),
+    ('tag', ['--local-u=TESTKEY', '-m', 'tag', 'v2']),
+    ('tag', ['-u', '', '-m', 'tag', 'v2']),
+    ('tag', ['-s', '--no-sig', '-m', 'tag', 'v2']),
+    ('tag', ['-s', '--no-sign', '-m', 'tag', 'v2']),
+    ('tag', ['-v', 'missing', 'v1', 'missing-again']),
+    ('tag', ['--verify', '--format', '%(tag)', 'v1']),
+    ('tag', ['-v', '--format=', 'v1']),
+    ('tag', ['-v', '--', 'v1']),
+    ('tag', ['--si', '-m', 'tag', 'v2']),
+    ('tag', ['-s', '--unknown']),
+    ('tag', ['-l', '-n1', '--contains', 'HEAD']),
+    ('tag', ['--list', '--no-contains', 'topic']),
+    ('tag', ['--list', '--points-at', 'v1']),
+    ('tag', ['--list', '--merged', 'HEAD', '--no-merged', 'topic']),
+    ('tag', ['--list', '--no-column', '--sort=-version:refname', '--omit-empty', '--format=%(objectname)']),
+    ('tag', ['--list', '--ignore-case', 'V*']),
+    ('tag', ['-d', 'missing', 'v1']),
+
+    # git merge
+    ('merge', ['-h']),
+    ('merge', ['--no-ff', '--no-edit', '-S', 'topic']),
+    ('merge', ['--no-ff', '--no-edit', '--gpg-si=TESTKEY', 'topic']),
+    ('merge', ['--no-ff', '--no-edit', '-S', '--no-gpg-sign', 'topic']),
+    ('merge', ['--no-ff', '--no-edit', '--verify-sig', 'topic']),
+    ('merge', ['--no-ff', '--no-edit', '--verify-signatures', '--no-verify-sig', 'topic']),
+    ('merge', ['--verify-signatures', 'v1', 'topic']),
+    ('merge', ['--verify-signatures', '--', 'HEAD']),
+    ('merge', ['--verify-signatures', 'missing']),
+    ('merge', ['--verify-signatures', '']),
+    ('merge', ['--verify-signatures', '--bad-option']),
+    ('merge', ['--verify-signatures', '--abort']),
+    ('merge', ['--verify-signatures', '--continue']),
+
+    # git cherry-pick
+    ('cherry-pick', ['-h']),
+    ('cherry-pick', ['-S', 'topic']),
+    ('cherry-pick', ['--gpg-si=TESTKEY', 'topic']),
+    ('cherry-pick', ['-S', '--no-gpg-sign', 'topic']),
+    ('cherry-pick', ['--no-gpg-si', '--', 'topic']),
+    ('cherry-pick', ['-S', '--no-commit', 'topic']),
+    ('cherry-pick', ['-S', 'missing']),
+    ('cherry-pick', ['-S', '']),
+    ('cherry-pick', ['-S', '--bogus']),
+    ('cherry-pick', ['-S', '--abort']),
+
+    # git revert
+    ('revert', ['-h']),
+    ('revert', ['-S', '--no-edit', 'HEAD^']),
+    ('revert', ['--gpg-si=TESTKEY', '--no-edit', 'HEAD^']),
+    ('revert', ['-S', '--no-gpg-sign', '--no-edit', '--', 'HEAD^']),
+    ('revert', ['--no-gpg-si', '--no-edit', 'HEAD^']),
+    ('revert', ['-S', '--no-commit', 'HEAD^']),
+    ('revert', ['-S', 'missing']),
+    ('revert', ['-S', '']),
+    ('revert', ['-S', '--bogus']),
+
+    # git rebase
+    ('rebase', ['-h']),
+    ('rebase', ['-S', '--force-rebase', 'HEAD^']),
+    ('rebase', ['--gpg-si=TESTKEY', '--force-rebase', 'HEAD^']),
+    ('rebase', ['-S', '--no-gpg-sign', '--force-rebase', 'HEAD^']),
+    ('rebase', ['--no-gpg-si', '--force-rebase', '--', 'HEAD^']),
+    ('rebase', ['-S', 'missing']),
+    ('rebase', ['-S', '']),
+    ('rebase', ['-S', '--bogus']),
+    ('rebase', ['-S', '--abort']),
+
+    # git am
+    ('am', ['-h']),
+    ('am', ['-S', '../sign-fixture.mbox']),
+    ('am', ['--gpg-si=TESTKEY', '../sign-fixture.mbox']),
+    ('am', ['-S', '--no-gpg-sign', '--', '../sign-fixture.mbox']),
+    ('am', ['--no-gpg-si', '../sign-fixture.mbox']),
+    ('am', ['-S', 'missing']),
+    ('am', ['-S', '']),
+    ('am', ['-S', '--bogus']),
+    ('am', ['-S', '--abort']),
+    ('am', ['-S']),
+
+    # git pull
+    ('pull', ['-h']),
+    ('pull', ['--no-rebase', '--no-ff', '--no-edit', '-S', '../base', 'topic']),
+    ('pull', ['--no-rebase', '--no-ff', '--no-edit', '--gpg-si=TESTKEY', '../base', 'topic']),
+    ('pull', ['--no-rebase', '--verify-sig', '../base', 'topic']),
+    ('pull', ['--no-rebase', '--no-ff', '--no-edit', '-S', '--no-gpg-sign', '../base', 'topic']),
+    ('pull', ['--no-rebase', '--no-verify-sig', '--', '../base', 'topic']),
+    ('pull', ['--verify-signatures', '../base', 'missing']),
+    ('pull', ['--verify-signatures', '']),
+    ('pull', ['-S', '--bogus']),
+
+    # git push
+    ('push', ['-h']),
+    ('push', ['--signed=yes', 'origin', 'master']),
+    ('push', ['--signed=no', 'origin', 'master']),
+    ('push', ['--signed=always', 'origin', 'master']),
+    ('push', ['--signed=', 'origin', 'master']),
+    ('push', ['--signed', '--no-signed', 'origin', 'master']),
+    ('push', ['--sign=true', 'origin', 'master']),
+    ('push', ['--signed', '--', 'origin', 'master']),
+    ('push', ['--signed=if-asked', '--dry-run', 'origin', 'master']),
+    ('push', ['--signed', 'origin', 'master', 'topic']),
+    ('push', ['--signed', 'origin', 'missing']),
+    ('push', ['--signed', 'origin', '']),
+    ('push', ['--signed', '--bogus']),
+    ('push', ['--signed=0', 'origin', 'master']),
+    ('push', ['--signed=1', 'origin', 'master']),
+    ('push', ['--signed=-1', 'origin', 'master']),
+    ('push', ['--signed=on', 'origin', 'master']),
+    ('push', ['--signed=off', 'origin', 'master']),
+    ('push', ['--signed=TRUE', 'origin', 'master']),
+    ('push', ['--signed=NO', 'origin', 'master']),
+    ('push', ['--signed=If-Asked', 'origin', 'master']),
+
+    # git log
+    ('log', ['-h']),
+    ('log', ['--show-signat', '-1', 'HEAD']),
+    ('log', ['--show-signature', '--no-show-signat', '-1', 'HEAD']),
+    ('log', ['--show-signature', '--format=%G?|%GG|%GS|%GK|%GF|%GP|%GT', 'HEAD', 'topic', '--', 'file', 'café_日本']),
+    ('log', ['--show-signature', '--output=../missing-folder/log', '-1']),
+    ('log', ['--show-signature', 'missing']),
+    ('log', ['--show-signature', '--bogus']),
+
+    # git show
+    ('show', ['-h']),
+    ('show', ['--show-signat', '-s', 'v1']),
+    ('show', ['--show-signature', '--no-show-signat', '-s', 'HEAD']),
+    ('show', ['--show-signature', '--format=%G?|%GG|%GS|%GK|%GF|%GP|%GT', '-s', 'HEAD', 'topic']),
+    ('show', ['--show-signature', '--output=../missing-folder/show', 'HEAD']),
+    ('show', ['--show-signature', '--bogus']),
+
+    # git for-each-ref
+    ('for-each-ref', ['-h']),
+    ('for-each-ref', ['--format=%(signature:grade) %(signature:trustlevel)', 'refs/heads', 'refs/tags']),
+    ('for-each-ref', ['--format=%(signature:bogus)']),
+    ('for-each-ref', ['--format=%(signature:grade)', '--', 'refs/heads/master']),
+    ('for-each-ref', ['--format=%(signature:grade)', '--bogus']),
+]
+
+# These cases feed a message or patch through stdin, which is empty in other cases.
+STDIN_CASES = [
+    ("commit", ["-S", "--allow-empty", "-F", "-"], b"Commit from stdin\n"),
+    ("tag", ["-s", "-F", "-", "stdin-tag", "topic"], b"Tag from stdin\n"),
+    ("commit-tree", ["-S", "-F", "-", "$TREE", "-p", "HEAD", "-p", "topic"],
+     b"Tree from stdin\n"),
+    ("am", ["-S", "-"], "patch"),
+    ("am", ["-S", "../sign-fixture.mbox", "../sign-second.mbox"], None),
+]
+
 BARE_CASES = [
     ("commit", ["--allow-empty", "-S", "-m", "bare-commit"]),
     ("tag", ["-s", "-m", "bare-tag", "v2"]),
@@ -191,8 +373,9 @@ SHA256_CASES = [
 ]
 
 
-def run(args, cwd, env):
-    p = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+def run(args, cwd, env, data=None):
+    p = subprocess.run(args, cwd=cwd, env=env, input=data,
+                       stdin=subprocess.DEVNULL if data is None else None,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
     return p.returncode, p.stdout, p.stderr
 
@@ -207,7 +390,7 @@ def snapshot(repo):
             rel = os.path.relpath(path, gitdir)
             if (rel.startswith(("objects/", "refs/", "logs/")) or
                     rel in ("HEAD", "packed-refs", "ORIG_HEAD", "MERGE_HEAD",
-                            "MERGE_MSG", "CHERRY_PICK_HEAD", "REBASE_HEAD")):
+                            "MERGE_MSG", "CHERRY_PICK_HEAD", "REBASE_HEAD", "TAG_EDITMSG", "FETCH_HEAD")):
                 with open(path, "rb") as f:
                     result[rel] = f.read()
     for root, dirs, files in os.walk(repo):
@@ -297,31 +480,59 @@ printf '%s\\n' '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2
     run(git + ["commit", "--allow-empty", "-qS", "-m", "topic"], root, env)
     run(git + ["checkout", "-q", "master"], root, env)
 
+    def make_patch(revision, path):
+        status, data, error = run(git + ["format-patch", "-1", "--stdout", revision], root, env)
+        if status:
+            raise RuntimeError(error)
+        with open(path, "wb") as stream:
+            stream.write(data)
+        return data
+
+    patch = make_patch("topic", "sign-fixture.mbox")
+    run(git + ["checkout", "-qb", "patch-series", "topic"], root, env)
+    with open(os.path.join(base, "second patch"), "wb") as stream:
+        stream.write(b"second patch\n")
+    run(git + ["add", "second patch"], root, env)
+    run(git + ["commit", "-qm", "next patch"], root, env)
+    make_patch("patch-series", "sign-second.mbox")
+    run(git + ["checkout", "-q", "master"], root, env)
+    run(git + ["branch", "-D", "patch-series"], root, env)
+
     failures = 0
-    for number, (command, template) in enumerate(CASES, 1):
+    cases = [(command, args, None) for command, args in CASES] + STDIN_CASES
+    for number, (command, template, data) in enumerate(cases, 1):
+        if data == "patch":
+            data = patch
         repos = [os.path.join(root, "git-case-%d" % number),
                  os.path.join(root, "ngit-case-%d" % number)]
         for repo in repos:
             shutil.copytree(base, repo, copy_function=shutil.copy2)
         args = [x.replace("$TREE", run(["git", "-C", repos[0], "write-tree"], root, env)[1].decode().strip())
                 for x in template]
+        remote_refs = []
         if command == "push":
             remote = os.path.join(root, "remote-%d.git" % number)
-            run(["git", "init", "--bare", "-q", remote], root, env)
-            run(["git", "--git-dir", remote, "config", "receive.certNonceSeed", "hand-test-seed"], root, env)
-            run(["git", "--git-dir", remote, "config", "gpg.program", signer], root, env)
             for repo in repos:
                 run(["git", "-C", repo, "remote", "add", "origin", remote], root, env)
-            expected = run(["git", "-C", repos[0], "push"] + args, root, env)
-            run(["git", "--git-dir", remote, "update-ref", "-d", "refs/heads/master"], root, env)
-            actual = run([ngit, "-C", repos[1], "push"] + args, root, dict(env, NGIT_NO_IMAGE="1"))
+            results = []
+            for exe, repo in zip(("git", ngit), repos):
+                run(["git", "init", "--bare", "-q", remote], root, env)
+                run(["git", "--git-dir", remote, "config", "receive.certNonceSeed", "hand-test-seed"], root, env)
+                run(["git", "--git-dir", remote, "config", "gpg.program", signer], root, env)
+                results.append(run([exe, "-C", repo, "push"] + args, root, dict(env, NGIT_NO_IMAGE="1")))
+                remote_refs.append(run(
+                    ["git", "--git-dir", remote, "for-each-ref", "--format=%(refname) %(objectname)"], root, env))
+                shutil.rmtree(remote)
+            expected, actual = results
         else:
-            expected = run(["git", "-C", repos[0], command] + args, root, env)
-            actual = run([ngit, "-C", repos[1], command] + args, root, dict(env, NGIT_NO_IMAGE="1"))
+            expected = run(["git", "-C", repos[0], command] + args, root, env, data)
+            actual = run([ngit, "-C", repos[1], command] + args, root, dict(env, NGIT_NO_IMAGE="1"), data)
         left, right = snapshot(repos[0]), snapshot(repos[1])
-        if expected != actual or left != right:
+        if expected != actual or left != right or (remote_refs and remote_refs[0] != remote_refs[1]):
             failures += 1
             print("case %d %s %r: git=%r ngit=%r" % (number, command, args, expected, actual))
+            if remote_refs and remote_refs[0] != remote_refs[1]:
+                print("  receiver refs differ: git=%r ngit=%r" % tuple(remote_refs))
             for path in sorted(set(left) | set(right)):
                 if left.get(path) != right.get(path):
                     print("  state differs: %s" % path)
@@ -433,7 +644,7 @@ printf '%s\\n' '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2
         shutil.rmtree(repos[1])
     failures += sha_differences
     print("sign-manual-cases: %d main + %d bare + %d linked + %d SHA-256 cases, %d differences" %
-          (len(CASES), len(BARE_CASES), len(LINKED_CASES), len(SHA256_CASES), failures))
+          (len(cases), len(BARE_CASES), len(LINKED_CASES), len(SHA256_CASES), failures))
     return 1 if failures else 0
 
 
