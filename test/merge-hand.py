@@ -424,6 +424,15 @@ def cases():
         yield Case(f"aligned-directory-renames-{setting}-{tip}", "aligned-directory-renames",
                    ("merge", "--no-edit", other),
                    (("switch", "-q", tip), ("config", "merge.directoryRenames", setting)))
+    for shape, tip in product(("add", "delete"), ("main", "side")):
+        setup = ()
+        if shape == "delete":
+            setup = (("switch", "-q", "side"), ("rm", "old"),
+                     ("commit", "-qm", "delete original file"))
+        other = "side" if tip == "main" else "main"
+        yield Case(f"recursive-rename-{shape}-collision-{tip}", "rename-add-collision",
+                   ("merge-recursive", "base", "--", "HEAD", other),
+                   (*setup, ("switch", "-q", tip)))
     yield Case("tree-rename-add-collision", "rename-add-collision",
                ("merge-tree", "--write-tree", "--merge-base", "base", "main", "side"))
     for helper in ("merge-recursive", "merge-subtree"):
