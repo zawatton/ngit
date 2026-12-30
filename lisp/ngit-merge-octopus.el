@@ -212,7 +212,7 @@ STRATEGY is the one asked for, or nil."
     (let ((reduced (ngit-octopus-reduce repo head heads)))
       (when (and (= (length (car reduced)) 1) (member strategy '("octopus" "resolve" "subtree"))
                  ;; A rebased merge one of whose parents another contains.
-                 (not (and ngit-merge-octopus-one-head (equal strategy "octopus"))))
+                 (not (and ngit-merge-octopus-one-head (member strategy '("octopus" "resolve")))))
         (ngit--die "ngit: merge -s %s with one head is not supported" strategy))
       (list (car reduced) (cdr reduced)
             (if (equal names '("FETCH_HEAD"))
@@ -281,7 +281,8 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
       (ngit-ident repo "COMMITTER")
       (unless (plist-get options :no-commit) (ngit-ident repo "AUTHOR"))
       (when (and (not external) (not (member strategy '("octopus" "ours")))
-                 (or (cdr heads) (member strategy '("resolve" "subtree"))))
+                 (or (cdr heads) (equal strategy "subtree")
+                     (and (equal strategy "resolve") (not ngit-merge-octopus-one-head))))
         (unless (equal strategy "resolve")
           (ngit-native-write-stderr "error: Not handling anything other than two heads merge.\n"))
         (ngit--die-with 2 "Merge with strategy %s failed." strategy))
@@ -324,7 +325,8 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                 (ngit--die-with 2 "Merge with strategy ours failed."))
               (setq tree (ngit-unhex (ngit-hex ours)))))
          (t
-          (let ((result (ngit-octopus-merge repo head remotes
+          (let* ((ngit-merge-resolve-strategy (equal strategy "resolve"))
+                 (result (ngit-octopus-merge repo head remotes
                                             (mapcar (lambda (h) (ngit-refname-text (aref h 0))) heads))))
             (when (= (car result) 2)
               (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
@@ -532,13 +534,15 @@ Return (STATUS TABLE UNMERGED IMAGE CONFLICTS DESCRIPTION). STATUS is 0,
          (ngit--emit "Trying really trivial in-index merge...\n")
          (let ((step (ngit-octopus--aggressive table (mapcar tables common)
                                                (funcall tables remote))))
-           (when (cdr step)
-             (ngit--emit "Nope.\n")
-             (ngit-native-write-stderr "error: Merge requires file-level merging\n")
-             (throw 'ngit-octopus 2))
-           (ngit-octopus--check repo index original (car step) nil)
-           (ngit--emit "Wonderful.\n")
-           (throw 'ngit-octopus (list 0 (car step) nil nil nil "In-index merge"))))
+           (if (cdr step)
+               (progn
+                 (ngit--emit "Nope.\n")
+                 (ngit-native-write-stderr "error: Merge requires file-level merging\n")
+                 (unless ngit-merge-resolve-strategy
+                   (throw 'ngit-octopus 2)))
+             (ngit-octopus--check repo index original (car step) nil)
+             (ngit--emit "Wonderful.\n")
+             (throw 'ngit-octopus (list 0 (car step) nil nil nil "In-index merge")))))
        (cond
         ((not common)
          (ngit-native-write-stderr (format "Unable to find common commit with %s\n" name))
@@ -551,7 +555,9 @@ Return (STATUS TABLE UNMERGED IMAGE CONFLICTS DESCRIPTION). STATUS is 0,
          (setq ngit-octopus--written nil))
         (t
          (setq ff nil)
-         (ngit--emit "Trying simple merge with " name "\n")
+         (if ngit-merge-resolve-strategy
+             (ngit--emit "Trying simple merge.\n")
+           (ngit--emit "Trying simple merge with " name "\n"))
          (let* ((step (ngit-octopus--aggressive
                        table (mapcar tables common) (funcall tables remote))))
            (setq table (car step) unmerged (cdr step))
@@ -560,7 +566,9 @@ Return (STATUS TABLE UNMERGED IMAGE CONFLICTS DESCRIPTION). STATUS is 0,
            ;; of a sparse checkout again.
            (setq ngit-octopus--written nil)
            (when unmerged
-             (ngit--emit "Simple merge did not work, trying automatic merge.\n")
+             (ngit--emit (if ngit-merge-resolve-strategy
+                             "Simple merge failed, trying Automatic merge.\n"
+                           "Simple merge did not work, trying automatic merge.\n"))
              (let (left)
                (setq image nil)
                (dolist (u unmerged)
