@@ -59,7 +59,8 @@
   (unless (= (length args) 2)
     (ngit--die-with 129 "usage: git remote-ext <remote> <url>"))
   (ngit-remote-helper--serve
-   (lambda (service) (ngit-remote-ext-open (cadr args) service process-environment))))
+   (lambda (service) (ngit-remote-ext-open (cadr args) service process-environment))
+   (lambda (_command) (ngit--die-with 1 "Bad command"))))
 
 (provide 'ngit-remote-ext)
 ;;; ngit-remote-ext.el ends here

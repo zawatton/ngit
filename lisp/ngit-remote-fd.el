@@ -28,7 +28,8 @@
     (ngit--die-with 129 "usage: git remote-fd <remote> <url>"))
   (let ((fds (ngit-remote-fd--parse (cadr args))))
     (ngit-remote-helper--serve
-     (lambda (_service) (apply #'ngit-remote-fd--connect fds)))))
+     (lambda (_service) (apply #'ngit-remote-fd--connect fds))
+     (lambda (command) (ngit--die "fatal: Bad command: %s" command)))))
 
 (provide 'ngit-remote-fd)
 ;;; ngit-remote-fd.el ends here

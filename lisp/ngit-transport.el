@@ -3606,12 +3606,13 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                        (ngit-config-get repo "remote.pushdefault") default-remote))
            (url (or ngit-tr--push-url-override (ngit-tr--url repo remote t)))
            (specs (ngit-tr--tag-refspecs (nreverse specs) nil))
-           (mirror (or mirror (ngit-config-bool repo (concat "remote." remote ".mirror") nil)))
+           (mirror-option mirror)
+           (mirror (or mirror-option (ngit-config-bool repo (concat "remote." remote ".mirror") nil)))
            (mode (ngit-config-get repo "push.default"))
            (configured (mapcar #'ngit-refname-bytes
                                (ngit-tr--config-all repo (concat "remote." remote ".push"))))
            (auto (ngit-config-bool repo "push.autosetupremote" nil))
-           (conn nil) failed sent transport-failed updates parsed-specs local-refs rows started reports
+           (conn nil) failed sent transport-failed unpacked updates parsed-specs local-refs rows started abort-request reports
            tracking-messages upstream-updates atomic-rejected)
       (setq ngit-tr--last-push-remote remote)
       (when (and mode (not (member mode '("nothing" "matching" "simple" "upstream" "tracking" "current"))))
@@ -3623,7 +3624,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
           (require 'ngit-diff-options)
           (ngit-diff-options--config-fatal "push.default" (if (consp origin) (car origin) origin) (cdr-safe origin))))
       (let ((options (delq nil (list (and delete "'--delete'") (and tags "'--tags'")
-                                     (and all "'--all/--branches'") (and mirror "'--mirror'")))))
+                                     (and all "'--all/--branches'") (and mirror-option "'--mirror'")))))
         (when (cdr options)
           (ngit--die "fatal: options %s%s and %s cannot be used together"
                      (mapconcat #'identity (butlast options) ", ")
@@ -3706,11 +3707,15 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (unless push-options-set
               (setq push-options (reverse (ngit-tr--config-all repo "push.pushoption"))))
             (setq push-options (nreverse push-options))
-            (when (and atomic (not (member "atomic" caps)))
-              (ngit--die "fatal: the receiving end does not support --atomic push\nfatal: the remote end hung up unexpectedly"))
-            (when (and push-options (not (member "push-options" caps)))
-              (ngit--die "fatal: the receiving end does not support push options\nfatal: the remote end hung up unexpectedly"))
             (setq updates (ngit-tr--push-map repo refs parsed-specs local-refs all url mirror prune follow))
+            (let ((unsupported
+                   (cond ((and atomic (not (member "atomic" caps))) "--atomic push")
+                         ((and push-options (not (member "push-options" caps))) "push options"))))
+              (when unsupported
+                (setq abort-request t)
+                (ngit-native-write-stderr
+                 (format "fatal: the receiving end does not support %s\n" unsupported))
+                (ngit--die "")))
             (ngit-tr--push-validate repo remote updates (or force mirror) (nreverse leases) lease-all includes)
             (dolist (update updates)
               (when (stringp (aref update 5)) (setq failed (or failed (aref update 5)))))
@@ -3805,8 +3810,10 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                       (ngit-delete-file path))))))
             (ngit-tr--finish-write conn)
             (when sent
-              (let ((status (ngit-tr--push-status (ngit-tr--push-report conn sideband) updates)))
+              (let* ((report (ngit-tr--push-report conn sideband))
+                     (status (ngit-tr--push-status report updates)))
                 (setq transport-failed (car status) failed (or failed transport-failed)
+                      unpacked (equal (car report) "unpack ok")
                       reports (nth 1 status))))
             (let ((status (ngit-tr--close conn)))
               (unless (or atomic-rejected (= status 0))
@@ -3894,7 +3901,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (dolist (tracking (nreverse tracking-messages))
               (ngit-native-write-stderr (format "updating local tracking ref '%s'\n" tracking)))
             (cond
-             ((and porcelain (not transport-failed)) (ngit--emit "Done\n"))
+             ((and porcelain (or unpacked (not transport-failed))) (ngit--emit "Done\n"))
              ((and (not porcelain) (not quiet) (not failed)
                    (seq-every-p (lambda (u) (memq (aref u 5) '(uptodate skipped))) updates))
               (ngit-native-write-stderr "Everything up-to-date\n")))
@@ -3903,7 +3910,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                 (ngit-native-write-stderr (concat "error: failed to push some refs to '" (ngit-tr--display-url url) "'\n"))
                 (ngit-tr--push-advice repo updates branch)))
             (if failed 1 0))
-        (unless (or started (eq (aref conn 9) 'failed)) (ngit-transport-write conn "0000"))
+        (unless (or started abort-request (eq (aref conn 9) 'failed))
+          (ngit-transport-write conn "0000"))
         (ngit-tr--finish-write conn)
         (ngit-tr--close conn)))))
 

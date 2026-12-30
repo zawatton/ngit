@@ -53,7 +53,7 @@
                         (when (= i 0) (ngit-transport-finish-write conn)))
                        (t (aset route 2 count) (aset route 3 0))))))))))))))
 
-(defun ngit-remote-helper--serve (open)
+(defun ngit-remote-helper--serve (open bad-command)
   "Read helper requests and call OPEN with the selected service."
   (catch 'connected
     (let ((stdio (vector 'ngit-transport 0 1 0 nil nil))
@@ -68,7 +68,7 @@
                 (ngit-remote-helper--copy conn)
               (setq status (ngit-transport-close conn)))
             (throw 'connected status)))
-         (t (ngit--die "fatal: Bad command")))))
+         (t (funcall bad-command line)))))
     0))
 
 (provide 'ngit-remote-helper)
