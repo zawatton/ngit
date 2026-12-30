@@ -1061,7 +1061,8 @@ when the command fails before committing; return 2."
         (ngit-rebase-todo-finish-refs repo))
       (when ngit-rebase-apply-backend
         (ngit-seq-remove repo "AUTO_MERGE"))
-      (ngit-seq-remove repo "REBASE_HEAD")
+      (when ngit-rebase-apply-backend
+        (ngit-seq-remove repo "REBASE_HEAD"))
       (ngit-seq-remove repo "rebase-merge"))
     0))
 
