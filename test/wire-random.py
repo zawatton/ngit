@@ -355,6 +355,41 @@ def rejected_push_pack_case(root, branch, tag, rng, ngit, git, home):
             "push-rejected-pack")
 
 
+def fetch_exclusion_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    version = rng.choice(["0", "1", "2"])
+    source = os.path.join(root, "work")
+    run([git, "branch", "ambiguous", "HEAD^"], env, cwd=source).check_returncode()
+    run([git, "tag", "ambiguous", "HEAD^"], env, cwd=source).check_returncode()
+    mode = rng.choice(["missing-ref", "ambiguous", "qualified", "missing-exclusion"])
+    name = {"missing-ref": "refs/tags/ambiguous", "ambiguous": "ambiguous",
+            "qualified": "refs/tags/ambiguous", "missing-exclusion": "absent"}[mode]
+    ref = "absent" if mode == "missing-ref" else branch
+    append = rng.choice([False, True])
+    existing = rng.choice([False, True])
+    args = ["-c", "protocol.version=" + version, "fetch", "--shallow-exclude=" + name]
+    if append:
+        args.append("--append")
+    args.extend(["file://" + source, ref])
+    states = []
+    for executable, folder in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        path = os.path.join(root, folder)
+        if existing:
+            fetch_head = os.path.join(path, ".git", "FETCH_HEAD")
+            with open(fetch_head, "wb") as stream:
+                stream.write(b"previous fetch data\n")
+        result = run([executable, *args], env, cwd=path)
+        inventory = run([git, "cat-file", "--batch-all-objects", "--batch-check"], env, cwd=path)
+        inventory.check_returncode()
+        states.append(((result.returncode, result.stdout, result.stderr),
+                       inventory.stdout, directory_snapshot(path)))
+    expected, actual = states
+    return (expected == actual, f"fetch exclusion version={version} case={mode} "
+            f"append={append} existing={existing} Git={expected[0]!r} ngit={actual[0]!r} "
+            f"objects_equal={expected[1] == actual[1]} files_equal={expected[2] == actual[2]}",
+            "fetch-shallow-exclude")
+
+
 def shallow_push_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     source = os.path.join(root, "work")
@@ -870,6 +905,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 83 == 0:
+            return fetch_exclusion_case(root, branch, rng, ngit, git, home)
         if seed % 79 == 0:
             return max_push_input_case(root, branch, rng, ngit, git, home)
         if seed % 73 == 0:
