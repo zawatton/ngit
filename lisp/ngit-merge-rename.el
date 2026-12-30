@@ -170,7 +170,7 @@ consume a source even when two different sources meet at one destination."
            ;; the merged version across stage 2 and stage 3 destinations.
            ((and od td (not (equal od td)))
             (let* ((content (let ((ngit-merge-marker-extra (1+ ngit-merge-marker-extra)))
-                              (ngit-merge-rename--content repo s b o th ol tl depth)))
+                              (ngit-merge-rename--merged repo s b o th ol tl depth t)))
                    (merged (car content))
                    ;; An opaque merge can only select a side, not synthesize
                    ;; shared content.  Preserve the other side at its name.
