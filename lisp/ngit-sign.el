@@ -9,6 +9,27 @@
 (defvar ngit-sign--rebase-line nil)
 (defvar ngit-hash-name)
 
+(defun ngit-sign--validate-min-trust (repo)
+  "Reject an invalid `gpg.minTrustLevel' value in REPO."
+  (let ((minimum (ngit-config-get repo "gpg.minTrustLevel")))
+    (when (and minimum
+               (not (member (downcase minimum)
+                            '("never" "marginal" "fully" "ultimate"))))
+      (let* ((file (expand-file-name "config" (ngit-repo-commondir repo)))
+             (text (and (file-exists-p file)
+                        (ngit-native-read-bytes file 0 (ngit-native-file-size file))))
+             (line 1))
+        (when text
+          (catch 'found
+            (dolist (entry (split-string text "\n"))
+              (when (string-match-p "^[ \t]*mintrustlevel[ \t]*="
+                                    (downcase entry))
+                (throw 'found line))
+              (setq line (1+ line)))))
+        (ngit--die-with
+         128 (format "error: invalid value for 'gpg.mintrustlevel': '%s'\nfatal: bad config variable 'gpg.mintrustlevel' in file '.git/config' at line %d"
+                     minimum line))))))
+
 (defun ngit-sign--failure (status-text &optional kind)
   "Report a signing failure using the captured signer STATUS-TEXT."
     (ngit-native-write-stderr "error: gpg failed to sign the data:\n")
@@ -60,13 +81,7 @@
 (defun ngit-sign--gpg (repo payload &optional key kind)
   "Return an OpenPGP detached signature of PAYLOAD, or signal on failure.
 KEY overrides user.signingKey in REPO."
-  (let ((minimum (ngit-config-get repo "gpg.minTrustLevel")))
-    (when (and minimum
-               (not (member (downcase minimum)
-                            '("never" "marginal" "fully" "ultimate"))))
-      (ngit--die-with 128
-                      (format "error: invalid value for 'gpg.mintrustlevel': '%s'\n"
-                              minimum))))
+  (ngit-sign--validate-min-trust repo)
   (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
          (program (or (ngit-config-get repo (concat "gpg." format ".program"))
                       (and (equal format "openpgp")

@@ -59,10 +59,14 @@
                              (and start (match-string 1 payload)))))
                        (and (string-match "\\npusher .*<\\([^>]+\\)> " payload)
                             (match-string 1 payload))
+                       (getenv "GIT_COMMITTER_EMAIL")
+                       (getenv "GIT_AUTHOR_EMAIL")
                        (ngit-config-get repo "user.email")))
          (sigpath (make-temp-file "ngit-verify-ssh-"))
          (outpath (make-temp-file "ngit-verify-ssh-out-"))
          (errpath (make-temp-file "ngit-verify-ssh-err-"))
+         (effective-allowed (and allowed (file-exists-p allowed) allowed))
+         (fallback-allowed nil)
          (command (append
                    (list "/bin/sh" "-c"
                          "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
@@ -85,6 +89,35 @@
     (unwind-protect
         (progn
           (ngit-write-file sigpath signature)
+          (when (and principal (not effective-allowed)
+                     (ngit-config-get repo "user.signingKey"))
+            (let* ((key (ngit-config-get repo "user.signingKey"))
+                   (pubpath (make-temp-file "ngit-ssh-public-"))
+                   (pub (if (string-prefix-p "key::" key)
+                            (substring key 5)
+                          (if (and (file-exists-p key)
+                                   (string-suffix-p ".pub" key))
+                              (ngit-native-read-bytes
+                               key 0 (ngit-native-file-size key))
+                            (let ((status
+                                   (ngit-transport-run-command
+                                    (list "/bin/sh" "-c"
+                                          "out=$1; shift; exec \"$@\" >\"$out\""
+                                          "ngit-ssh-public" pubpath
+                                          (or (ngit-config-get repo "gpg.ssh.program")
+                                              "ssh-keygen") "-y" "-f" key)
+                                    env (ngit--hook-cwd repo) nil)))
+                              (and (zerop status)
+                                   (ngit-native-read-bytes
+                                    pubpath 0 (ngit-native-file-size pubpath)))))))
+              (when (and pub (string-match "\\`\\(ssh-[^ \n]+ [^ \n]+\\)" pub))
+                (setq fallback-allowed (make-temp-file "ngit-allowed-signers-"))
+                (ngit-write-file fallback-allowed
+                                 (concat principal " " (match-string 1 pub) "\n"))
+                (setq effective-allowed fallback-allowed))
+              (ngit-native-close pubpath)
+              (remhash pubpath ngit-native--sizes)
+              (ngit-delete-file pubpath)))
           ;; Push certificates identify an SSH pusher by key fingerprint,
           ;; rather than the email principal used by commit and tag headers.
           ;; Ask ssh-keygen which allowed principal owns the signature.
@@ -102,7 +135,7 @@
                  (list "/bin/sh" "-c"
                        "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
                        "ngit-verify-ssh" outpath errpath program "-Y" "verify")
-                 (and allowed (list "-f" allowed))
+                 (and effective-allowed (list "-f" effective-allowed))
                  (and principal (list "-I" principal))
                  (list "-n" "git") (and revoked (list "-r" revoked))
                  (list "-s" sigpath)))
@@ -118,21 +151,15 @@
           (when show-errors
             (ngit-native-write-stderr (concat out err)))
           (if details (list status out (concat out err) principal) status))
-      (dolist (file (list sigpath outpath errpath))
+      (dolist (file (delq nil (list sigpath outpath errpath fallback-allowed)))
         (ngit-native-close file)
         (remhash file ngit-native--sizes)
-        (ngit-delete-file file)))))
+        (ngit-delete-file file))))))
 
 (defun ngit-sign--verify-gpg (repo payload signature raw show-errors &optional details)
   "Verify SIGNATURE over PAYLOAD in REPO and return the gpg exit status.
 When RAW is non-nil, emit the machine status to stderr."
-  (let ((minimum (ngit-config-get repo "gpg.minTrustLevel")))
-    (when (and minimum
-               (not (member (downcase minimum)
-                            '("never" "marginal" "fully" "ultimate"))))
-      (ngit--die-with 128
-                      (format "error: invalid value for 'gpg.mintrustlevel': '%s'\n"
-                              minimum))))
+  (ngit-sign--validate-min-trust repo)
   (if (equal (ngit-config-get repo "gpg.format") "ssh")
       (ngit-sign--verify-ssh repo payload signature (or show-errors raw) details)
     (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
@@ -257,8 +284,9 @@ When RAW is non-nil, emit the machine status to stderr."
          (object (ngit-rev-read repo hex))
          (expected (if (eq kind 'commit) 'commit 'tag)))
     (unless (eq (car object) expected)
-      (ngit--die-with 1 (format "error: object '%s' is a %s, not a %s"
-                                name (car object) expected)))
+      (ngit--die-with
+       1 (format "error: %s: cannot verify a non-%s object of type %s."
+                 name expected (car object))))
     (let* ((data (cdr object))
            (parts (if (eq kind 'commit) (ngit-sign--commit-parts data)
                     (ngit-sign--tag-parts data))))
