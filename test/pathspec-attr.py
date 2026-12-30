@@ -212,7 +212,7 @@ def fixture(base):
     home.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / "xdg"), LC_ALL="C", TZ="UTC",
-               GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_DATE="1700000000 +0000",
+               GIT_CONFIG_NOSYSTEM="1", GIT_TEMPLATE_DIR="", GIT_AUTHOR_DATE="1700000000 +0000",
                GIT_COMMITTER_DATE="1700000000 +0000")
     setup(["init", "-q", "-b", "main"], repo, env)
     setup(["config", "user.name", "Fixture"], repo, env)
