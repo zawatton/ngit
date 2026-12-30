@@ -43,8 +43,8 @@
            "    git branch --set-upstream-to=<remote>/<branch> " branch "\n\n")))
 
 (defconst ngit-rebase-backend-rules
-  '((reapply "fatal: --reapply-cherry-picks requires the merge backend")
-    (empty "fatal: --empty requires the merge backend")
+  '((empty "fatal: --empty requires the merge backend")
+    (reapply "fatal: --reapply-cherry-picks requires the merge backend")
     (keep-empty "fatal: --keep-empty requires the merge backend")
     (exec "fatal: --exec requires the merge backend")
     (strategy "fatal: --strategy requires the merge backend")
@@ -540,11 +540,7 @@ when the command fails before committing; return 2."
                             subject))
         (ngit-seq-conflict-hint repo action no-commit rebase)
         (throw 'ngit-seq-pick-result 1))
-      (setq apply-fallback (ngit-rebase-apply-fallback-message repo base ours next))
-      (unless (member (or ngit-rebase-whitespace
-                          (ngit-config-get repo "apply.whitespace") "nowarn")
-                      '("error" "error-all"))
-        (ngit-rebase-apply-whitespace-check repo hex apply-fallback)))
+      nil)
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
       (ngit--die-with
@@ -610,6 +606,15 @@ when the command fails before committing; return 2."
                  (throw 'ngit-seq-pick-result (ngit-seq-reschedule repo hex))
                (ngit--die-with 128 "error: failed to execute internal merge for %s\nfatal: %s failed"
                                (cadr err) action)))))
+    (when (and rebase ngit-rebase-apply-backend)
+      (setq apply-fallback
+            (ngit-rebase-apply-fallback-message
+             repo base ours next
+             (or (plist-get result :conflicted) (plist-get result :conflicts))))
+      (unless (member (or ngit-rebase-whitespace
+                          (ngit-config-get repo "apply.whitespace") "nowarn")
+                      '("error" "error-all"))
+        (ngit-rebase-apply-whitespace-check repo hex apply-fallback)))
     (condition-case err
         (ngit-merge-apply repo result ours (and rebase 'rebase))
       (ngit-fatal
@@ -1319,7 +1324,7 @@ TODO is the list as it was before LINE was taken from it."
 (defvar ngit-rebase-keep-base nil
   "Non-nil while a rebase selected `--keep-base'.")
 
-(defun ngit-rebase-apply-fallback-message (repo base ours next)
+(defun ngit-rebase-apply-fallback-message (repo base ours next &optional conflicted)
   "Report apply's three-way fallback for paths changed on both sides."
   (let ((ours-paths (mapcar (lambda (c) (aref c 0))
                             (ngit-diff-trees repo base ours))) overlap
@@ -1327,7 +1332,8 @@ TODO is the list as it was before LINE was taken from it."
     (dolist (change (ngit-diff-trees repo base next))
       (when (and (member (aref change 0) ours-paths)
                  (let ((applied-change (seq-find (lambda (c) (equal (aref c 0) (aref change 0))) applied)))
-                   (and applied-change (not (eq (aref applied-change 1) ?M)))))
+                   (and applied-change
+                        (or conflicted (not (eq (aref applied-change 1) ?M))))))
         (push change overlap)))
     (when overlap
       (ngit--emit "Using index info to reconstruct a base tree...\n")
