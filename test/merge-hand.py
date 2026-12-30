@@ -60,6 +60,29 @@ def fixture(root, name):
     if name == "empty":
         return repo
 
+    if name == "subtree-directory-split":
+        for name in ("b", "c"):
+            content = "".join(f"{name}{line}\n" for line in range(10))
+            write(repo, f"dir/{name}", content.encode())
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "base")
+        git(repo, "branch", "base")
+        git(repo, "switch", "-qc", "side")
+        for name in ("b", "c"):
+            path = f"dir/{name}"
+            original = (repo / path).read_bytes()
+            write(repo, path, original.replace(f"{name}3".encode(), b"side"))
+        write(repo, ".gitattributes", b"* merge=custom\n")
+        write(repo, "a", b"anchor\n")
+        write(repo, "café", b"second anchor\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "shared edit")
+        git(repo, "switch", "-q", "main")
+        git(repo, "cherry-pick", "side")
+        git(repo, "mv", "dir", "moved")
+        git(repo, "commit", "-qm", "rename directory")
+        return repo
+
     paths = ("a file", "sub/café", "sub/tab\tname", "-option")
     for path in paths:
         write(repo, path, b"base\n")
@@ -778,6 +801,8 @@ def cases():
                ("merge", "--no-edit", "side"))
     yield Case("tree-subtree-scores-shared-directory", "subtree-with-shared-directory",
                ("merge-tree", "-Xsubtree=dir", "--merge-base=base", "main", "side"))
+    yield Case("merge-subtree-directory-split", "subtree-directory-split",
+               ("merge-subtree", "base", "--", "HEAD", "side"), (("update-index", "--refresh"),))
     yield Case("merge-subtree-refuses-staged", "dirty",
                ("merge", "-s", "subtree", "--squash", "side"), (("add", "--", "a file"),))
     yield Case("two-renames-share-destination", "two-source-renames",

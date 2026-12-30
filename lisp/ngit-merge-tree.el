@@ -265,14 +265,20 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
              (aligned (when (or ld rd)
                         (ngit-merge-directory-align-renames
                          table left right ld rd ours-label theirs-label config depth))))
+        (dolist (move aligned)
+          (when (nth 3 move) (push (car move) paths)))
+        (when aligned (setq paths (sort paths #'string<)))
         (setq renamed right)
         (ngit-merge-rename-reconcile repo table left right ours-label theirs-label depth)
         (let ((dirs (ngit-merge-directory-reconcile
                      repo table paths ld rd ours theirs ours-label theirs-label depth config)))
           (setq paths (nth 0 dirs) directory-metadata (nth 1 dirs)
                 directory-conflict (nth 2 dirs))
-          (pcase-dolist (`(,path ,conflict ,message) aligned)
-            (puthash path (list conflict message) directory-metadata)
+          (pcase-dolist (`(,path ,conflict ,message ,split-source) (reverse aligned))
+            (if split-source
+                (let ((record (gethash split-source table)))
+                  (aset record 6 (cons message (aref record 6))))
+              (puthash path (list conflict message) directory-metadata))
             (when conflict (setq directory-conflict t)))
           ;; Reserve implicit destinations before choosing conflict backups.
           (dolist (path paths)

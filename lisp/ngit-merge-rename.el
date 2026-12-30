@@ -221,7 +221,11 @@ consume a source even when two different sources meet at one destination."
                                         (if (string-prefix-p "Auto-merging " line)
                                             (concat "Auto-merging " od " and " td ", both renamed from " s)
                                           line))
-                                      (nth 2 content)))
+                                      (or (nth 2 content)
+                                          (when (and (>= ngit-merge-verbosity 2)
+                                                     (ngit-merge--same o th)
+                                                     (not (ngit-merge--same b o)))
+                                            (list (concat "Auto-merging " s))))))
                       (append (nth 2 content)
                               (list (concat "CONFLICT (rename/rename): " s " renamed to " od
                                             " in " ol " and to " td " in " tl ".")))))
@@ -418,8 +422,8 @@ consume a source even when two different sources meet at one destination."
           destination "."))
 
 (defun ngit-merge-directory-align-renames (table left right ld rd ol tl config depth)
-  "Coalesce directory-adjusted destinations of the same file rename.
-Return (PATH FORCE-UNMERGED MESSAGE) for each move."
+  "Move file rename destinations through the opposite side's directory moves.
+Return (PATH FORCE-UNMERGED MESSAGE SPLIT-SOURCE) for each move."
   (let ((suggest (equal config "conflict")) aligned)
     (when (ngit-merge-directory--enabled-p config)
       (dolist (item (list (list left right rd ld 2 ol tl)
@@ -427,24 +431,30 @@ Return (PATH FORCE-UNMERGED MESSAGE) for each move."
         (pcase-let ((`(,renames ,opposite ,mapping ,reverse-map ,side ,from-label ,to-label) item))
           (dolist (pair (and mapping renames))
             (let* ((source (car pair)) (from (cdr pair))
-                   (to (cdr (assoc source opposite)))
-                   (directory (and to (not (equal from to))
-                                   (ngit-merge-directory--mapping mapping from))))
-              (when (and directory (cdr directory)
-                         (not (assoc (cdr directory) reverse-map))
-                         (equal to (ngit-merge-directory--destination directory from)))
+                   (other (cdr (assoc source opposite)))
+                   (directory (and other (not (equal from other))
+                                   (ngit-merge-directory--mapping mapping from)))
+                   (to (and (cdr directory)
+                            (ngit-merge-directory--destination directory from)))
+                   (split (and to (not (equal to other)))))
+              (when (and to (not (assoc (cdr directory) reverse-map))
+                         (or (not split) ngit-merge-recursive-order))
                 (let ((old (gethash from table)) (target (gethash to table)))
                   (when (and (not (aref old 1)) (not (aref old (- 5 side)))
-                             (not (aref target side)))
+                             (if split (not target) (not (aref target side))))
+                    (unless target
+                      (setq target (vector to nil nil nil nil nil nil nil nil))
+                      (puthash to target table))
                     (aset target side (aref old side))
                     (aset old side nil)
                     (setcdr pair to)
                     (push (list to (and suggest (zerop depth))
                                 (ngit-merge-directory--location-message
                                  (concat source " renamed to " from " in " from-label ",")
-                                 to-label to suggest))
+                                 to-label to suggest)
+                                (and split source))
                           aligned)))))))))
-    aligned))
+    (nreverse aligned)))
 
 (defun ngit-merge-directory-reconcile (repo table paths left right ours theirs ol tl depth config)
   "Relocate opposite-side additions using directory maps LEFT and RIGHT.
