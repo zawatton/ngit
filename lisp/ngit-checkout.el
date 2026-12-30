@@ -20,6 +20,9 @@ Hard reset binds this to `index-first'; path checkout uses worktree first.")
 
 (defvar ngit--checkout-attr-cache nil)
 
+(defvar ngit--checkout-attr-target nil
+  "Planned worktree entries used as the source of checkout attributes.")
+
 (defconst ngit--checkout-sys-write 1)
 (defconst ngit--checkout-o-wronly-creat-excl-cloexec #o2000301)
 
@@ -110,7 +113,7 @@ files, is not removed from the work tree."
      removed)))
 
 (defun ngit--checkout-index-attr-data (repo name)
-  (let ((e (ngit-index-lookup (ngit-index-entries repo) name)))
+  (let ((e (ngit-index-lookup (or ngit--checkout-attr-target (ngit-index-entries repo)) name)))
     (when (and e (= (aref e 3) 0)
                (= (logand (aref e 2) #o170000) #o100000))
       (let ((obj (ngit-read-object repo (aref e 1))))

@@ -637,6 +637,7 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
           (root (or (plist-get result :cache-tree) (ngit-ct-new)))
           (final nil)
           (ngit--checkout-attr-direction 'index-first)
+          (ngit--checkout-attr-target image)
           (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
       (unwind-protect
           (progn
