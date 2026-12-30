@@ -226,6 +226,55 @@ def remote_helper_case(seed, ngit, git, home):
     return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
 
 
+def send_pack_matching_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    mode = rng.choice(["matching-update", "already-current", "empty"])
+    names = ("ref-remote.git", "ngit-remote.git")
+    work = os.path.join(root, "work")
+    if mode == "already-current":
+        run([git, "-C", work, "reset", "--quiet", "--hard", "HEAD^"], env).check_returncode()
+    elif mode == "empty":
+        for name in names:
+            run([git, "-C", os.path.join(root, name), "update-ref", "-d",
+                 "refs/heads/" + branch], env).check_returncode()
+    options = rng.choice([[], ["--dry-run"]])
+    refs = rng.choice([[], [":"], ["+:"]])
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    argv = [git, "daemon", "--listen=127.0.0.1", f"--port={port}", "--export-all",
+            "--base-path=" + root, "--disable=upload-pack", "--enable=receive-pack"]
+    results = []
+    with subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as daemon:
+        try:
+            if not listener_ready(port, daemon):
+                raise TimeoutError("receive-only test daemon did not listen")
+            for executable, name in zip((git, ngit), names):
+                url = f"git://127.0.0.1:{port}/{name}"
+                result = run([executable, "-C", work, "-c", "push.default=nothing",
+                              "send-pack", *options, url, *refs], env)
+                results.append((result.returncode, result.stdout,
+                                result.stderr.replace(name.encode(), b"remote.git")))
+        finally:
+            if daemon.poll() is None:
+                daemon.terminate()
+                try:
+                    daemon.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    daemon.kill()
+                    daemon.wait()
+    repos = [os.path.join(root, name) for name in names]
+    files_equal = directory_snapshot(repos[0]) == directory_snapshot(repos[1])
+    object_lists = [run([git, "-C", path, "cat-file", "--batch-all-objects",
+                         "--batch-check"], env).stdout for path in repos]
+    objects_equal = object_lists[0] == object_lists[1]
+    return (results[0] == results[1] and files_equal and objects_equal,
+            f"send-pack options={options + refs!r} state={mode} Git={results[0]!r} "
+            f"ngit={results[1]!r} files_equal={files_equal} objects_equal={objects_equal}",
+            "send-pack")
+
+
 def fetch_pack_diag_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     destinations = [
@@ -337,6 +386,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 29 == 0:
+            return send_pack_matching_case(root, branch, rng, ngit, git, home)
         if seed % 23 == 0:
             return fetch_pack_diag_case(root, rng, ngit, git, home)
         if seed % 19 == 0:

@@ -3744,7 +3744,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               (setq push-options (reverse (ngit-tr--config-all repo "push.pushoption"))))
             (setq push-options (nreverse push-options))
             (setq updates (ngit-tr--push-map repo refs parsed-specs local-refs all url mirror prune follow))
-            (when (and ngit-tr--send-pack-mode (null updates)
+            (when (and ngit-tr--send-pack-mode (null refs) (null updates)
                        (seq-some (lambda (spec) (member spec '(":" "+:"))) specs))
               (ngit-native-write-stderr
                "No refs in common and none specified; doing nothing.\nPerhaps you should specify a branch.\n")
