@@ -72,7 +72,7 @@ CASES = {
         ("help", "-h", ""), ("no socket", "", ""), ("relative socket", "relative", ""),
         ("extra socket", "one two", ""), ("unknown option", "--invalid relative", ""),
         ("debug option", "--debug {listen}", ""), ("debug prefix", "--deb {listen}", ""),
-        ("no debug", "--no-debug {listen}", ""), ("end of options", "-- {listen}", ""),
+        ("no debug", "--no-debug {listen}", ""), ("end of options", "-- {listen}", ""), ("extra operand", "{listen} ignored", ""),
         ("insecure directory", "{case}/insecure/socket", ""),
     ],
     "http-fetch": [

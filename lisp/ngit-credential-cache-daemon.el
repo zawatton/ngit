@@ -24,7 +24,7 @@
                                              (replace-regexp-in-string "\\`-+" "" arg)))
           (ngit-cli-usage--exit "credential-cache--daemon"))
          (t (setq done t)))))
-    (unless (= (length rest) 1) (ngit-cli-usage--exit "credential-cache--daemon"))
+    (unless rest (ngit-cli-usage--exit "credential-cache--daemon"))
     (let* ((owner (nl-ffi-memory-allocate 300000))
            (ngit-credential-cache--memory (nl-ffi-memory-address owner))
            (ngit-credential-cache--socket (car rest)))

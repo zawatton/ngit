@@ -270,10 +270,10 @@
                    (replace-regexp-in-string "\\`-+" "" arg)))
           (ngit-cli-usage--exit "credential-cache"))
          (t (setq done t)))))
-    (unless (and (= (length rest) 1)
-                 (member (car rest) '("get" "store" "erase" "exit")))
-      (ngit-cli-usage--exit "credential-cache"))
-    (let* ((ngit-credential-cache--socket
+    (unless rest (ngit-cli-usage--exit "credential-cache"))
+    (if (not (member (car rest) '("get" "store" "erase" "exit")))
+        (if input "" 0)
+      (let* ((ngit-credential-cache--socket
             (or socket (ngit-credential-cache--default-socket)))
            (owner (nl-ffi-memory-allocate 300000))
            (ngit-credential-cache--memory (nl-ffi-memory-address owner))
@@ -288,7 +288,7 @@
                     (when (and (equal action "get") response) (princ response))
                     0))
               (nl-ffi-memory-release owner))))
-      result)))
+        result))))
 
 (provide 'ngit-credential-cache)
 ;;; ngit-credential-cache.el ends here
