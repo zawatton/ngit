@@ -387,13 +387,16 @@ With ALLOW-EOF, return nil for EOF immediately before a header."
   "Read a push status report, forwarding receive-pack SIDEBAND output.
 STATELESS selects send-pack's RPC diagnostic wording."
   (if (not sideband) (ngit-tr--lines conn)
-    (let (packet primary remote done)
+    (let ((remote "") packet primary done)
       (while (not done)
         (setq packet
               (condition-case failure
                   (ngit-tr--read conn)
                 (ngit-fatal
-                 (when (and stateless (aref conn 5))
+                 (unless (string-empty-p remote)
+                   (ngit-tr--display-remote-output remote))
+                 (when (or (equal (cadr failure) "fatal: the remote end hung up unexpectedly")
+                           (and stateless (aref conn 5)))
                    (ngit-native-write-stderr
                     "send-pack: unexpected disconnect while reading sideband packet\n"))
                  (signal (car failure) (cdr failure)))))
@@ -403,14 +406,14 @@ STATELESS selects send-pack's RPC diagnostic wording."
          ((stringp packet)
           (let ((channel (aref packet 0)) (payload (substring packet 1)))
             (cond ((= channel 1) (push payload primary))
-                  ((= channel 2) (push payload remote))
+                  ((= channel 2) (setq remote (ngit-tr--remote-output-fragment remote payload)))
                   ((= channel 3) (ngit--die "fatal: %s" (ngit--trim-eol payload)))
                   (stateless
                    (ngit-native-write-stderr (format "send-pack: protocol error: bad band #%d\n" channel))
                    (ngit--die "fatal: the remote end hung up unexpectedly"))
                   (t (ngit--die "fatal: protocol error: bad sideband channel")))))))
-      (when remote
-        (ngit-tr--display-remote-output (apply #'concat (nreverse remote))))
+      (unless (string-empty-p remote)
+        (ngit-tr--display-remote-output remote))
       (ngit-tr--packet-lines-string (apply #'concat (nreverse primary))))))
 
 (defvar ngit-tr--any-format nil
