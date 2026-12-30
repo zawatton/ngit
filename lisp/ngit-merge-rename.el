@@ -90,14 +90,16 @@
          (ngit-merge-ancestor-label (car labels)))
     (ngit-merge--content repo path b o th (nth 1 labels) (nth 2 labels) depth)))
 
-(defun ngit-merge-rename--merged (repo path b o th ol tl depth)
-  "Return the content result for an identity, retaining the present side."
-  (cond ((not o) th)
-        ((not th) o)
-        ((ngit-merge--same o th) o)
-        ((ngit-merge--same b o) th)
-        ((ngit-merge--same b th) o)
-        (t (car (ngit-merge-rename--content repo path b o th ol tl depth)))))
+(defun ngit-merge-rename--merged (repo path b o th ol tl depth &optional details)
+  "Return the merged entry, or the content result when DETAILS is non-nil."
+  (let ((result
+         (cond ((not o) (list th t))
+               ((not th) (list o t))
+               ((ngit-merge--same o th) (list o t))
+               ((ngit-merge--same b o) (list th t))
+               ((ngit-merge--same b th) (list o t))
+               (t (ngit-merge-rename--content repo path b o th ol tl depth)))))
+    (if details result (car result))))
 
 (defun ngit-merge-rename--identity (original source left right)
   "Normalize SOURCE from immutable ORIGINAL records and both rename maps.
@@ -243,13 +245,24 @@ consume a source even when two different sources meet at one destination."
                ;; A non-renamed addition at the destination competes with
                ;; the renamed file after its own content merge.
                ((and collision (not (and od td)))
-                (let ((merged (ngit-merge-rename--merged repo d b o th ol tl depth)))
-                  (aset dest (if od 2 3) (ngit-merge--copy merged d))
+                (let* ((ngit-merge-marker-extra
+                        (+ ngit-merge-marker-extra (if ngit-merge-recursive-order 0 1)))
+                       (inner (ngit-merge-rename--merged repo d b o th ol tl depth t)))
+                  (aset dest (if od 2 3) (ngit-merge--copy (car inner) d))
                   (aset dest (if od 3 2) collision)
                   (unless (or (and o th) replacement-o replacement-th)
                     (aset dest 7 'path-conflict)
                     (aset dest 6
                           (list (ngit-merge-rename--delete-message s d (if od ol tl) (if od tl ol)))))
+                  (when (and (not ngit-merge-recursive-order) (not (nth 1 inner)))
+                    (aset src 6 (append (aref src 6) (list (concat "Auto-merging " s))))
+                    (aset dest 6
+                          (append (aref dest 6)
+                                  (list (format
+                                         (concat "CONFLICT (rename involved in collision): rename of %s -> %s"
+                                                 " has content conflicts AND collides with another path;"
+                                                 " this may result in nested conflict markers.")
+                                         s d)))))
                   ;; Type replacement plus an occupied destination uses the
                   ;; same base rule as the two-source collision above.
                   (when (or replacement-o replacement-th)
