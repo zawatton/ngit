@@ -155,6 +155,21 @@ def fixture(root, name):
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", "other head")
         return repo
+    if name in ("shared-exact-destination", "split-destination-edited"):
+        write(repo, "note", b"common content\n")
+        git(repo, "add", "note")
+        git(repo, "commit", "-qm", "rename ancestor")
+        git(repo, "switch", "-qc", "side")
+        git(repo, "mv", "note", "target")
+        write(repo, "child/note", b"common content\n")
+        if name == "split-destination-edited":
+            write(repo, "target", b"independent addition\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "split destination")
+        git(repo, "switch", "-q", "main")
+        git(repo, "mv", "note", "target")
+        git(repo, "commit", "-qm", "local rename")
+        return repo
     if name == "same-rename-destination":
         lines = [f"line {i}\n".encode() for i in range(20)]
         write(repo, "source", b"".join(lines))
@@ -657,6 +672,11 @@ def cases():
                     ("config", setting, "false")))
     yield Case("merge-resolve-refuse-dirty", "dirty",
                ("merge-resolve", "base", "--", "HEAD", "side"))
+    for fixture_name, strategy in (("shared-exact-destination", "ort"),
+                                    ("shared-exact-destination", "recursive"),
+                                    ("split-destination-edited", "recursive")):
+        yield Case(f"rename-{fixture_name}-{strategy}", fixture_name,
+                   ("merge", "-s", strategy, "--no-edit", "side"))
     for relevance in ("needed", "unneeded", "shared-add", "destination-collision"):
         yield Case(f"merge-rename-limit-{relevance}", f"rename-limit-{relevance}",
                    ("-c", "merge.renameLimit=1", "merge", "--no-edit", "side"))

@@ -336,6 +336,36 @@ def compare(ngit, template, root, seed, case, rng):
         actual = run([ngit, *args], ngitrepo, env)
         return compare_result("renormalized attribute stages", args, expected, actual,
                               gitrepo, ngitrepo)
+    if case % 23 == 7:
+        source = rng.choice(["note", "rename note", "original-é"])
+        target = rng.choice(["target", "target note", "destiné"])
+        edited = rng.choice([False, True])
+        for repo in (gitrepo, ngitrepo):
+            git(repo, "checkout", "-qb", "split-base", "HEAD^")
+            git(repo, "config", "merge.default", "text")
+            with open(os.path.join(repo, source), "wb") as f:
+                f.write(b"common content\n")
+            git(repo, "add", "--", source)
+            git(repo, "commit", "-qm", "rename ancestor")
+            git(repo, "checkout", "-qb", "split-peer")
+            git(repo, "mv", "--", source, target)
+            os.mkdir(os.path.join(repo, "split-child"))
+            descendant = os.path.join("split-child", source)
+            shutil.copyfile(os.path.join(repo, target), os.path.join(repo, descendant))
+            if edited:
+                with open(os.path.join(repo, target), "wb") as f:
+                    f.write(b"independent addition\n")
+            git(repo, "add", "--", target, descendant)
+            git(repo, "commit", "-qm", "split destinations")
+            git(repo, "checkout", "-q", "split-base")
+            git(repo, "mv", "--", source, target)
+            git(repo, "commit", "-qm", "local rename")
+        strategy = "recursive" if edited else rng.choice(["ort", "recursive"])
+        args = ["merge", "-s", strategy, "--no-edit", "split-peer"]
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("split rename and independent addition", args, expected, actual,
+                              gitrepo, ngitrepo)
     if rng.random() < 0.025:
         topic = rng.choice(["orphan", "topic/orphan"])
         for repo in (gitrepo, ngitrepo):
