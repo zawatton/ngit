@@ -978,7 +978,20 @@ when the command fails before committing; return 2."
   (ngit--merge-write repo (concat "rebase-merge/" name) value))
 
 (defun ngit-rebase-value (repo name)
-  (ngit-seq-value repo (concat "rebase-merge/" name)))
+  (let* ((apply-state (file-directory-p
+                       (expand-file-name "rebase-apply" (ngit-repo-gitdir repo))))
+         (value (ngit-seq-value repo (concat "rebase-merge/" name))))
+    (cond
+     ((and apply-state (equal name "quiet")) (and (equal value "t") t))
+     ((and apply-state (equal name "msgnum")) (ngit-seq-value repo "rebase-apply/next"))
+     ((and apply-state (equal name "end")) (ngit-seq-value repo "rebase-apply/last"))
+     ((and apply-state (equal name "signoff"))
+      (and (equal (ngit-seq-value repo "rebase-apply/sign") "t") t))
+     ((and apply-state (equal name "stopped-sha"))
+      (ngit-seq-value repo "rebase-apply/original-commit"))
+     ((and apply-state (equal name "message"))
+      (ngit-seq-value repo "rebase-apply/final-commit"))
+     (value value))))
 
 (defun ngit-seq-sq-quote (string)
   "Quote STRING like Git's sq_quote_buf."
@@ -1321,6 +1334,12 @@ TODO is the list as it was before LINE was taken from it."
       (ngit-native-write-stderr (concat "Rebasing (1/1)" (if verbose "\n" "\r"))))
     (while (and lines (eql status 0))
       (let* ((line (pop lines))
+             (apply-index (and ngit-rebase-apply-backend
+                               (let ((snapshot (copy-sequence (ngit-read-index repo))))
+                                 (aset snapshot 0
+                                       (vconcat (mapcar #'copy-sequence
+                                                        (append (aref snapshot 0) nil))))
+                                 snapshot)))
              (todo (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
              (line (if (string-match-p "\\`[a-z-]+ \\(?:-[cC] \\)?[0-9a-f]\\{4,39\\}\\(?: \\|\\'\\)" line)
                        ;; Typed by hand and left in the list.
@@ -1395,6 +1414,11 @@ TODO is the list as it was before LINE was taken from it."
                     (unless (string-search "/" (aref change 0))
                       (ngit--emit-patch repo change 3)))
                   (ngit-rebase-write repo "patch" (apply #'concat (nreverse ngit--out))))
+                (when ngit-rebase-apply-backend
+                  (require 'ngit-rebase-apply-state)
+                  (ngit-rebase-apply-state-install
+                   repo hex apply-index ngit-rebase-apply-context ngit-rebase-whitespace
+                   (ngit-rebase-value repo "signoff") number total))
                 (unless ngit-rebase-apply-backend
                   (ngit-native-write-stderr
                    (concat "Could not apply " (ngit-abbrev repo hex) "... "
@@ -1487,7 +1511,7 @@ TODO is the list as it was before LINE was taken from it."
   (unless (file-directory-p (ngit--merge-file repo "rebase-merge"))
     (ngit--die "fatal: no rebase in progress"))
   (let ((ngit-rebase-apply-backend
-         (ngit-rebase-value repo "apply-backend"))
+         (file-directory-p (expand-file-name "rebase-apply" (ngit-repo-gitdir repo))))
         (head (ngit-resolve-ref repo "HEAD"))
         (original (ngit-rebase-value repo "orig-head"))
         (ref (ngit-rebase-value repo "head-name")))
@@ -1528,7 +1552,8 @@ TODO is the list as it was before LINE was taken from it."
             (ngit-rebase-todo-check-reset repo head "discard worktree changes")
             (ngit--switch-protect-untracked repo nil (ngit-seq-tree repo head) "rebase")
             (ngit--reset-hard repo (ngit-seq-tree repo head) head) (ngit-seq-clear repo)
-            (ngit-rebase-todo-reload repo)
+            (unless ngit-rebase-apply-backend
+              (ngit-rebase-todo-reload repo))
             (ngit-rebase-todo-skip-chain repo))
         (when (or (aref (ngit-read-index repo) 9) (ngit-wt-changes repo t))
           (let ((last nil))
@@ -1538,16 +1563,18 @@ TODO is the list as it was before LINE was taken from it."
                 (ngit--emit last ": needs merge\n"))))
           (ngit--emit "You must edit all merge conflicts and then\nmark them as resolved using git add\n")
           (ngit--die-with 1 ""))
-        (ngit-rebase-todo-reload repo)
+        (unless ngit-rebase-apply-backend
+          (ngit-rebase-todo-reload repo))
         (require 'ngit-rebase-todo)
         (when (ngit-resolve-ref repo "MERGE_HEAD")
           (require 'ngit-rebase-merges)
           (ngit-rebase-merges-continue repo)
           (setq head (ngit-resolve-ref repo "HEAD")))
-        (when (ngit-rebase-todo-continue repo)
+        (when (and (not ngit-rebase-apply-backend)
+                   (ngit-rebase-todo-continue repo))
           (setq head (ngit-resolve-ref repo "HEAD")))
         (let ((hex (ngit-rebase-value repo "stopped-sha")))
-          (when (and (not (ngit-seq-read repo "rebase-merge/message"))
+          (when (and (not (ngit-rebase-value repo "message"))
                      (ngit-diff-tree-index repo (ngit-seq-tree repo head)))
             (ngit--die-with
              1 (concat "error: you have staged changes in your working tree\n"
@@ -1563,7 +1590,7 @@ TODO is the list as it was before LINE was taken from it."
                                   (ngit--subject-of repo hex) "\n")))
             (let* ((message (if ngit-rebase-apply-backend
                                 (concat (ngit--subject-of repo hex) "\n")
-                              (ngit-seq-read repo "rebase-merge/message")))
+                              (ngit-rebase-value repo "message")))
                    (author (ngit--c-author (ngit-seq-commit-object repo hex)))
                    (template (unless ngit-rebase-apply-backend
                                (ngit-rebase-continue-template repo message author)))
@@ -1584,7 +1611,7 @@ TODO is the list as it was before LINE was taken from it."
           (ngit-seq-remove repo "MERGE_MSG")))
       ;; Continuing or skipping a stopped pick counts it as rewritten.
       (let ((hex (ngit-rebase-value repo "stopped-sha")))
-        (when hex
+        (when (and hex (not ngit-rebase-apply-backend))
           (ngit-rebase-todo-rewritten repo hex)))
       (ngit-rebase-run repo (ngit-rebase-commands (ngit-seq-read repo "rebase-merge/git-rebase-todo")))))))
 
@@ -1995,8 +2022,6 @@ TODO is the list as it was before LINE was taken from it."
                                 (ngit-seq-tree repo onto))))
           (setq write-options
                 (lambda ()
-                  (when apply-backend
-                    (ngit-rebase-write repo "apply-backend" "t\n"))
                   (when squash-onto
                     (ngit-rebase-write repo "squash-onto" (concat squash-onto "\n")))
                   (when quiet (ngit-rebase-write repo "quiet" (if (or interactive rebase-merges (eq empty 'stop)) "" "t\n")))

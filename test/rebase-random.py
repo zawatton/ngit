@@ -217,13 +217,12 @@ def main():
                 if args.keep:
                     print(root, file=sys.stderr)
             if mode == "conflict":
-                if not os.path.isfile(os.path.join(nd, ".git", "rebase-merge", "apply-backend")):
-                    print("seed %d case %d: apply backend marker missing before continue" %
-                          (seed, cases), file=sys.stderr)
                 if args.keep:
+                    shutil.copytree(gd, os.path.join(root, "git-stopped"))
+                    shutil.copytree(nd, os.path.join(root, "ngit-stopped"))
                     shutil.copytree(os.path.join(gd, ".git", "rebase-apply"),
                                     os.path.join(root, "git-state-before-continue"))
-                    shutil.copytree(os.path.join(nd, ".git", "rebase-merge"),
+                    shutil.copytree(os.path.join(nd, ".git", "rebase-apply"),
                                     os.path.join(root, "ngit-state-before-continue"))
                 status_before = [tree_digest(gd), tree_digest(nd)]
                 statuses = [run([GIT, "status", "--short"], gd, env),
