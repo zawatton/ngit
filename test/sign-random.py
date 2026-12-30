@@ -794,8 +794,29 @@ esac
     return count, failures
 
 
+def x509_fixture_key(cwd, env):
+    """Generate a temporary certificate, import it and trust it for this test."""
+    def invoke(*args):
+        return subprocess.run(args, cwd=cwd, env=env, check=True, capture_output=True).stdout
+
+    invoke("openssl", "req", "-new", "-newkey", "rsa:2048", "-x509", "-nodes",
+           "-keyout", "key.pem", "-out", "cert.pem", "-days", "2",
+           "-subj", "/CN=Signing/emailAddress=test@example.test")
+    invoke("openssl", "pkcs12", "-export", "-inkey", "key.pem", "-in", "cert.pem",
+           "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1",
+           "-passout", "pass:", "-out", "key.p12")
+    invoke("gpgsm", "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--import", "key.p12")
+    listing = invoke("gpgsm", "--with-colons", "--fingerprint", "--list-secret-keys")
+    fingerprint = next(line.split(b":")[9].decode("ascii")
+                       for line in listing.splitlines() if line.startswith(b"fpr:"))
+    (Path(env["GNUPGHOME"]) / "trustlist.txt").write_text(fingerprint + " S relax\n", encoding="ascii")
+    invoke("gpgconf", "--homedir", env["GNUPGHOME"], "--reload", "gpg-agent")
+    return fingerprint
+
+
 def cross_signature_cases(ngit):
     """Compare both verifiers on the exact signature each producer wrote."""
+    count = 9
     failures = 0
     with tempfile.TemporaryDirectory(prefix="ngit-sign-cross-") as top:
         os.chdir(top)
@@ -823,7 +844,13 @@ def cross_signature_cases(ngit):
             # A first verification can update the trust database and emit extra raw records.
             subprocess.run(["gpg", "--batch", "--check-trustdb"],
                            cwd=top, env=env, check=True, capture_output=True)
-            for algorithm, key in (("openpgp", "test@example.test"), ("ssh", "~/key with spaces")):
+            formats = [("openpgp", "test@example.test"), ("ssh", "~/key with spaces")]
+            if shutil.which("openssl") and shutil.which("gpgsm"):
+                formats.append(("x509", x509_fixture_key(top, env)))
+                count += 4
+            else:
+                print("X.509 cross-signature cases require openssl and gpgsm")
+            for algorithm, key in formats:
                 git("init", "-q", "-b", "main", algorithm)
                 git("-C", algorithm, "config", "gpg.format", algorithm)
                 git("-C", algorithm, "config", "user.signingKey", key)
@@ -841,6 +868,20 @@ def cross_signature_cases(ngit):
                     if expected != actual or expected[0]:
                         failures += 1
                         print("%s signed by %s: Git %r, ngit %r" % (algorithm, producer, expected, actual))
+                    if algorithm == "x509":
+                        tag = "cert-git" if producer == "git" else "cert-ngit"
+                        status, _, diagnostic = run([producer, "-C", algorithm, "tag", "-sm",
+                                                     "signed tag", tag], top, env)
+                        if status:
+                            failures += 1
+                            print("X.509 tag signing with %s failed: %r" % (producer, diagnostic))
+                            continue
+                        args = ["-C", algorithm, "verify-tag", "-v", "--raw", tag]
+                        expected = run(["git", *args], top, env)
+                        actual = run([ngit, *args], top, env)
+                        if expected != actual or expected[0]:
+                            failures += 1
+                            print("X.509 tag signed by %s: Git %r, ngit %r" % (producer, expected, actual))
             git("-C", "ssh", "config", "gpg.ssh.revocationFile", "missing-revocations")
             refs = ["-C", "ssh", "for-each-ref", "--format=%(signature:grade) %(signature:signer)"]
             for known_principal in (True, False):
@@ -866,7 +907,7 @@ def cross_signature_cases(ngit):
         finally:
             subprocess.run(["gpgconf", "--homedir", gpg_home, "--kill", "all"],
                            cwd=top, env=env, check=True, capture_output=True)
-    return 9, failures
+    return count, failures
 
 
 def main():
