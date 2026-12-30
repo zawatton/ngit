@@ -6,6 +6,7 @@
 (declare-function ngit-upload--oid "ngit-upload-pack" (oid))
 
 (define-error 'ngit-upload-shallow-no-commits "No commits selected for shallow requests")
+(define-error 'ngit-upload-shallow-invalid-exclusion "Ambiguous deepen-not argument")
 
 (defun ngit-upload-shallow--arg (repo arg state)
   (cond
@@ -28,7 +29,7 @@
                                          (cdr (ngit-rev--rule-ref repo rule name)))
                                        ngit--ref-rules)))))
       (unless (= (length oids) 1)
-        (error "fatal: ambiguous deepen-not: %s" name))
+        (signal 'ngit-upload-shallow-invalid-exclusion (list arg)))
       (setq state (plist-put state :exclude (cons (car oids) (plist-get state :exclude))))))
    ((equal arg "deepen-relative") (setq state (plist-put state :relative t)))
    (t (error "%s" (format "fatal: invalid shallow argument '%s'" arg))))

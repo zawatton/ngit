@@ -2663,6 +2663,12 @@ A tag that is only the source of a refspec is still followed, as in git."
                   (and (not (or tags no-tags))
                        (seq-some (lambda (item) (and (nth 2 item) (not (nth 5 item)))) mapping)))
                  wants)
+            (when (and append (not no-write))
+              (let ((fetch-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo))))
+                (unless (file-exists-p fetch-file)
+                  (condition-case nil
+                      (ngit-write-file fetch-file "" t)
+                    (file-already-exists nil)))))
             (setq wants (nreverse (mapcar #'cadr mapping)))
             ;; Follow tags whose advertised targets are already wanted or
             ;; present.  Other tags are discovered after receiving the pack.

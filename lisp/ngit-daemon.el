@@ -331,18 +331,16 @@
                 0))))
       (ngit-daemon-packet-error (ngit-daemon--packet-failure (cadr err)))
       ((ngit-daemon-unreachable-path ngit-transport-read-timed-out) 1)
+      (ngit-upload-shallow-invalid-exclusion
+       (when ngit-daemon--inetd (ngit-daemon--reset-connection (aref conn 3)))
+       1)
       (error
-       (when (string-match-p "ambiguous deepen-not" (error-message-string err))
-         (when ngit-daemon--inetd (ngit-daemon--reset-connection (aref conn 3))))
-       (when (and request-parsed
-                  (not (string-match-p "ambiguous deepen-not" (error-message-string err))))
+       (when request-parsed
          (condition-case nil
              (ngit-daemon--reply-error conn (error-message-string err))
            (error nil)))
-       (if (and request-parsed
-                (not (string-match-p "ambiguous deepen-not" (error-message-string err))))
-           255
-         1)))))
+       (if request-parsed 255 1)))))
+
 
 (defun ngit-daemon--sockaddr (host port)
   "Return allocated sockaddr storage for IPv4 HOST and PORT."

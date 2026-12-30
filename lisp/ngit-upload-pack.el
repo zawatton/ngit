@@ -332,10 +332,12 @@
        ;; The reason is on standard error already.
        (ngit-upload--send conn (concat "ERR " (cadr err)))
        (kill-emacs 128))
+      (ngit-upload-shallow-invalid-exclusion
+       (ngit-native-write-stderr (format "fatal: git upload-pack: ambiguous deepen-not: %s\n" (cadr err)))
+       (kill-emacs 128))
       (error
-       (unless (string-match-p "ambiguous deepen-not" (error-message-string err))
-         (when (ngit-pack-server-hangup-p err) (kill-emacs 141))
-         (ngit-upload--send conn (concat "ERR " (error-message-string err) "\n")))
+       (when (ngit-pack-server-hangup-p err) (kill-emacs 141))
+       (ngit-upload--send conn (concat "ERR " (error-message-string err) "\n"))
        (signal (car err) (cdr err)))))
   0)
 
