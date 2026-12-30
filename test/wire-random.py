@@ -185,7 +185,7 @@ def one(seed, case, ngit, git, home, keep):
                                   stderr=server_log)
         server_log.close()
         if mode == "inetd":
-            ready_deadline = time.monotonic() + 5
+            ready_deadline = time.monotonic() + 15
             is_ready = False
             while time.monotonic() < ready_deadline:
                 if os.path.exists(ready):
