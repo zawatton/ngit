@@ -3367,7 +3367,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         (setq signed 'if-asked))
       (when (or (eq signed t)
                 (and (not signed) (ngit-config-bool repo "push.gpgsign" nil)))
-        (ngit--die "fatal: the receiving end does not support --signed push"))
+        (ngit--die "fatal: the receiving end does not support --signed push\nfatal: the remote end hung up unexpectedly"))
       (setq recurse (and (or recurse (ngit-config-get repo "push.recursesubmodules")
                              (ngit-config-get repo "submodule.recurse"))
                          (progn (require 'ngit-submodule-push)
