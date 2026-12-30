@@ -1259,9 +1259,6 @@ TODO is the list as it was before LINE was taken from it."
               (require 'ngit-rebase-todo)
               (ngit-rebase-todo-rewritten repo hex))))
                    status)))))))
-    ;; git's recursive strategy leaves no AUTO_MERGE.
-    (when (equal (ngit-seq-read repo "rebase-merge/strategy") "recursive\n")
-      (ngit-seq-remove repo "AUTO_MERGE"))
     (cond ((eq status 'stop) 0)
           ((= status 0) (ngit-rebase-finish repo))
           (t status))))
@@ -1379,6 +1376,7 @@ TODO is the list as it was before LINE was taken from it."
       (if (equal control "--skip")
           (progn
             (ngit-rerere-clear repo)
+            (ngit-seq-remove repo "AUTO_MERGE")
             (ngit-rebase-todo-check-reset repo head "discard worktree changes")
             (ngit--switch-protect-untracked repo nil (ngit-seq-tree repo head) "rebase")
             (ngit--reset-hard repo (ngit-seq-tree repo head) head) (ngit-seq-clear repo)
@@ -1433,7 +1431,18 @@ TODO is the list as it was before LINE was taken from it."
       (let ((hex (ngit-rebase-value repo "stopped-sha")))
         (when hex
           (ngit-rebase-todo-rewritten repo hex)))
-      (ngit-rebase-run repo (ngit-rebase-commands (ngit-seq-read repo "rebase-merge/git-rebase-todo")))))))
+      (let ((remaining (ngit-rebase-commands
+                      (ngit-seq-read repo "rebase-merge/git-rebase-todo"))))
+        (let ((status (ngit-rebase-run repo remaining)))
+          (when (and (equal control "--skip") (eql status 0)
+                     (not (seq-some
+                           (lambda (line)
+                             (and (string-match-p
+                                   "\\`\\(?:pick\\|p\\|reword\\|r\\|edit\\|e\\|squash\\|s\\|fixup\\|f\\|drop\\|d\\) " line)
+                                  (not (string-match-p " # empty\\(?:[ \t].*\\)?\\'" line))))
+                           remaining)))
+            (ngit-seq-remove repo "AUTO_MERGE"))
+          status))))))
 
 ;;;###autoload
 (defun ngit-rebase-head-ref (repo)

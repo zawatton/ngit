@@ -554,7 +554,8 @@ and signal the exit."
       (setq text (concat comment (format " This is a combination of %d commits.\n" n)
                          (substring text (1+ (string-search "\n" text))))))
      (ngit-rebase-write repo "message-squash" text)
-     (when (and (equal command "fixup") (equal flag "-c"))
+     (when (or (equal command "squash")
+               (and (equal command "fixup") (equal flag "-c")))
        (ngit--merge-write repo "SQUASH_MSG" text))
      (when (or (equal command "squash") (equal flag "-c")
                (seq-some (lambda (l) (string-prefix-p "squash " l)) chain))
@@ -720,10 +721,10 @@ and signal the exit."
           'stop)
          (t
           (when (equal command "reword")
-            ;; git refuses to amend an empty commit it only fast-forwarded to.
+            ;; Only a fast-forwarded empty commit cannot be amended here.
             (setq status (ngit-rebase-todo-commit
                           repo "reword"
-                          (if (equal (ngit-resolve-ref repo "HEAD") hex) '("--amend" "-e")
+                          (if ngit-rebase-todo-fast-forwarded '("--amend" "-e")
                             '("--amend" "--allow-empty" "-e")))))
           (if (= status 0) (ngit-rebase-todo-rewritten repo hex)
             (ngit-rebase-todo-save-stop repo hex)

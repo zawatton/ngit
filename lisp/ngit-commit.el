@@ -1042,7 +1042,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
            (ngit-commit-replay-action
             (or ngit-commit-forced-action
                 (and pick-head
-                     (if (file-directory-p (ngit--merge-file repo "rebase-merge"))
+                     (if (file-directory-p (expand-file-name "rebase-merge" (ngit-repo-gitdir repo)))
                          "commit (rebase)" "commit (cherry-pick)"))))
            (ngit-commit-replay-date (if reset-author date-option
                                       (or pick-head reuse-parsed date-option)))
