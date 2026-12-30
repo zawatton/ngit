@@ -4133,14 +4133,6 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                    ((string-prefix-p "push-cert=" cap) (substring cap 10))))
                            caps)))
                  (first t) wants haves parts certificate-lines certificate-capabilities)
-            (when (and (not (eq signed 'off)) (not nonce))
-              (if (eq signed t)
-                  (progn
-                    (setq abort-request t)
-                    (ngit-native-write-stderr "fatal: the receiving end does not support --signed push\n")
-                    (ngit--die-with 128 ""))
-                (ngit-native-write-stderr
-                 "warning: not sending a push certificate since the receiving end does not support --signed push\n")))
             (unless push-options-set
               (setq push-options (reverse (ngit-tr--config-all repo "push.pushoption"))))
             (setq push-options (nreverse push-options))
@@ -4163,6 +4155,14 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                ((and (not ngit-tr--send-pack-rpc)
                      (equal (ngit-transport--protocol url) "file"))
                 (ngit--die "fatal: the remote end hung up unexpectedly"))))
+            (when (and (not (eq signed 'off)) (not nonce))
+              (if (eq signed t)
+                  (progn
+                    (setq abort-request t)
+                    (ngit-native-write-stderr "fatal: the receiving end does not support --signed push\n")
+                    (ngit--die-with 128 ""))
+                (ngit-native-write-stderr
+                 "warning: not sending a push certificate since the receiving end does not support --signed push\n")))
             (let ((unsupported
                    (cond ((and atomic (not (member "atomic" caps))) "--atomic push")
                          ((and push-options (not (member "push-options" caps))) "push options"))))
