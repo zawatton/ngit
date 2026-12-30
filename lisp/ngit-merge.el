@@ -14,6 +14,7 @@
 (autoload 'ngit-worktree-leading-symlink-p "ngit-worktree-shape")
 (autoload 'ngit-worktree-replay-merge-stash "ngit-worktree-shape")
 (autoload 'ngit-worktree-check-stash-path "ngit-worktree-shape")
+(autoload 'ngit-diffcore-rename "ngit-rename")
 (autoload 'ngit-merge-resolve-try "ngit-merge-resolve")
 (autoload 'ngit-octopus--write-conflict-texts "ngit-merge-octopus")
 (autoload 'ngit-octopus-heads "ngit-merge-octopus")
@@ -336,10 +337,18 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
      (concat (if squash "" message) "\n# Conflicts:\n"
              (mapconcat (lambda (p) (concat "#\t" p "\n")) conflicts "")))))
 
+(defvar ngit-rename-limit-warning)
+
 (defun ngit--merge-stat (repo old new)
-  (let ((changes (ngit-detect-renames (ngit-diff-trees repo old new))))
+  (let* ((ngit-rename-limit-warning nil)
+         (changes (ngit-diffcore-rename repo (ngit-diff-trees repo old new))))
     (ngit--emit-stat (ngit--stat-entries repo changes))
-    (ngit--emit-summary changes)))
+    (ngit--emit-summary changes)
+    (when ngit-rename-limit-warning
+      (ngit-native-write-stderr
+       (format (concat "warning: exhaustive rename detection was skipped due to too many files.\n"
+                       "warning: you may want to set your diff.renameLimit variable to at least %d and retry the command.\n")
+               ngit-rename-limit-warning)))))
 
 (defun ngit--merge-commit (repo head remote tree message name no-ff no-verify &optional edit cleanup)
   "Write an automatic merge commit and update HEAD.
@@ -603,6 +612,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
         (xopts nil) (unrelated nil) (keep-ignored nil)
         (verbosity (ngit-config-int repo "merge.verbosity" 2)))
     (when (equal args '("-h")) (ngit--option-help "merge"))
+    ;; Merge always enables diffstat rename detection, but still parses the
+    ;; diff configuration.
+    (let ((setting (ngit-config-get repo "diff.renames")))
+      (unless (and (stringp setting) (member (downcase setting) '("copy" "copies")))
+        (ngit--config-boolean-value setting "diff.renames")))
     (let* ((config (ngit-config-get repo "merge.ff"))
            (value (and (stringp config) (downcase config))))
       (cond ((equal config "only") (setq ff 'only))
