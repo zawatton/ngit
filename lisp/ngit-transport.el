@@ -149,6 +149,7 @@
 (declare-function ngit-clone-bundle-open "ngit-clone-bundle" (path url))
 (declare-function ngit-clone-bundle-advertise "ngit-clone-bundle" (conn))
 (declare-function ngit-clone-bundle-receive "ngit-clone-bundle" (repo conn wants &optional check))
+(declare-function ngit-clone-bundle-bootstrap "ngit-clone-bundle" (repo uri))
 
 (defun ngit-tr--open-bundle (repo url)
   "Return a connection when URL is a local bundle file, else nil."
@@ -1275,7 +1276,7 @@ then lets a repository of another format go on."
   (let (bare branch no-checkout no-local no-hardlinks quiet source dest template no-tags single
         (ngit--shared-mode-fixed 'unset)
         shared references dissociate mirror origin separate ref-format parameters reject-shallow
-        unsupported literal local family sparse
+        unsupported literal local family sparse bundle-uri
         recurse shallow-submodules remote-submodules also-filter jobs
         (ngit-tr--fetch-progress nil)
         (ngit-tr--clone t)
@@ -1343,11 +1344,9 @@ then lets a repository of another format go on."
                      filters))
               ((equal a "--no-filter") (setq filters nil))
               ((equal option "--bundle-uri")
-               (unless equals
-                 (unless (pop args) (ngit--option-missing "clone" option)))
-               (push option unsupported))
-              ((equal a "--no-bundle-uri")
-               (setq unsupported (delete "--bundle-uri" unsupported)))
+               (setq bundle-uri (if equals (substring a (1+ equals))
+                                  (or (pop args) (ngit--option-missing "clone" option)))))
+              ((equal a "--no-bundle-uri") (setq bundle-uri nil))
               ((equal a "--no-tags") (setq no-tags t))
               ((equal a "--tags") (setq no-tags nil))
               ((equal a "--single-branch") (setq single t))
@@ -1404,6 +1403,8 @@ then lets a repository of another format go on."
       (ngit--die "fatal: options '--bare' and '--separate-git-dir' cannot be used together"))
     (when (and ref-format (not (equal ref-format "files")))
       (ngit--die "fatal: unknown ref storage format '%s'" ref-format))
+    (when (and bundle-uri (ngit-tr--deepening-p))
+      (ngit--die "fatal: options '--bundle-uri' and '--depth/--shallow-since/--shallow-exclude' cannot be used together"))
     (when unsupported (ngit--die "fatal: clone option '%s' is not supported" (car (last unsupported))))
     (when filters
       (require 'ngit-filter-spec)
@@ -1556,6 +1557,10 @@ then lets a repository of another format go on."
                                             (and branch (ngit-tr--ref-prefixes (list branch))))
                                           (unless no-tags '("refs/tags/"))
                                           (ngit-tr--ref-prefixes specs)))))
+                 (_bootstrap
+                  (when bundle-uri
+                    (require 'ngit-clone-bundle)
+                    (ngit-clone-bundle-bootstrap repo bundle-uri)))
                  (refs (car adv))
                  ;; The repository was made before the server told its
                  ;; object format; record it now, as Git orders the config.

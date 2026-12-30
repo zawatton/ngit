@@ -90,5 +90,28 @@ unborn HEAD on the default branch which git assumes."
               (setcar (nthcdr 3 ref) oid))))))
     refs))
 
+(defun ngit-clone-bundle-bootstrap (repo uri)
+  "Import the objects and hidden branch tips of a local bundle URI into REPO."
+  (let* ((path (cond ((string-prefix-p "file://" uri)
+                     (cadr (ngit-transport--parse-url uri)))
+                    ((not (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*://" uri))
+                     (expand-file-name uri (or ngit--invocation-directory default-directory)))))
+         (readable (and path (file-regular-p path) (file-readable-p path)))
+         (header (and readable (ngit-bundle-header path t))))
+    (unless readable
+      (ngit-native-write-stderr (format "warning: failed to download bundle from URI '%s'\n" uri)))
+    (unless
+        (when (and header (equal (ngit-bundle-algorithm header) ngit-hash-name)
+                   (ngit-bundle-check-prerequisites repo header t)
+                   (ngit-bundle-install repo path header))
+          (dolist (ref (ngit-bundle-refs header))
+            (when (string-prefix-p "refs/heads/" (car ref))
+              (let ((name (concat "refs/bundles/" (substring (car ref) 11))))
+                (ngit-tr--safe-ref name)
+                (ngit--write-ref repo name (cadr ref) nil "fetch bundle"))))
+          t)
+      (ngit-native-write-stderr
+       (format "warning: failed to fetch objects from bundle URI '%s'\n" uri)))))
+
 (provide 'ngit-clone-bundle)
 ;;; ngit-clone-bundle.el ends here

@@ -334,6 +334,11 @@ def one(seed, case, ngit, git, home, keep):
         elif command == "clone":
             options = list(rng.choice([[], ["-q"], ["--quiet"], ["--no-checkout"],
                                        ["--branch", branch], ["--branch", tag]]))
+            if seed % 11 == 1:
+                bundle = os.path.join(root, "bootstrap.bundle")
+                run([git, "-C", os.path.join(root, "repo.git"), "bundle", "create",
+                     bundle, "--all"], dict(ENV, HOME=home)).check_returncode()
+                options.append("--bundle-uri=" + (bundle if seed % 2 else "file://" + bundle))
             ref_dir = os.path.join(root, "ref-run")
             ngit_dir = os.path.join(root, "ngit-run")
             os.mkdir(ref_dir); os.mkdir(ngit_dir)
