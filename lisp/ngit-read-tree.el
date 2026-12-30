@@ -120,7 +120,11 @@
                  (and (null r) head-match))) nil)
        (t
         (let (staged)
-          (cl-loop for entry in (list (seq-find #'vectorp bases) h r)
+          ;; Different ancestors support both sides, so neither belongs
+          ;; in stage one of the resulting add/add conflict.
+          (cl-loop for entry in (list (unless (and head-match remote-match)
+                                        (seq-find #'vectorp bases))
+                                      h r)
                    for stage from 1
                    when entry do
                    (let ((entry (copy-sequence entry)))
