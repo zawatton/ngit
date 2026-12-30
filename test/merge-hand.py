@@ -82,6 +82,30 @@ def fixture(root, name):
         git(repo, "commit", "-qam", "rename and modify")
         return repo
 
+    if name.startswith("recursive-attrs-"):
+        change = name.removeprefix("recursive-attrs-")
+        if change != "add":
+            write(repo, ".gitattributes", b"* merge=binary\n")
+            git(repo, "add", ".gitattributes")
+            git(repo, "commit", "-qm", "base attributes")
+            git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-q", "-C", "side", "base")
+        if change == "rename":
+            git(repo, "mv", ".gitattributes", "renamed attributes")
+        elif change == "delete":
+            git(repo, "rm", ".gitattributes")
+        elif change in ("add", "replace"):
+            rule = b"* merge=binary\n" if change == "add" else b"* merge=text\n"
+            write(repo, ".gitattributes", rule)
+        write(repo, "added", b"incoming\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "side")
+        git(repo, "switch", "-q", "main")
+        write(repo, "added", b"local\n")
+        git(repo, "add", "added")
+        git(repo, "commit", "-qm", "main")
+        return repo
+
     if name == "matching-renames":
         for branch in ("side", "main"):
             git(repo, "switch", "-q", "-C", branch, "base")
@@ -331,6 +355,11 @@ REPLAY_OPTIONS = (
 
 
 def cases():
+    for change in ("rename", "delete", "replace", "add", "keep"):
+        fixture = f"recursive-attrs-{change}"
+        yield Case(f"{fixture}-legacy", fixture,
+                   ("merge-recursive-ours", "base", "--", "HEAD", "side"))
+        yield Case(f"{fixture}-ort", fixture, ("merge", "side"))
     yield Case("merge-resolve-refuse-dirty", "dirty",
                ("merge-resolve", "base", "--", "HEAD", "side"))
     yield Case("tree-rename-add-collision", "rename-add-collision",
