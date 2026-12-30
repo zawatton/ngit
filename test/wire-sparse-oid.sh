@@ -23,9 +23,11 @@ reap -C source commit -qm initial
 oid=$(reap -C source rev-parse HEAD:patterns 2>/dev/null | sed '/^reap.py:/d')
 reap -C source remote add origin "$PWD/repo.git"
 reap -C source push -q origin HEAD:refs/heads/main
+reap -C source push -q origin HEAD:refs/heads/secret
 reap --git-dir=repo.git symbolic-ref HEAD refs/heads/main
 touch repo.git/git-daemon-export-ok
 reap --git-dir=repo.git config uploadpack.allowFilter true
+reap --git-dir=repo.git config --add transfer.hideRefs refs/heads/secret
 NGIT_NO_IMAGE=1 NGIT_NO_ELC=1 NGIT_CLIENT=0 "$NGIT" daemon --reuseaddr --export-all --base-path="$PWD" --listen=127.0.0.1 --port="$port" >daemon.out 2>daemon.err &
 server=$!
 trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT HUP INT TERM
@@ -40,6 +42,9 @@ for _ in range(250):
 else: raise SystemExit('daemon did not listen')
 PY
 url="git://127.0.0.1:$port/repo.git"
+reap ls-remote "$url" >git.refs
+NGIT_NO_IMAGE=1 NGIT_NO_ELC=1 NGIT_CLIENT=0 "$NGIT" ls-remote "$url" >ngit.refs
+if ! cmp -s git.refs ngit.refs; then echo 'upload-pack hideRefs mismatch' >&2; diff -u git.refs ngit.refs >&2 || true; exit 1; fi
 set +e
 reap clone -q --no-checkout --filter="sparse:oid=$oid" "$url" reference >git.out 2>git.err
 gs=$?
@@ -56,4 +61,4 @@ fi
 reap -C reference rev-list --objects --filter="sparse:oid=$oid" --all >git.objects 2>/dev/null
 NGIT_NO_IMAGE=1 NGIT_NO_ELC=1 NGIT_CLIENT=0 "$NGIT" -C candidate rev-list --objects --filter="sparse:oid=$oid" --all >ngit.objects 2>/dev/null
 if ! cmp -s git.objects ngit.objects; then echo 'sparse:oid object list mismatch' >&2; diff -u git.objects ngit.objects >&2 || true; exit 1; fi
-echo 'sparse:oid: 1 clone and object-list case passed'
+echo 'sparse:oid and upload-pack hideRefs: 2 cases passed'

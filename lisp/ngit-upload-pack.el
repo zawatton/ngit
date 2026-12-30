@@ -35,7 +35,8 @@
             (t (error "%s" (format "fatal: unexpected ls-refs argument '%s'" arg)))))
     (dolist (ref refs)
       (let ((name (car ref)) (oid (nth 1 ref)) (sym (nth 2 ref)))
-        (when (and (or oid (and want-unborn symrefs sym (equal name "HEAD")))
+        (when (and (not (ngit-upload--hidden-ref-p repo name))
+                   (or oid (and want-unborn symrefs sym (equal name "HEAD")))
                    (or (null prefixes)
                        (seq-some (lambda (prefix) (string-prefix-p prefix name)) prefixes)))
           (let ((peeled (and peel (ngit-upload--peeled repo ref))))
@@ -45,6 +46,18 @@
                           (when peeled (concat " peeled:" peeled))
                           "\n"))))))
     (ngit-transport-write conn "0000")))
+
+(defun ngit-upload--hidden-ref-p (repo name)
+  "Whether REPO config hides reference NAME from upload-pack clients."
+  (let ((hidden nil))
+    (dolist (entry (ngit-config-entries repo))
+      (when (member (car entry) '("uploadpack.hiderefs" "transfer.hiderefs"))
+        (let* ((raw (cdr entry))
+               (unhide (and (stringp raw) (string-prefix-p "!" raw)))
+               (prefix (and (stringp raw) (string-remove-prefix "!" raw))))
+          (when (and prefix (string-prefix-p prefix name))
+            (setq hidden (not unhide))))))
+    hidden))
 
 (defun ngit-upload--oid (oid)
   (unless (ngit-hex-p oid ngit-hash-hex) (error "%s" (format "fatal: invalid object name '%s'" oid)))
@@ -223,7 +236,7 @@
     (when (= version 1) (ngit-upload--send conn "version 1\n"))
     (dolist (ref refs)
       (let ((oid (nth 1 ref)) (name (car ref)))
-        (when oid
+        (when (and oid (not (ngit-upload--hidden-ref-p repo name)))
           (ngit-upload--send conn (concat oid " " name (if first caps "\n")))
           (setq first nil)
           (let ((peeled (ngit-upload--peeled repo ref)))
