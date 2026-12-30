@@ -94,7 +94,10 @@
   (cond
    ((equal args '("--help"))
     (if (executable-find "man")
-        (call-process "man" nil nil nil "git-credential")
+        (with-temp-buffer
+          (let ((status (call-process "man" nil t nil "git-credential")))
+            (ngit--emit (buffer-string))
+            status))
       (ngit-native-write-stderr "warning: failed to exec 'man': No such file or directory\n")
       (ngit--die "fatal: no man viewer handled the request")))
    ((equal args '("capability"))

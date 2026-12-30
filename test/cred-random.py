@@ -180,6 +180,8 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
                 cwd = folder if operation in ("fetch", "http-fetch", "http-pack") else root
                 options = ["-c", "http.followRedirects=true"] if layout == "alternates" and seed % 2 else []
                 command_name = "http-fetch" if operation == "http-pack" else operation
+                if command_name == "http-fetch":
+                    options += ["-c", "http.maxRequests=1"]
                 result = command([program, *options, command_name, *args], cwd, fixture, body)
                 contents = state(folder) if result.returncode == 0 and folder.is_dir() else None
                 if operation == "http-pack" and contents is not None:

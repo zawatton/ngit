@@ -11,7 +11,6 @@ import re
 import shutil
 import stat
 import subprocess
-import tempfile
 import threading
 
 REQUEST = b"protocol=https\nhost=fixture.invalid\n\n"
@@ -19,7 +18,7 @@ SECRET = b"protocol=https\nhost=fixture.invalid\nusername=sample\npassword=ficti
 # Each row names the manual page's command, arguments, and the input fixture.
 CASES = {
     "credential": [
-        ("help", "-h", ""), ("long help", "--help", ""), ("no action", "", ""),
+        ("help", "-h", ""), ("long help", "--help", ""), ("installed manual viewer", "--help", "fake-man"), ("no action", "", ""),
         ("capability", "capability", ""), ("extra argument", "capability extra", ""),
         ("unknown option", "--invalid", ""), ("end of options", "-- fill", "request"),
         ("missing stdin", "fill", ""), ("empty stdin", "fill", "blank"),
@@ -60,7 +59,7 @@ CASES = {
         ("negative timeout", "--timeout=-1 exit", ""), ("empty timeout", "--timeout= exit", ""),
         ("bad timeout", "--timeout=bad exit", ""), ("missing timeout value", "--timeout", ""),
         ("no timeout", "--no-timeout exit", ""), ("no socket", "--no-socket exit", ""),
-        ("negation value", "--no-timeout=5 exit", ""), ("unknown option", "--unknown get", ""),
+        ("negation value", "--no-timeout=5 exit", ""), ("unknown option", "--unknown get", ""), ("ambiguous negation", "--no- exit", ""),
         ("unknown action", "other", ""), ("extra operand", "exit extra", ""),
         ("end of options", "-- exit", ""), ("socket with no parent", "--socket={case}/unknown/socket get", "request"),
         ("live store", "--socket={socket} store", "secret"),
@@ -98,7 +97,8 @@ CASES = {
         ("dumb refs", "", "cgi"), ("HEAD resource", "", "cgi-head"),
         ("HEAD method", "", "cgi-head-method"), ("unsupported method", "", "cgi-put"),
         ("unexported repository", "", "cgi-unexported"), ("missing repository", "", "cgi-missing"),
-        ("alternate translated path", "", "cgi-translated"), ("upload discovery", "", "cgi-upload"),
+        ("alternate translated path", "", "cgi-translated"),
+        ("linked worktree HEAD", "", "cgi-linked"), ("upload discovery", "", "cgi-upload"),
         ("v2 discovery", "", "cgi-v2"), ("receive discovery anonymous", "", "cgi-receive"),
         ("receive discovery authenticated", "", "cgi-user"),
         ("disabled getanyfile", "", "cgi-no-files"), ("disabled uploadpack", "", "cgi-no-upload"),
@@ -169,6 +169,11 @@ def run(binary, command, words, fixture, cwd, base, values, repo, origin):
     env = dict(base, HOME=str(cwd / "home"), XDG_CONFIG_HOME=str(cwd / "home/.config"),
                XDG_CACHE_HOME=str(cwd / "home/.cache"))
     (cwd / "home").mkdir(mode=0o700)
+    if fixture == "fake-man":
+        viewer = cwd / "man"
+        viewer.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        viewer.chmod(0o700)
+        env["PATH"] = str(cwd) + os.pathsep + env["PATH"]
     if command == "http-fetch":
         shutil.copytree(repo, cwd / ".git")
     if command == "credential-store":
@@ -179,7 +184,7 @@ def run(binary, command, words, fixture, cwd, base, values, repo, origin):
         (cwd / "insecure").mkdir()
         (cwd / "insecure").chmod(0o755)
 
-    prefix = []
+    prefix = ["-c", "http.maxRequests=1"] if command == "http-fetch" else []
     data = INPUTS.get(fixture, b"")
     if fixture == "oid":
         data = (values["oid"] + "\n").encode()
@@ -191,6 +196,7 @@ def run(binary, command, words, fixture, cwd, base, values, repo, origin):
         changes = {
             "cgi-head": {"PATH_INFO": "/repo/HEAD"},
             "cgi-head-method": {"REQUEST_METHOD": "HEAD"},
+            "cgi-linked": {"PATH_INFO": "/linked/HEAD"},
             "cgi-put": {"REQUEST_METHOD": "PUT"},
             "cgi-missing": {"PATH_INFO": "/missing/info/refs"},
             "cgi-upload": {"QUERY_STRING": "service=git-upload-pack"},
@@ -212,7 +218,9 @@ def run(binary, command, words, fixture, cwd, base, values, repo, origin):
             env.pop("GIT_PROJECT_ROOT")
             env["PATH_TRANSLATED"] = str(origin / "repo/HEAD")
         elif fixture == "cgi-gzip":
-            data = gzip.compress(b"0014command=ls-refs\n0017object-format=sha1\n00010000", mtime=0)
+            capability = f"object-format={values['object_format']}\n".encode()
+            packet = f"{len(capability) + 4:04x}".encode() + capability
+            data = gzip.compress(b"0014command=ls-refs\n" + packet + b"00010000", mtime=0)
             env["CONTENT_LENGTH"] = str(len(data))
         setting = {"cgi-no-files": "http.getanyfile=false", "cgi-no-upload": "http.uploadpack=false",
                    "cgi-no-receive": "http.receivepack=false"}.get(fixture)
@@ -260,6 +268,7 @@ def run(binary, command, words, fixture, cwd, base, values, repo, origin):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ngit", type=lambda value: str(Path(value).resolve()))
+    parser.add_argument("--object-format", choices=("sha1", "sha256"), default="sha1")
     parser.add_argument("--match", default="", help="run case names containing this text")
     parser.add_argument("--details", action="store_true", help="show redacted differences")
     args = parser.parse_args()
@@ -278,14 +287,18 @@ def main():
         stack.callback(shutil.rmtree, folder)
         root = Path(folder)
         env["HOME"] = str(root)
-        ref(git, env, root, "init", "-qb", "main", "--template=", "source")
+        format_arg = "--object-format=" + args.object_format
+        ref(git, env, root, "init", "-qb", "main", "--template=", format_arg, "source")
         for label in ("first", "second"):
             (root / "source/file").write_text(label + "\n")
-            ref(git, env, root / "source", "add", "file")
+            if label == "second":
+                (root / "source/日本語").write_text("another tree entry\n")
+            ref(git, env, root / "source", "add", ".")
             ref(git, env, root / "source", "commit", "-qm", label)
         ref(git, env, root, "clone", "-q", "--bare", "--template=", "source", "repo")
         ref(git, env, root / "repo", "update-server-info")
-        ref(git, env, root, "init", "-q", "--bare", "--template=", "empty")
+        ref(git, env, root / "source", "worktree", "add", "-qb", "linked", str(root / "linked"))
+        ref(git, env, root, "init", "-q", "--bare", "--template=", format_arg, "empty")
         oid = ref(git, env, root / "source", "rev-parse", "HEAD").decode().strip()
         parent = ref(git, env, root / "source", "rev-parse", "HEAD^").decode().strip()
         pack = ref(git, env, root / "source", "pack-objects", "--stdout", "--revs", data=(oid+"\n").encode())
@@ -296,8 +309,9 @@ def main():
         thread.start()
         stack.callback(thread.join)
         stack.callback(server.shutdown)
-        values = dict(oid=oid, parent=parent, pack=pack[-20:].hex(),
-                      null="0"*40, url=f"http://127.0.0.1:{server.server_port}/repo")
+        hash_bytes = len(oid) // 2
+        values = dict(oid=oid, parent=parent, pack=pack[-hash_bytes:].hex(),
+                      object_format=args.object_format, null="0"*len(oid), url=f"http://127.0.0.1:{server.server_port}/repo")
         count = bad = 0
         for command, rows in CASES.items():
             for number, (label, words, fixture) in enumerate(rows, 1):
