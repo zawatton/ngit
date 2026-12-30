@@ -1,6 +1,7 @@
 #!/bin/sh
 . /tmp/ngit/env.sh
 export TMPDIR=/tmp
+export NGIT_NO_IMAGE=1
 if [ "$#" -ne 2 ]; then
   echo "usage: credential-cache-roundtrip.sh GIT NGIT" >&2
   exit 2
@@ -9,11 +10,21 @@ git_bin=$(realpath "$1") || exit 1
 ngit_bin=$(realpath "$2") || exit 1
 cd "$(mktemp -d)" || exit 1
 mkdir -m 700 git ngit
+mkdir -m 700 git-expire ngit-expire
 cat > request <<'EOF'
 protocol=https
 host=cache.invalid
 username=fixture-user
 password=made-up-cache-password
+password_expiry_utc=4102444800
+authtype=Bearer
+credential=fixture-token
+oauth_refresh_token=made-up-refresh-token
+ephemeral=1
+continue=1
+state[]=state-one
+wwwauth[]=Bearer
+capability[]=authtype
 
 EOF
 chmod 600 request
@@ -23,29 +34,39 @@ chmod 600 lookup
 run_action () {
   program=$1
   name=$2
+  label=$3
   action=$3
   input=$4
+  timeout=${5:-3}
   socket="$PWD/$name/socket"
-  "$program" credential-cache --timeout 3 --socket "$socket" "$action" \
-    < "$input" > "$name.$action.out" 2> "$name.$action.err"
-  printf '%s\n' "$?" > "$name.$action.status"
+  if [ "$action" = expire-store ] || [ "$action" = expire-get ] || [ "$action" = expire-exit ]; then
+    socket="$PWD/$name-expire/socket"
+    action=${action#expire-}
+  fi
+  "$program" credential-cache --timeout="$timeout" --socket="$socket" "$action" \
+    < "$input" > "$name.$label.out" 2> "$name.$label.err"
+  printf '%s\n' "$?" > "$name.$label.status"
 }
 
 for specification in "$git_bin:git" "$ngit_bin:ngit"; do
   program=${specification%:*}
   name=${specification##*:}
   run_action "$program" "$name" store request
-  if [ "$name" = ngit ] && [ "$(stat -c '%a' "$socket.ngit-cache")" != 600 ]; then
-    echo "credential cache file mode is not 0600" >&2
+  if [ ! -S "$socket" ] || [ "$(stat -c '%a' "$name")" != 700 ]; then
+    echo "credential cache socket or directory is missing or exposed" >&2
     exit 1
   fi
   run_action "$program" "$name" get lookup
   run_action "$program" "$name" erase lookup
   run_action "$program" "$name" get lookup
   run_action "$program" "$name" exit lookup
+  run_action "$program" "$name" expire-store request 1
+  sleep 2
+  run_action "$program" "$name" expire-get lookup 1
+  run_action "$program" "$name" expire-exit lookup 1
 done
 
-for action in store get erase exit; do
+for action in store get erase exit expire-store expire-get expire-exit; do
   for suffix in out err status; do
     cmp "git.$action.$suffix" "ngit.$action.$suffix" || exit 1
   done

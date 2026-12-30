@@ -60,6 +60,8 @@ def one_seed(seed, ngit, keep, count):
               b"protocol=https\nhost=disabled.invalid\nusername=fixture-user\npassword=made-up-password\n\n"),
              (["credential-cache", "-h"], b""),
              (["credential-cache", "--wat", "get"], b""),
+             (["credential-cache", "--time", "1", "--no-soc", "exit"], b""),
+             (["credential-cache", "--socket"], b""),
              (["credential-cache", "exit"], b""),
              (["credential-cache"], b""),
              (helper_command, b"protocol=https\nhost=helper.invalid\n\n"),
