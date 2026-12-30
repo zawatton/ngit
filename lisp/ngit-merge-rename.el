@@ -45,30 +45,30 @@
 
 (defun ngit-merge-rename--relevant-limit-p (repo changes base side other)
   "Whether the skipped rename search in CHANGES could affect OTHER.
-Consider paths changed on both sides and additions that could follow a
-directory move. Leave legacy recursive diagnostics to its own search."
+Consider removed sources changed on both sides and additions that could
+follow a directory move. A destination collision alone is an add/add
+case and does not require finding a rename. Legacy recursive keeps its
+own search diagnostics."
   (or (not other) ngit-merge-recursive-order
       (let (opposite-additions scanned)
         (seq-some
          (lambda (change)
-           (let ((path (aref change 0)))
-             (pcase (aref change 1)
-               (?D
-                (let* ((entry (ngit--literal-entry repo other path))
-                       (dir (file-name-directory path))
-                       (remaining (and dir (ngit--literal-entry repo side (substring dir 0 -1)))))
-                  (or (not (and entry (= (car entry) (aref change 2))
-                                (equal (cdr entry) (aref change 3))))
-                      (and dir (not (and remaining (= (car remaining) ngit-mode-tree)))
-                           (progn
-                             (unless scanned
-                               (setq scanned t
-                                     opposite-additions
-                                     (seq-filter (lambda (c) (= (aref c 1) ?A))
-                                                 (ngit-diff-trees repo base other))))
-                             (seq-some (lambda (c) (string-prefix-p dir (aref c 0)))
-                                       opposite-additions))))))
-               (?A (ngit--literal-entry repo other path)))))
+           (when (= (aref change 1) ?D)
+             (let* ((path (aref change 0))
+                    (entry (ngit--literal-entry repo other path))
+                    (dir (file-name-directory path))
+                    (remaining (and dir (ngit--literal-entry repo side (substring dir 0 -1)))))
+               (or (not (and entry (= (car entry) (aref change 2))
+                             (equal (cdr entry) (aref change 3))))
+                   (and dir (not (and remaining (= (car remaining) ngit-mode-tree)))
+                        (progn
+                          (unless scanned
+                            (setq scanned t
+                                  opposite-additions
+                                  (seq-filter (lambda (c) (= (aref c 1) ?A))
+                                              (ngit-diff-trees repo base other))))
+                          (seq-some (lambda (c) (string-prefix-p dir (aref c 0)))
+                                    opposite-additions)))))))
          changes))))
 
 (defun ngit-merge-rename-map (repo base side &optional other)
