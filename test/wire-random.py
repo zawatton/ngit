@@ -408,6 +408,54 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def fetch_pack_unmatched_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    repo = os.path.join(root, "ref-fetch")
+    address = "file://" + os.path.join(root, "repo.git")
+    protocol = rng.choice(["0", "1", "2"])
+    incomplete = rng.choice([True, False])
+    if not incomplete:
+        run([git, "-C", repo, "fetch", "--quiet", address, "HEAD"], env).check_returncode()
+        run([git, "-C", repo, "update-ref", "refs/heads/local", "FETCH_HEAD"], env).check_returncode()
+    args = ["-C", repo, "-c", f"protocol.version={protocol}", "fetch-pack", "-v",
+            "--upload-pack=git-upload-pack", address, "missing/ref"]
+    states = []
+    for executable in (git, ngit):
+        result = run([executable, *args], env)
+        states.append((result.returncode, result.stdout, result.stderr))
+    expected, actual = states
+    return (expected == actual,
+            f"verbose unmatched fetch-pack protocol={protocol} incomplete={incomplete} "
+            f"Git={expected!r} ngit={actual!r}", "fetch-pack-unmatched")
+
+
+def fetch_stdin_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    address = "file://" + os.path.join(root, "repo.git")
+    protocol = rng.choice(["0", "1", "2"])
+    prune = rng.choice(["true", "false"])
+    flags = rng.choice([[], ["--prune"], ["--prune-tags"], ["--no-prune-tags"]])
+    endings = rng.choice([b"\n", b"\r\n"])
+    refspecs = rng.choice([
+        [b"+refs/heads/*:refs/remotes/origin/*"],
+        [f"refs/heads/{branch}".encode(), b"refs/tags/*:refs/tags/*"],
+        [],
+    ])
+    cli = rng.choice([[], [f"refs/heads/{branch}"]])
+    payload = endings.join(refspecs) + (endings if refspecs else b"")
+    args = ["-c", f"protocol.version={protocol}", "-c", f"fetch.pruneTags={prune}",
+            "fetch", "--stdin", *flags, address, *cli]
+    states = []
+    for executable, name in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        repo = os.path.join(root, name)
+        result = run([executable, *args], env, cwd=repo, stdin_data=payload)
+        states.append((result.returncode, result.stdout, result.stderr, directory_snapshot(repo)))
+    expected, actual = states
+    return (expected == actual,
+            f"fetch stdin options={args!r} input={payload!r} Git={expected[:3]!r} ngit={actual[:3]!r} "
+            f"files_equal={expected[3] == actual[3]}", "fetch-stdin-prune")
+
+
 def upload_pack_stateless_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home, GIT_PROTOCOL="version=2", GIT_USER_AGENT="ngit/2.47.3")
     repo = os.path.join(root, "repo.git")
@@ -1156,6 +1204,10 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 149 == 0:
+            return fetch_stdin_case(root, branch, rng, ngit, git, home)
+        if seed % 139 == 0:
+            return fetch_pack_unmatched_case(root, rng, ngit, git, home)
         if seed % 137 == 0:
             return fetch_storage_case(root, branch, rng, ngit, git, home)
         if seed % 131 == 0:
