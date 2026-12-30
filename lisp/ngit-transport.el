@@ -1701,6 +1701,11 @@ then lets a repository of another format go on."
                 (unless bare
                   (ngit--install-tracking repo (ngit-refname-text (substring (nth 2 head) 11))
                                             origin (ngit-refname-text (nth 2 head)) t)))
+              (when (and http-clone (not bare) (null refs) (not (nth 2 head)))
+                (let ((branch (ngit-tr--branch repo)))
+                  (when branch
+                    (let ((name (ngit-refname-text branch)))
+                      (ngit--install-tracking repo name origin (concat "refs/heads/" name) t)))))
               (if http-clone
                   (progn
                     (unless wants
