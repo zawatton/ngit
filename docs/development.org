@@ -196,10 +196,13 @@ networking disabled and image pulls disabled.
   - A chosen folder which becomes a symbolic link while =clean -i= waits:
     git follows the link and deletes what is below; ngit removes the link.
   =lisp/ngit-merge-xopts.el=
-  binds the =-X= strategy options around one tree merge.  cherry-pick, revert,
-  merge and pull refuse the apply backend; all these commands still refuse
-  the =renormalize= and =subtree= strategy options and gpg signatures.  Rebase's
-  apply backend uses =lisp/ngit-patch-am.el= and
+  binds the =-X= strategy options around one tree merge. The replay merge
+  supports renormalization and loads =lisp/ngit-merge-subtree.el= for explicit
+  and automatic subtree alignment. Replay with =-s subtree= uses recursive
+  conflict labels. The sequencer loads =lisp/ngit-sequencer-strategy.el= to
+  dispatch installed =git-merge-NAME= executables directly, including when it
+  recreates a merge. GPG signatures remain unsupported. Rebase's apply
+  backend uses =lisp/ngit-patch-am.el= and
   =lisp/ngit-rebase-apply-state.el=. The apply queue stops on an empty
   patch unless an equivalent patch upstream excluded it from the queue.
   The apply backend queues format-patch messages and uses the mail replay
@@ -210,7 +213,10 @@ networking disabled and image pulls disabled.
   autostash. The apply continuation records rewritten and skipped
   commits, and the rebase finalizes the branch and restores the stash.
   Apply conflict state is compared by
-  =test/rebase-peer-random.py= and =test/rebase-random.py=.
+  =test/rebase-peer-random.py= and =test/rebase-random.py=. The hand table
+  =test/rebase-hand.py NGIT= also compares the six command surfaces against
+  Git from PATH. Use =--command= or =--match= to select cases. It compares both
+  streams, status, logical index entries, and state files after each step.
 - =lisp/ngit-rebase-merges.el= — cold module of =rebase --rebase-merges=:
   the todo list with its labels, the =label=, =reset= and =merge= commands,
   =--continue= after a merge and the removal of =refs/rewritten=

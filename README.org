@@ -397,9 +397,7 @@ in partial clones, =repack -a= only combines promisor packs and non-=a= repack o
 push.default=matching/nothing, parallel submodule fetches
 (=fetch --jobs= runs them one after another), strategy-specific
 rename thresholds, custom merge
-drivers, some three-way fallback details in the apply backend of rebase,
-sequencer subtree shifting and external merge strategies,
-gpg signatures on cherry-pick, revert, merge, pull and rebase,
+drivers, gpg signatures on cherry-pick, revert, merge, pull and rebase,
 rerere, the same choices of deltas and order of objects inside a pack
 (new deltas are searched only for objects of up to 4 KiB, and =repack -f=,
 =repack -F=, =pack-objects --no-reuse-delta= and =gc --aggressive= compute
