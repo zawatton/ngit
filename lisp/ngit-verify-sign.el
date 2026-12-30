@@ -10,17 +10,20 @@
   '(("undefined" . 0) ("never" . 0) ("marginal" . 1)
     ("fully" . 2) ("ultimate" . 3)))
 
-(defun ngit-sign--trust-accepted-p (repo status-text)
-  "Return whether STATUS-TEXT meets REPO's `gpg.minTrustLevel'."
+(defun ngit-sign--trust-accepted-p (repo trust)
+  "Return whether TRUST meets REPO's `gpg.minTrustLevel'."
   (let* ((minimum (or (ngit-config-get repo "gpg.minTrustLevel") "marginal"))
          (required (cdr (assoc-string minimum ngit-sign--trust-ranks t)))
-         (trust nil))
+         (rank (cdr (assoc-string (or trust "undefined") ngit-sign--trust-ranks t))))
+    (and rank required (>= rank required))))
+
+(defun ngit-sign--gpg-trust (status-text)
+  "Return the trust level reported in STATUS-TEXT."
+  (let (trust)
     (dolist (line (split-string status-text "\n" t))
       (when (string-match "\\`\\[GNUPG:\] TRUST_\\([^ ]+\\)" line)
         (setq trust (downcase (match-string 1 line)))))
-    (and required
-         (>= (or (cdr (assoc-string trust ngit-sign--trust-ranks t)) 0)
-             required))))
+    trust))
 
 (defun ngit-sign--commit-parts (data)
   "Return (PAYLOAD SIGNATURE) from signed commit DATA, or nil."
@@ -46,150 +49,99 @@
       (setq start (1+ start))
       (list (substring data 0 start) (substring data start)))))
 
+(defun ngit-sign--ssh-verify-time (payload)
+  "Return the ssh-keygen verification time option for PAYLOAD."
+  (let* ((header-end (or (string-match "\n\n" payload) (length payload)))
+         (headers (substring payload 0 header-end))
+         (stamp (and (string-match
+                      "^\\(?:committer\\|tagger\\|pusher\\) .* \\([0-9]+\\) [+-][0-9]+$"
+                      headers)
+                     (string-to-number (match-string 1 headers)))))
+    (when (and stamp (fboundp 'seconds-to-time) (fboundp 'format-time-string))
+      (require 'ngit-commit)
+      (concat "-Overify-time="
+              (format-time-string "%Y%m%d%H%M%S"
+                                  (seconds-to-time (+ stamp (ngit-local-offset stamp))) t)))))
+
 (defun ngit-sign--verify-ssh (repo payload signature show-errors &optional details)
   "Verify SSH SIGNATURE over PAYLOAD in REPO."
-  (let* ((program (or (ngit-config-get repo "gpg.ssh.program") "ssh-keygen"))
-         (allowed (ngit-config-get repo "gpg.ssh.allowedSignersFile"))
-         (revoked (ngit-config-get repo "gpg.ssh.revocationFile"))
-         (principal (or (let ((kind (cond ((string-prefix-p "committer " payload) "committer")
-                                          ((string-match "\\ncommitter " payload) "committer")
-                                          ((string-match "\\ntagger " payload) "tagger"))))
-                         (when kind
-                           (let ((start (string-match (concat "^" kind " .*<\\([^>]+\\)> ") payload)))
-                             (and start (match-string 1 payload)))))
-                       (and (string-match "\\npusher .*<\\([^>]+\\)> " payload)
-                            (match-string 1 payload))
-                       (getenv "GIT_COMMITTER_EMAIL")
-                       (getenv "GIT_AUTHOR_EMAIL")
-                       (ngit-config-get repo "user.email")))
-         (sigpath (make-temp-file "ngit-verify-ssh-"))
-         (outpath (make-temp-file "ngit-verify-ssh-out-"))
-         (errpath (make-temp-file "ngit-verify-ssh-err-"))
-         (effective-allowed (and allowed (file-exists-p allowed) allowed))
-         (verify-time (and (string-match
-                            "\\(?:committer\\|tagger\\|pusher\\) .* \\([0-9]+\\) [+-][0-9]+"
-                            payload)
-                           (match-string 1 payload)))
-         (verify-time-option
-          (and verify-time (fboundp 'seconds-to-time) (fboundp 'format-time-string)
-               (concat "-Overify-time="
-                       (format-time-string "%Y%m%d%H%M%S"
-                                           (seconds-to-time
-                                            (string-to-number verify-time)) t))))
-         (fallback-allowed nil)
-         (command (append
-                   (list "/bin/sh" "-c"
-                         "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
-                         "ngit-verify-ssh" outpath errpath program "-Y" "check-novalidate")
-                   (list "-n" "git")
-                   (list "-s" sigpath)))
-         (find-principal-command
-          (and effective-allowed
-               (append
-                (list "/bin/sh" "-c"
-                      "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
-                      "ngit-find-principal" outpath errpath program
-                      "-Y" "find-principals" "-f" effective-allowed "-s" sigpath)
-                (and revoked (list "-r" revoked))
-                (and verify-time-option (list verify-time-option)))))
-         (env (ngit-hook--env-apply process-environment
-                                    (ngit-hook--repository-env repo)))
-         (status nil) (out "") (err "") (principal-error ""))
-    (when (and (not allowed) (or details show-errors))
-      (ngit-native-write-stderr
-       "error: gpg.ssh.allowedSignersFile needs to be configured and exist for ssh signature verification\n"))
-    (unwind-protect
+  (let* ((allowed (ngit-config-get repo "gpg.ssh.allowedSignersFile"))
+         (program (or (ngit-config-get repo "gpg.ssh.program") "ssh-keygen"))
+         (cwd (ngit--hook-cwd repo)))
+    (if (not allowed)
         (progn
-          (ngit-write-file sigpath signature)
-          (when (and principal (not effective-allowed)
-                     (ngit-config-get repo "user.signingKey"))
-            (let* ((key (ngit-config-get repo "user.signingKey"))
-                   (pubfile (cond ((string-suffix-p ".pub" key) key)
-                                  ((file-exists-p (concat key ".pub"))
-                                   (concat key ".pub"))))
-                   (pub (if (string-prefix-p "key::" key)
-                            (substring key 5)
-                          (and pubfile (file-exists-p pubfile)
-                               (ngit-native-read-bytes
-                                pubfile 0 (ngit-native-file-size pubfile)))))
-                   )
-              (when pub
-                (let ((key-fields (split-string pub "[ \t\n]+" t)))
-                  (when (and (>= (length key-fields) 2)
-                             (string-prefix-p "ssh-" (car key-fields)))
-                    (setq fallback-allowed (make-temp-file "ngit-allowed-signers-"))
-                    (ngit-write-file fallback-allowed
-                                     (concat principal " " (car key-fields) " "
-                                             (cadr key-fields) "\n"))
-                    (setq effective-allowed fallback-allowed))))
-              ))
-          ;; Push certificates identify an SSH pusher by key fingerprint,
-          ;; rather than the email principal used by commit and tag headers.
-          ;; Ask ssh-keygen which allowed principal owns the signature.
-          (when find-principal-command
-            (let ((find-status (ngit-transport-run-command
-                                find-principal-command env (ngit--hook-cwd repo) nil)))
-              (setq principal
-                    (and (zerop find-status)
-                       (car (split-string
-                             (ngit-native-read-bytes outpath 0
-                                                    (ngit-native-file-size outpath))
-                             "\n" t)))
-                    principal-error
-                    (ngit-native-read-bytes errpath 0
-                                            (ngit-native-file-size errpath)))))
-          (setq command
-                (append
-                 (list "/bin/sh" "-c"
-                       "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
-                       "ngit-verify-ssh" outpath errpath program "-Y" "check-novalidate")
-                 (list "-n" "git")
-                 (list "-s" sigpath)
-                 (and verify-time-option (list verify-time-option))))
-          (setq status (ngit-transport-run-command
-                        command env (ngit--hook-cwd repo) payload))
-          (remhash outpath ngit-native--sizes)
-          (remhash errpath ngit-native--sizes)
-          (setq out (ngit-native-read-bytes outpath 0 (ngit-native-file-size outpath))
-                err (concat principal-error
-                            (ngit-native-read-bytes errpath 0
-                                                    (ngit-native-file-size errpath))))
-          (when (and (not details)
-                     (or (not allowed) (not (file-exists-p allowed)) (not principal)))
-            (setq status 1))
-          (when principal
-            (setq out (replace-regexp-in-string
-                       "Good \"git\" signature with "
-                       (concat "Good \"git\" signature for " principal " with ")
-                       out t t)))
-          (when fallback-allowed
-            (setq out (replace-regexp-in-string
-                       (concat "Good \"git\" signature for "
-                               (regexp-quote principal) " with ")
-                       "Good \"git\" signature with " out t t)
-                  err (concat err
-                              (format "Unable to open allowed keys file %s No such file or directory\r\n"
-                                      allowed)
-                              "sig_find_principals: sshsig_find_principal: No such file or directory\r\n"
-                              "No principal matched.\n")))
-          (when (and effective-allowed (not principal))
-            (unless (string-match-p "No principal matched" (concat out err))
-              (setq err (concat err "No principal matched.\n"))))
-          (when (and revoked (not (file-exists-p revoked)))
-            (setq out
-                  (concat (format "warning: ssh signing revocation file configured but not found: %s\n"
-                                  revoked)
-                          out)))
-          (when (and (not details) (zerop status)
-                     (not (ngit-sign--trust-accepted-p repo "[GNUPG:] TRUST_FULLY")))
-            (setq status 1))
-          (when show-errors
-            (ngit-native-write-stderr (concat out err)))
-          (if details (list status out (concat out err) principal) status))
-      (dolist (file (delq nil (list sigpath outpath errpath fallback-allowed)))
-        (ngit-native-close file)
-        (remhash file ngit-native--sizes)
-        (ngit-delete-file file)))))
+          (when (or details show-errors)
+            (ngit-native-write-stderr
+             "error: gpg.ssh.allowedSignersFile needs to be configured and exist for ssh signature verification\n"))
+          (if details '(1 "" "" nil "N") 1))
+      (let* ((revoked (ngit-config-get repo "gpg.ssh.revocationFile"))
+             (allowed (if (string-prefix-p "~/" allowed)
+                          (expand-file-name allowed) allowed))
+             (revoked (if (and revoked (string-prefix-p "~/" revoked))
+                          (expand-file-name revoked) revoked))
+             (time-option (ngit-sign--ssh-verify-time payload))
+             (time-args (and time-option (list time-option)))
+             (env (ngit-hook--env-apply process-environment
+                                        (ngit-hook--repository-env repo)))
+             (sigpath (make-temp-file "ngit-verify-ssh-"))
+             (outpath (make-temp-file "ngit-verify-ssh-out-"))
+             (errpath (make-temp-file "ngit-verify-ssh-err-"))
+             (launcher (list "/bin/sh" "-c"
+                             "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
+                             "ngit-verify-ssh" outpath errpath program "-Y"))
+             (status 1) (grade "B") principal (out "") (err ""))
+        (unwind-protect
+            (cl-labels
+                ((run-ssh-verifier
+                  (args input)
+                  (let ((code (ngit-transport-run-command
+                               (append launcher args) env cwd input)))
+                    (dolist (path (list outpath errpath))
+                      (remhash path ngit-native--sizes))
+                    (list code
+                          (ngit-native-read-bytes outpath 0 (ngit-native-file-size outpath))
+                          (ngit-native-read-bytes errpath 0 (ngit-native-file-size errpath))))))
+              (ngit-write-file sigpath signature)
+              (let* ((found (run-ssh-verifier
+                             (append (list "find-principals" "-f" allowed "-s" sigpath)
+                                     time-args)
+                             nil))
+                     (principals (and (zerop (car found))
+                                      (split-string (nth 1 found) "\n" t)))
+                     (find-error (nth 2 found)))
+                (when (and revoked (not (file-exists-p (expand-file-name revoked cwd))))
+                  (ngit-native-write-stderr
+                   (format "warning: ssh signing revocation file configured but not found: %s\n"
+                           revoked))
+                  (setq revoked nil))
+                (if principals
+                    (while (and principals (not principal))
+                      (let* ((candidate (pop principals))
+                             (checked (run-ssh-verifier
+                                       (append (list "verify" "-n" "git" "-f" allowed
+                                                     "-I" candidate "-s" sigpath)
+                                               time-args (and revoked (list "-r" revoked)))
+                                       payload)))
+                        (setq out (nth 1 checked) err (nth 2 checked))
+                        (when (zerop (car checked))
+                          (setq principal candidate grade "G"))))
+                  (let ((checked (run-ssh-verifier
+                                  (append (list "check-novalidate" "-n" "git" "-s" sigpath)
+                                          time-args)
+                                  payload)))
+                    (setq out (nth 1 checked) err (nth 2 checked))
+                    (when (zerop (car checked))
+                      (setq grade "U"))))
+                (when (and principal
+                           (ngit-sign--trust-accepted-p repo "fully"))
+                  (setq status 0))
+                (let ((diagnostics (concat out find-error err)))
+                  (when show-errors (ngit-native-write-stderr diagnostics))
+                  (if details (list status out diagnostics principal grade) status))))
+          (dolist (file (list sigpath outpath errpath))
+            (ngit-native-close file)
+            (remhash file ngit-native--sizes)
+            (ngit-delete-file file)))))))
 
 (defun ngit-sign--verify-gpg (repo payload signature raw show-errors &optional details)
   "Verify SIGNATURE over PAYLOAD in REPO and return the gpg exit status.
@@ -224,7 +176,7 @@ When RAW is non-nil, emit the machine status to stderr."
                             errorpath 0 (ngit-native-file-size errorpath)))
           (when (and (not details) (zerop status)
                      (not (equal (ngit-config-get repo "gpg.format") "ssh"))
-                     (not (ngit-sign--trust-accepted-p repo status-text)))
+                     (not (ngit-sign--trust-accepted-p repo (ngit-sign--gpg-trust status-text))))
             (setq status 1))
           (when show-errors (ngit-native-write-stderr error-text))
           (when raw (ngit-native-write-stderr status-text))
@@ -243,13 +195,11 @@ When RAW is non-nil, emit the machine status to stderr."
   (or (gethash (cons (ngit-repo-gitdir repo) hex) ngit-sign--format-cache)
       (let* ((object (ngit-rev-read repo hex))
              (ssh (equal (ngit-config-get repo "gpg.format") "ssh"))
-             (ssh-allowed (ngit-config-get repo "gpg.ssh.allowedSignersFile"))
              (parts (and (eq (car object) 'commit)
                          (ngit-sign--commit-parts (cdr object))))
              (verified (and parts
                             (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))
              (status-text (nth 1 verified)) (error-text (nth 2 verified))
-             (ssh-principal (and ssh (nth 3 verified)))
              (goodsig nil) (badsig nil) (revkeysig nil) (expsig nil)
              (expkeysig nil) (validsig nil)
              (errsig nil) (trust nil))
@@ -292,13 +242,7 @@ When RAW is non-nil, emit the machine status to stderr."
                            ((and (not ssh) (null goodsig) (null badsig)
                                  (null validsig) (not errsig)) "N")
                            ((null verified) "E")
-                           ((and ssh (not ssh-allowed)) "N")
-                           ((and ssh (not ssh-principal)) "U")
-                           ((and ssh
-                                 (let ((allowed (ngit-config-get repo
-                                                                 "gpg.ssh.allowedSignersFile")))
-                                   (or (not allowed) (not (file-exists-p allowed))))) "U")
-                           ((and ssh (equal (ngit-config-get repo "gpg.minTrustLevel") "never")) "U")
+                           (ssh (nth 4 verified))
                            ((and (not ssh) goodsig (member trust '("undefined" "never"))) "U")
                            (good "G")
                            (t "E")))
@@ -316,13 +260,7 @@ When RAW is non-nil, emit the machine status to stderr."
                              (or (car validsig) (and ssh good ssh-key) ""))
                            (or (nth 9 validsig) "")
                            (or trust
-                               (and ssh good
-                                    ssh-principal
-                                    (let ((allowed (ngit-config-get repo
-                                                                    "gpg.ssh.allowedSignersFile")))
-                                      (and allowed (file-exists-p allowed)))
-                                    (not (equal (ngit-config-get repo "gpg.minTrustLevel") "never"))
-                                    "fully")
+                               (and ssh (pcase code ("G" "fully") ("B" "never")))
                                "undefined"))))
           (puthash (cons (ngit-repo-gitdir repo) hex) info ngit-sign--format-cache)
           info))))
@@ -339,20 +277,26 @@ When RAW is non-nil, emit the machine status to stderr."
          (parts (and (eq (car object) 'commit)
                      (ngit-sign--commit-parts (cdr object)))))
     (when parts
-      (nth 2 (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))))
+      (let ((diagnostics (nth 2 (ngit-sign--verify-gpg
+                                  repo (car parts) (cadr parts) nil nil t))))
+        (if (string-empty-p diagnostics) "No signature\n" diagnostics)))))
 
 (defun ngit-sign--verify-merge-head (repo hex)
   "Check and report the signature on incoming commit HEX in REPO."
-  (let ((grade (ngit-sign--format-field repo hex ??)))
-    (unless (string= grade "G")
-      (ngit--die
-       (if (string= grade "N")
-           "fatal: Commit %s does not have a GPG signature."
-         "fatal: Commit %s has an invalid GPG signature.")
-       (ngit-abbrev repo hex)))
-    (ngit--emit "Commit " (ngit-abbrev repo hex)
-                " has a good GPG signature by "
-                (ngit-sign--format-field repo hex ?S) "\n")))
+  (let* ((info (ngit-sign--format-info repo hex))
+         (grade (car info))
+         (signer (nth 2 info))
+         (abbrev (ngit-abbrev repo hex)))
+    (cond
+     ((equal grade "N")
+      (ngit--die "fatal: Commit %s does not have a GPG signature." abbrev))
+     ((or (equal grade "U")
+          (and (equal grade "G") (not (ngit-sign--trust-accepted-p repo (nth 6 info)))))
+      (ngit--die "fatal: Commit %s has an untrusted GPG signature, allegedly by %s."
+                 abbrev (if (string-empty-p signer) "(null)" signer)))
+     ((not (equal grade "G"))
+      (ngit--die "fatal: Commit %s has an invalid GPG signature." abbrev)))
+    (ngit--emit "Commit " abbrev " has a good GPG signature by " signer "\n")))
 
 (defun ngit-sign--verify-object (repo name kind verbose raw format &optional tag-command)
   "Verify signed object NAME of KIND, optionally printing contents and RAW status."
