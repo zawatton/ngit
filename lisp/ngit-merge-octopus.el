@@ -17,7 +17,7 @@
 (declare-function ngit-sparse-leave "ngit-sparse" (paths))
 
 (defvar ngit-octopus-resolve-dry-run nil)
-(defvar ngit-octopus-resolve-output-options nil)
+(defvar ngit-octopus-resolve-read-tree-options nil)
 
 (defvar ngit-octopus--written nil
   "Paths whose content the script merged and wrote to the work tree.
@@ -350,8 +350,10 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                                        (ngit-read-tree-resolve-options xopts)))
                  (ngit-octopus-resolve-dry-run (and (listp resolve-options)
                                                    (alist-get 'dry resolve-options)))
-                 (ngit-octopus-resolve-output-options
-                  (and (listp resolve-options) (alist-get 'output resolve-options) xopts))
+                 (ngit-octopus-resolve-read-tree-options
+                  (and (listp resolve-options)
+                       (or (alist-get 'output resolve-options) (alist-get 'debug resolve-options))
+                       xopts))
                  (result (if (eq resolve-options :invalid)
                              '(2)
                            (ngit-octopus-merge repo head remotes
@@ -583,14 +585,14 @@ Return (STATUS TABLE UNMERGED IMAGE CONFLICTS DESCRIPTION). STATUS is 0,
          (setq ngit-octopus--written nil))
         (t
          (setq ff nil)
+         (when (and ngit-octopus-resolve-read-tree-options
+                    (/= 0 (ngit-read-tree-resolve-output
+                           repo ngit-octopus-resolve-read-tree-options (car common) head remote)))
+           (throw 'ngit-octopus 2))
          (if ngit-merge-resolve-strategy
              (ngit--emit "Trying simple merge.\n")
            (ngit--emit "Trying simple merge with " name "\n"))
-         (when (and ngit-octopus-resolve-output-options
-                    (/= 0 (ngit-read-tree-resolve-output
-                           repo ngit-octopus-resolve-output-options (car common) head remote)))
-           (throw 'ngit-octopus 2))
-         (let* ((step (if (or ngit-octopus-resolve-dry-run ngit-octopus-resolve-output-options)
+         (let* ((step (if (or ngit-octopus-resolve-dry-run ngit-octopus-resolve-read-tree-options)
                           (list table)
                         (ngit-octopus--aggressive
                          table (mapcar tables common) (funcall tables remote)))))

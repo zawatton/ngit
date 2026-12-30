@@ -134,7 +134,7 @@
            for path = (cdr child)
            append (cons path (ngit-read-tree--walk children path))))
 
-(defun ngit-read-tree--order (trees paths current prefix)
+(defun ngit-read-tree--order (trees paths current prefix &optional directories)
   ;; Tree traversal visits matching cache entries before draining the unused index.
   (let ((children (make-hash-table :test 'equal))
         (nodes (make-hash-table :test 'equal)))
@@ -153,7 +153,7 @@
      nodes)
     (append
      (seq-filter (lambda (path)
-                   (or (gethash path paths)
+                   (or directories (gethash path paths)
                        (and (gethash path current)
                             (or (not prefix) (string-prefix-p prefix path))
                             (seq-some (lambda (tree) (gethash path tree)) trees))))
@@ -405,9 +405,8 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
             (unless (equal value ".gitignore")
               (ngit--die "fatal: --exclude-per-directory argument must be .gitignore"))))
          ((member arg '("-v" "--verbose" "--no-verbose" "-q" "--quiet" "--no-quiet")))
-         ((equal arg "--no-debug-unpack"))
-         ((equal arg "--debug-unpack")
-          (ngit--die "fatal: ngit read-tree does not support %s" arg))
+         ((equal arg "--no-debug-unpack") (push '(debug) options))
+         ((equal arg "--debug-unpack") (push '(debug . t) options))
          ((equal arg "-h") (ngit--option-help "read-tree"))
          ((equal arg "--sparse-checkout") (push '(no-sparse) options))
          ((member arg '("--no-reset" "--no-empty" "--no-dry-run" "--no-aggressive" "--no-trivial"))
@@ -475,6 +474,7 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
          (update (alist-get 'update options))
          (index-only (alist-get 'index-only options))
          (empty (alist-get 'empty options))
+         (debug (alist-get 'debug options))
          (dry (alist-get 'dry options))
          (trivial (alist-get 'trivial options))
          (aggressive (alist-get 'aggressive options))
@@ -493,11 +493,13 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
                  (and merge (not (alist-get 'no-sparse options))
                       (ngit-sparse-if-enabled repo))))
             (ngit-read-tree--locked repo names prefix merge reset update index-only
-                                    dry trivial aggressive output lock (not (file-exists-p file))))
+                                    dry trivial aggressive output lock (not (file-exists-p file)) debug))
         (ngit-unlock lock)))))
 
-(defun ngit-read-tree--locked (repo names prefix merge reset update index-only
-                                  dry trivial aggressive output lock initial)
+(autoload 'ngit-read-tree-debug "ngit-read-tree-debug")
+
+(cl-defun ngit-read-tree--locked (repo names prefix merge reset update index-only
+                                  dry trivial aggressive output lock initial debug)
   (let* ((index (ngit-read-index repo))
          (old (aref index 0))
          (paths (make-hash-table :test 'equal))
@@ -520,6 +522,9 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
       (cl-loop for entry across old do
         (let ((path (aref entry 0)))
           (unless (gethash path current) (puthash path entry current)))))
+    (when debug
+      (unless binding (ngit-read-tree-debug trees paths current merge))
+      (cl-return-from ngit-read-tree--locked 0))
     (setq ordered (ngit-read-tree--order trees paths current (and binding base)))
     (when (and update (not reset))
       (ngit-wt-setup (ngit-repo-toplevel repo))
@@ -637,7 +642,7 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
     0))
 
 (defun ngit-read-tree-resolve-output (repo options base head remote)
-  "Run resolve's read-tree step when OPTIONS select an alternate index."
+  "Run resolve's read-tree step to trace it or write an alternate index."
   (condition-case err
       (ngit-cmd-read-tree
        repo (append (ngit-read-tree-resolve-arguments options)
