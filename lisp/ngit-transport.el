@@ -3590,6 +3590,14 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         (when (/= (ngit-tr--push-single repo args) 0) (setq result 1))))
     result))
 
+(defun ngit-tr--signed-argument (value)
+  "Return the signed push mode selected by VALUE."
+  (if (and (stringp value) (equal (downcase value) "if-asked"))
+      'if-asked
+    (condition-case nil
+        (if (ngit--config-boolean-value value "push.gpgSign") t 'off)
+      (error (ngit--die "fatal: bad signed argument: %s" value)))))
+
 (defun ngit-tr--push-single (repo args)
   (when (equal args '("-h")) (ngit--option-help "push"))
   (let (remote specs force tags all delete upstream quiet verbose no-verify push-options push-options-set
@@ -3647,8 +3655,10 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                (setq progress (if (equal a "--progress") t 'off)))
               ((member a '("--ipv4" "-4" "--ipv6" "-6")) (setq family a))
               ((member a '("--no-ipv4" "--no-ipv6")) (setq family nil))
-              ((member a '("--signed" "--signed=yes" "--signed=if-asked")) (setq signed t))
-              ((member a '("--no-signed" "--signed=no")) (setq signed 'off))
+              ((equal a "--signed") (setq signed t))
+              ((equal a "--no-signed") (setq signed 'off))
+              ((string-prefix-p "--signed=" a)
+               (setq signed (ngit-tr--signed-argument (substring a 9))))
               ((equal a "--recurse-submodules")
                (unless args (ngit--option-missing "push" a))
                (setq recurse (pop args)))
@@ -3724,8 +3734,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         (ngit--die "fatal: No configured push destination.\nEither specify the URL from the command-line or configure a remote repository using\n\n    git remote add <name> <url>\n\nand then push using the remote name\n\n    git push <name>\n"))
       (when (and specs (or all mirror))
         (ngit--die "fatal: %s can't be combined with refspecs" (if all "--all" "--mirror")))
-      (when (or (eq signed t) (and (not signed) (ngit-config-bool repo "push.gpgsign" nil)))
-        (ngit--die "fatal: signed push is unsupported"))
+      (unless signed
+        (setq signed (ngit-tr--signed-argument (ngit-config-get repo "push.gpgsign"))))
       (setq recurse (and (or recurse (ngit-config-get repo "push.recursesubmodules")
                              (ngit-config-get repo "submodule.recurse"))
                          (progn (require 'ngit-submodule-push)
@@ -3795,6 +3805,19 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                  (caps (nth 1 adv))
                  (sideband (member "side-band-64k" caps))
                  (first t) wants haves (parts nil))
+            (unless (eq signed 'off)
+              (cond
+               ((seq-some (lambda (cap) (string-prefix-p "push-cert" cap)) caps)
+                (setq abort-request t)
+                (ngit-native-write-stderr "fatal: signed push is unsupported\n")
+                (ngit--die-with 128 ""))
+               ((eq signed t)
+                (setq abort-request t)
+                (ngit-native-write-stderr "fatal: the receiving end does not support --signed push\n")
+                (ngit--die-with 128 ""))
+               (t
+                (ngit-native-write-stderr
+                 "warning: not sending a push certificate since the receiving end does not support --signed push\n"))))
             (unless push-options-set
               (setq push-options (reverse (ngit-tr--config-all repo "push.pushoption"))))
             (setq push-options (nreverse push-options))

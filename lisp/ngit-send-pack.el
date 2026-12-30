@@ -42,14 +42,9 @@
                    (not (member name '("receive-pack" "exec" "remote" "push-option"
                                        "signed" "force-with-lease")))))
       (ngit--die-with 129 "error: option %c%s' takes no value" 96 name))
-    (if (string-prefix-p "--signed=" arg)
-        (let ((value (substring arg 9)))
-          (if (equal value "if-asked") arg
-            (condition-case nil
-                (if (ngit--config-boolean-value value "push.gpgSign")
-                    "--signed=yes" "--signed=no")
-              (error (ngit--die "fatal: bad signed argument: %s" value)))))
-      arg)))
+    (when (string-prefix-p "--signed=" arg)
+      (ngit-tr--signed-argument (substring arg 9)))
+    arg))
 
 (defun ngit-send-pack--helper-status (refs updates)
   "Print machine-readable push status for REFS and UPDATES."
