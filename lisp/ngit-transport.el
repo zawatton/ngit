@@ -2434,7 +2434,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                     (when where
                       (ngit--die "fatal: refusing to fetch into branch '%s' checked out at '%s'%s"
                                  (nth 2 item) (directory-file-name where)
-                                 (if (ngit-shallow-oids repo)
+                                 (if (and (ngit-shallow-oids repo) (not atomic))
                                      "\nfatal: the remote end hung up unexpectedly" "")))))))
             (setq wants (nreverse (mapcar #'cadr mapping)))
             ;; Follow tags whose advertised targets are already wanted or
