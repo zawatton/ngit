@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_TEMPLATE_DIR="",
            LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
            GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@x",
            GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@x",

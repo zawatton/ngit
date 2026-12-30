@@ -11,7 +11,7 @@ import stat
 import subprocess
 import tempfile
 
-ENV = dict(os.environ, LC_ALL="C", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+ENV = dict(os.environ, LC_ALL="C", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TEMPLATE_DIR="",
            GIT_CONFIG_COUNT="0", GIT_PAGER="cat", GIT_EDITOR="true", GIT_MERGE_AUTOEDIT="no",
            GIT_AUTHOR_NAME="Merge Test", GIT_AUTHOR_EMAIL="merge@example.test",
            GIT_COMMITTER_NAME="Merge Test", GIT_COMMITTER_EMAIL="merge@example.test",
