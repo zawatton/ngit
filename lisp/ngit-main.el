@@ -28,6 +28,7 @@
     ("credential" "ngit-cred")
     ("credential-cache" "ngit-credential-cache")
     ("credential-store" "ngit-credential-store")
+    ("http-backend" "ngit-http-backend")
     ("init" "ngit-init")
     ("init-db" "ngit-init")
     ("stage" "ngit-add")

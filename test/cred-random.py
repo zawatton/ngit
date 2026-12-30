@@ -5,7 +5,9 @@ Usage: cred-random.py NGIT [--seeds S[,S2|A-B]] [--seconds N] [--workers N] [--k
 """
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+import gzip
 import os
+from pathlib import Path
 import random
 import shutil
 import stat
@@ -23,6 +25,68 @@ def fresh_cwd():
     p = subprocess.run(["sh", "-c", 'cd "$(mktemp -d)" || exit 1; pwd'],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
     return p.stdout.decode().strip()
+
+
+def tree_state(directory):
+    return {os.path.relpath(os.path.join(root, name), directory):
+            (stat.S_IMODE(os.stat(os.path.join(root, name)).st_mode),
+             Path(root, name).read_bytes())
+            for root, _, files in os.walk(directory) for name in files}
+
+
+def backend_case(seed, number, git, ngit, top, env, rng):
+    source = os.path.join(top, "backend-git")
+    target = os.path.join(top, "backend-ngit")
+    os.mkdir(source)
+    fmt = rng.choice(("sha1", "sha256"))
+    fixture = dict(env, GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.test",
+                   GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.test",
+                   GIT_AUTHOR_DATE="1700600000 +0000", GIT_COMMITTER_DATE="1700600000 +0000")
+    setup = [("init", "-q", "--template=", "--initial-branch=main", "--object-format=" + fmt, "repo"),
+             ("-C", "repo", "commit", "--allow-empty", "-qm", "fixture")]
+    for args in setup:
+        result = command([git, *args], source, fixture)
+        if result.returncode:
+            raise RuntimeError(f"seed={seed} backend fixture failed: {result.stderr!r}")
+    shutil.copytree(source, target)
+    cgi = dict(fixture, GIT_PROJECT_ROOT=".", GIT_HTTP_EXPORT_ALL="1",
+               PATH_INFO="/repo/info/refs", REQUEST_METHOD="GET")
+    cgi.pop("GIT_PROTOCOL", None)
+    cgi.pop("REMOTE_USER", None)
+    content = b""
+    options = []
+    kind = rng.choice(("head", "refs", "packs", "v0", "v2", "receive", "denied", "gzip", "method"))
+    if kind == "head":
+        cgi["PATH_INFO"] = "/repo/HEAD"
+    elif kind == "packs":
+        cgi["PATH_INFO"] = "/repo/objects/info/packs"
+    elif kind in ("v0", "v2"):
+        cgi["QUERY_STRING"] = "service=git-upload-pack"
+        cgi["HTTP_GIT_PROTOCOL"] = "version=" + kind[1:]
+    elif kind in ("receive", "denied"):
+        cgi["QUERY_STRING"] = "service=git-receive-pack"
+        if kind == "receive":
+            cgi["REMOTE_USER"] = "fixture"
+    elif kind == "gzip":
+        capability = ("object-format=" + fmt + "\n").encode()
+        request = b"0014command=ls-refs\n" + f"{len(capability) + 4:04x}".encode() + capability + b"00010000"
+        content = gzip.compress(request, mtime=0)
+        cgi.update(REQUEST_METHOD="POST", PATH_INFO="/repo/git-upload-pack",
+                   CONTENT_TYPE="application/x-git-upload-pack-request",
+                   HTTP_CONTENT_ENCODING="gzip", HTTP_GIT_PROTOCOL="version=2",
+                   CONTENT_LENGTH=str(len(content)))
+    elif kind == "method":
+        cgi.update(REQUEST_METHOD="PUT", SERVER_PROTOCOL="HTTP/1.1")
+        options = [rng.choice(("-h", "--unknown", "argument"))]
+    a = command([git, "http-backend", *options], source, cgi, content)
+    b = command([ngit, "http-backend", *options], target, cgi, content)
+    passed = (a.returncode, a.stdout, a.stderr, tree_state(source)) == (
+        b.returncode, b.stdout, b.stderr, tree_state(target))
+    if not passed:
+        print(f"FAIL seed={seed} case={number} http-backend/{kind}/{fmt} status="
+              f"{a.returncode}/{b.returncode} stdout-bytes={len(a.stdout)}/{len(b.stdout)} "
+              f"stderr-bytes={len(a.stderr)}/{len(b.stderr)}", flush=True)
+    return int(not passed)
 
 
 def one_seed(seed, ngit, keep, count):
@@ -270,6 +334,7 @@ def one_seed(seed, ngit, keep, count):
               (expected.returncode, actual.returncode,
                expected.stderr.decode("utf-8", "replace"),
                actual.stderr.decode("utf-8", "replace")))
+    failures += backend_case(seed, len(cases) + 8, git, ngit, top, env, rng)
     if failures and keep:
         print("kept seed=%d folder=%s" % (seed, top))
     else:

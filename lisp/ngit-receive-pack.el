@@ -87,8 +87,8 @@
 
 (define-error 'ngit-receive-early-eof "eof before pack header was fully read")
 
-(defun ngit-receive--copy-pack (path limit)
-  "Write the pack on standard input to PATH and return its size."
+(defun ngit-receive--copy-pack (path limit input-fd)
+  "Write the pack from INPUT-FD to PATH and return its size."
   (let* ((owner (nl-ffi-memory-allocate 65536))
          (address (nl-ffi-memory-address owner))
          (fd nil) (total 0) (count -4))
@@ -96,7 +96,7 @@
         (progn
           (setq fd (ngit-pack--open-output path))
           (while (/= count 0)
-            (setq count (ngit-native-fd-read 0 address 65536))
+            (setq count (ngit-native-fd-read input-fd address 65536))
             (cond
              ((= count -4))
              ((< count 0) (ngit--die "fatal: cannot read received pack (errno %d)" (- count)))
@@ -411,7 +411,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
             (push ref refs))))
       refs)))
 
-(defun ngit-receive--stage (repo commands quarantine rules)
+(defun ngit-receive--stage (repo commands quarantine rules input-fd)
   (when (seq-some (lambda (cmd) (not (equal (nth 1 cmd) ngit-hash-null)))
                   commands)
     (let* ((path (expand-file-name "incoming.pack" quarantine))
@@ -419,7 +419,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
            (frontier (ngit-receive--frontier repo rules)))
       (unwind-protect
           (progn
-            (when (< (ngit-receive--copy-pack path (ngit-config-int repo "receive.maxInputSize" 0)) 12)
+            (when (< (ngit-receive--copy-pack path (ngit-config-int repo "receive.maxInputSize" 0) input-fd) 12)
               (signal 'ngit-receive-early-eof nil))
             (let* ((types (make-hash-table :test 'equal))
                    (indexed (let ((ngit-transport-index-types types))
@@ -544,7 +544,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
           (when failure (setq reasons (mapcar (lambda (_) failure) commands))))))
     reasons))
 
-(defun ngit-receive--apply (repo commands caps rules options)
+(defun ngit-receive--apply (repo commands caps rules options input-fd)
   (let* ((objects (file-name-as-directory (ngit--objects-dir repo)))
          (quarantine (make-temp-file (expand-file-name "tmp_objdir-incoming-" objects) t))
          (ngit-ref-hook-env (ngit-receive--hook-env))
@@ -570,7 +570,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
           (setq unpack
                 (condition-case err
                     (progn
-                      (setq non-fast-forwards (ngit-receive--stage repo commands quarantine rules))
+                      (setq non-fast-forwards (ngit-receive--stage repo commands quarantine rules input-fd))
                       "ok")
                   (ngit-receive-early-eof "eof before pack header was fully read")
                   (error
@@ -740,13 +740,13 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                  commands reasons)
         (send "0000")))))
 
-(defun ngit-receive-pack (args)
+(defun ngit-receive-pack (args &optional http-mode input-fd opened-repo)
   "Serve a local receive-pack session on standard input and output.
 Verify incoming objects before publishing reference transactions."
   (require 'ngit-pack-server)
   (when (equal (car args) "--") (setq args (cdr args)))
   (unless (= (length args) 1) (ngit--die "usage: ngit receive-pack <repository>"))
-  (let* ((repo (ngit-pack-server-repo (car args)))
+  (let* ((repo (or opened-repo (ngit-pack-server-repo (car args))))
          (rules (reverse (delq nil (mapcar (lambda (entry)
                                            (and (member (car entry)
                                                         '("transfer.hiderefs" "receive.hiderefs"))
@@ -758,16 +758,24 @@ Verify incoming objects before publishing reference transactions."
          (capabilities (list "report-status" "report-status-v2" "delete-refs" "ofs-delta"
                          "side-band-64k" (concat "object-format=" ngit-hash-name)
                          "agent=git/ngit"))
-         (conn (vector ngit-transport--tag nil 1 0 nil nil)))
+         (conn (vector ngit-transport--tag nil 1 (or input-fd 0) nil nil)))
+    (when http-mode
+      (setq capabilities (list "report-status" "report-status-v2" "delete-refs" "side-band-64k" "quiet")))
     (when (ngit-config-bool repo "receive.advertiseAtomic" t)
       (setq capabilities (append capabilities '("atomic"))))
+    (when http-mode (setq capabilities (append capabilities '("ofs-delta"))))
     (when (ngit-config-bool repo "receive.advertisePushOptions" nil)
       (setq capabilities (append capabilities '("push-options"))))
-    (condition-case err
-        (ngit-receive--advertise conn repo rules capabilities)
-      (error (if (ngit-pack-server-hangup-p err) (kill-emacs 141)
-               (signal (car err) (cdr err)))))
-    (pcase-let ((`(,caps . ,commands) (ngit-receive--commands conn)))
+    (when http-mode
+      (setq capabilities (append capabilities (list (concat "object-format=" ngit-hash-name)
+                                                    "agent=git/2.47.3"))))
+    (unless (eq http-mode 'rpc)
+      (condition-case err
+          (ngit-receive--advertise conn repo rules capabilities)
+        (error (if (ngit-pack-server-hangup-p err) (kill-emacs 141)
+                 (signal (car err) (cdr err))))))
+    (pcase-let ((`(,caps . ,commands) (unless (eq http-mode 'advertise)
+                                       (ngit-receive--commands conn))))
       (when commands
         (when (and (member "atomic" caps) (not (member "atomic" capabilities)))
           (ngit--die "fatal: atomic push was not advertised"))
@@ -786,7 +794,7 @@ Verify incoming objects before publishing reference transactions."
               (when (or (string-search "\0" option) (string-search "\n" option))
                 (ngit--die "fatal: invalid push option"))))
           (pcase-let ((`(,unpack ,reasons ,env)
-                       (ngit-receive--apply repo commands caps rules options)))
+                       (ngit-receive--apply repo commands caps rules options (aref conn 3))))
             (ngit-receive--report conn caps commands unpack reasons)
             (let (accepted)
               (cl-mapc (lambda (cmd reason)

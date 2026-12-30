@@ -304,6 +304,13 @@ terminal prompts. Keep tokens out of remote URLs and shell history.
 Certificate verification is enabled; =GIT_SSL_CAINFO= or =http.sslCAInfo=
 can select a private CA.
 
+A CGI-capable HTTP server can run =ngit http-backend= for plain repository
+resources and smart fetch and push, including protocol v2 upload-pack.
+Set =GIT_PROJECT_ROOT= and pass =PATH_INFO= (or pass =PATH_TRANSLATED=).
+Repositories need =git-daemon-export-ok= unless =GIT_HTTP_EXPORT_ALL=
+is set. Set =REMOTE_USER= after authentication to enable receive-pack
+by default.
+
 =clone=, =fetch= and =pull= load a Lisp watchdog with an 8192 MiB
 aggregate memory budget and an inherited address-space limit of at most
 8 GiB. =NGIT_MEMORY_BUDGET_MIB= overrides the sampled budget and also

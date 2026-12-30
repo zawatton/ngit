@@ -107,7 +107,50 @@ def git(*args, cwd=None):
     return r[1]
 
 
+def backend_roundtrip():
+    """Use Git as the client against ngit's CGI in both object formats."""
+    with tempfile.TemporaryDirectory(prefix="ngit-cgi-") as tmp:
+        root = Path(tmp)
+        home = root / "home"
+        home.mkdir(mode=0o700)
+        ENV["HOME"] = str(home)
+        ENV["GIT_CONFIG_GLOBAL"] = "/dev/null"
+
+        def backend(_args, **kwargs):
+            return subprocess.run([*NGIT, "http-backend"], **kwargs)
+
+        for fmt in ("sha1", "sha256"):
+            source = root / ("source-" + fmt)
+            git("init", "-q", "--template=", "--object-format=" + fmt, "-b", "main", str(source))
+            (source / "日本語").write_text(fmt)
+            git("add", ".", cwd=source)
+            git("commit", "-qm", "initial", cwd=source)
+            remote = root / ("repo-" + fmt)
+            git("clone", "-q", "--bare", "--template=", str(source), str(remote))
+            oid = git("rev-parse", "HEAD", cwd=source).strip()
+            for version in ("0", "2"):
+                clone = root / ("clone-" + fmt + "-" + version)
+                with SmartHTTPServer(root, tls=False, hostname="127.0.0.1", backend_env=ENV,
+                                     forward_protocol=True, run_process=backend) as server:
+                    url = server.url(remote.name)
+                    options = ("-c", "protocol.version=" + version)
+                    listing = git(*options, "ls-remote", url)
+                    git(*options, "clone", "-q", "--template=", url, str(clone))
+                    (clone / "extra").write_text(version)
+                    git("add", ".", cwd=clone)
+                    git("commit", "-qm", "push fixture", cwd=clone)
+                    destination = "refs/heads/extra-" + version
+                    git("push", "-q", "origin", "HEAD:" + destination, cwd=clone)
+                    pushed = git("rev-parse", destination, cwd=remote)
+                    invariant(f"CGI {fmt} protocol {version}",
+                              oid in listing and (clone / "日本語").read_text() == fmt
+                              and pushed == git("rev-parse", "HEAD", cwd=clone))
+
+
 def main(mode):
+    if mode == "backend":
+        backend_roundtrip()
+        return
     with tempfile.TemporaryDirectory(prefix="ngit-smart-http-") as tmp:
         root = Path(tmp)
         ENV["GIT_CONFIG_GLOBAL"] = str(root / "global.config")
@@ -317,4 +360,4 @@ if __name__ == "__main__":
                   unexpected_errors=unexpected+ERRORS, cases=CASES)
     if os.environ.get("NGIT_COMPAT_REPORT"):
         Path(os.environ["NGIT_COMPAT_REPORT"]).write_text(json.dumps(report, indent=2))
-    sys.exit(bool(report["unexpected_errors"] or report["failures"] or not report["comparisons"]))
+    sys.exit(bool(report["unexpected_errors"] or report["failures"] or not (report["comparisons"] or report["assertions"])))

@@ -219,6 +219,8 @@ networking disabled and image pulls disabled.
 - =lisp/ngit-remote.el= (init, remotes), =lisp/ngit-transport.el= (smart
   protocol client, fetch/pull/push and clone) with
   =ngit-transport-process.el= (local and ssh subprocesses),
+  =ngit-http-backend.el= serves CGI requests using the native upload-pack
+  and receive-pack implementations and the repository's dumb HTTP resources.
   =ngit-transport-http.el= (smart HTTP(S) discovery and RPCs),
   =ngit-http-wire.el= (HTTP/1.1, proxies and TLS through GnuTLS; libcurl
   only on Windows),
