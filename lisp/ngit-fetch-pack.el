@@ -37,19 +37,12 @@
 
 (defun ngit-fetch-pack--install (repo path check)
   "Unpack small transfers into REPO or retain the received pack at PATH."
-  (let* ((limit (ngit-config-int repo "fetch.unpackLimit" -1))
-         (limit (if (< limit 0) (ngit-config-int repo "transfer.unpackLimit" 100) limit))
-         (limit (if (< limit 0) 100 limit))
-         (header (and (or (not ngit-tr--keep-received-pack) (eq ngit-tr--fetch-progress t))
-                      (>= (ngit-native-file-size path) 12)
-                      (ngit-native-read-bytes path 0 12)))
-         (count (and header (string-prefix-p "PACK" header) (ngit--be32 header 8))))
+  (let* ((limit (ngit-tr--unpack-limit repo))
+         (count (and (or (not ngit-tr--keep-received-pack) (eq ngit-tr--fetch-progress t))
+                     (ngit-tr--pack-count path))))
     (if (and count (not ngit-tr--keep-received-pack) (or (zerop limit) (< count limit))
              (not ngit-tr--filter))
-        (let* ((ngit-pack--thin-bases nil)
-               (records (ngit-pack--scan path nil repo)))
-          (dolist (record records)
-            (ngit-write-object repo (symbol-name (aref record 6)) (aref record 7))))
+        (ngit-tr--unpack-received repo path)
       (let ((ngit-tr--keep-received-pack (or ngit-tr--keep-received-pack
                                            (ngit-tr--pack-keep-message)))
             (ngit-transport-index--observe

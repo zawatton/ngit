@@ -777,6 +777,28 @@ then lets a repository of another format go on."
                     (t "localhost"))))
     (format "fetch-pack %d on %s\n" (emacs-pid) host)))
 
+(defun ngit-tr--unpack-limit (repo)
+  (let* ((limit (ngit-config-int repo "fetch.unpackLimit" -1))
+         (limit (if (< limit 0) (ngit-config-int repo "transfer.unpackLimit" 100) limit)))
+    (if (< limit 0) 100 limit)))
+
+(defun ngit-tr--pack-count (path)
+  (let ((header (and (>= (ngit-native-file-size path) 12)
+                     (ngit-native-read-bytes path 0 12))))
+    (when (and header (string-prefix-p "PACK" header)) (ngit--be32 header 8))))
+
+(defun ngit-tr--unpack-received (repo path)
+  (let ((ngit-pack--thin-bases nil))
+    (dolist (record (ngit-pack--scan path nil repo))
+      (ngit-write-object repo (symbol-name (aref record 6)) (aref record 7)))))
+
+(defun ngit-tr--small-fetch-p (repo path)
+  (when (and (not ngit-tr--clone) (not ngit-tr--promisor) (not ngit-tr--filter)
+             (not ngit-tr--keep-received-pack))
+    (let ((count (ngit-tr--pack-count path))
+          (limit (ngit-tr--unpack-limit repo)))
+      (and count (or (zerop limit) (< count limit))))))
+
 (defun ngit-tr--install-pack (repo path &optional check)
   (let* ((dir (expand-file-name "objects/pack/" (ngit-repo-commondir repo)))
          (idx (concat path ".idx"))
@@ -1189,8 +1211,12 @@ then lets a repository of another format go on."
                     (require 'ngit-pack-uris)
                     (ngit-pack-uris-install repo uris)
                     (when check (funcall check repo)))
-                (funcall (or ngit-tr--receive-pack-installer #'ngit-tr--install-pack)
-                         repo tmp check))
+                (cond
+                 (ngit-tr--receive-pack-installer
+                  (funcall ngit-tr--receive-pack-installer repo tmp check))
+                 ((and (not check) (ngit-tr--small-fetch-p repo tmp))
+                  (ngit-tr--unpack-received repo tmp))
+                 (t (ngit-tr--install-pack repo tmp check))))
               (dolist (line (nth 3 adv))
                 (let ((oid (substring line 8)))
                   (unless (ngit-hex-p oid ngit-hash-hex)

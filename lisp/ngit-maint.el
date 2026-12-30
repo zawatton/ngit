@@ -1777,11 +1777,7 @@ have to cross objects that were only promised."
     (when (and count-packs ngit-maint--after-refetch) (setq pack-limit 1))
     (when (> auto 0)
       (cond
-       ((and count-packs
-             (if ngit-maint--after-refetch
-                 (ngit-repo-packs repo)
-               (> (length (ngit-repo-packs repo)) pack-limit)))
-        'packs)
+       ((and count-packs (> (length (ngit-repo-packs repo)) pack-limit)) 'packs)
        (t
         (let* ((dir (expand-file-name "objects/17" (ngit-repo-commondir repo)))
                (limit (/ (+ auto 255) 256)) (count 0))

@@ -360,9 +360,11 @@ def refetch_maintenance_case(root, branch, rng, ngit, git, home):
     upstream = os.path.join(root, "repo.git")
     run([git, "-C", upstream, "config", "uploadpack.allowFilter", "true"], env).check_returncode()
     mode = rng.choice(["default", "no-maintenance", "last-option", "no-pack-gc",
-                       "no-auto-gc", "no-gc-task", "no-auto", "dry-run"])
+                       "no-auto-gc", "no-gc-task", "no-auto", "dry-run", "single-pack"])
     config = ["-c", "gc.autoDetach=false", "-c", "gc.reflogExpire=all"]
-    args = ["fetch", "--quiet", "--refetch", "--filter=blob:none"]
+    args = ["fetch", "--quiet", "--refetch"]
+    if mode != "single-pack":
+        args.append("--filter=blob:none")
     if mode == "last-option":
         args.extend(["--no-auto-gc", "--auto-maintenance"])
     if mode == "no-maintenance":
