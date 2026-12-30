@@ -97,6 +97,18 @@ class StaticRepositoryHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    def send_head(self):
+        redirect = getattr(self.server, "discovery_redirect", None)
+        if redirect is not None:
+            self.server.discovery_requests.append((self.path, bool(self.headers.get("Authorization"))))
+            if self.path.startswith("/redirect/"):
+                self.send_response(redirect[0])
+                self.send_header("Location", redirect[1] + self.path.removeprefix("/redirect"))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return None
+        return super().send_head()
+
 
 def dumb_http_case(seed, number, git, ngit, top, env, rng):
     root = Path(top, "dumb-http")
@@ -157,8 +169,20 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
         thread.start()
         results = []
         try:
-            url = f"http://127.0.0.1:{server.server_port}/{remote.name}"
+            origin = f"http://127.0.0.1:{server.server_port}"
+            url = f"{origin}/{remote.name}"
+            redirect_options = []
+            if operation == "ls-remote" and seed % 2:
+                absolute = bool(seed & 2)
+                mode = "basic" if seed & 4 else "auto"
+                server.discovery_redirect = (308 if seed & 8 else 302, origin if absolute else "")
+                server.discovery_requests = []
+                url = url.replace("://", "://fixture:made-up@", 1)
+                url = url.rsplit("/", 1)[0] + "/redirect/" + remote.name
+                redirect_options = ["-c", "http.proactiveAuth=" + mode]
             for name, program in (("expected", git), ("actual", ngit)):
+                if redirect_options:
+                    server.discovery_requests.clear()
                 folder = root / name
                 if operation in ("fetch", "http-fetch", "http-pack"):
                     reference(root, "init", "-qb", "main", "--template=", "--object-format=" + fmt, name)
@@ -179,6 +203,7 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
                             "--index-pack-arg=--keep=fixture", url + "/objects/pack/" + filename]
                 cwd = folder if operation in ("fetch", "http-fetch", "http-pack") else root
                 options = ["-c", "http.followRedirects=true"] if layout == "alternates" and seed % 2 else []
+                options += redirect_options
                 command_name = "http-fetch" if operation == "http-pack" else operation
                 if command_name == "http-fetch":
                     options += ["-c", "http.maxRequests=1"]
@@ -186,7 +211,8 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
                 contents = state(folder) if result.returncode == 0 and folder.is_dir() else None
                 if operation == "http-pack" and contents is not None:
                     contents += (tree_state(folder / ".git/objects/pack"),)
-                results.append((result.returncode, result.stdout, result.stderr, contents))
+                requests = tuple(server.discovery_requests) if redirect_options else ()
+                results.append((result.returncode, result.stdout, result.stderr, contents, requests))
         finally:
             server.shutdown()
             thread.join()
