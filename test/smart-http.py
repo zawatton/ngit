@@ -325,6 +325,29 @@ def main(mode):
                                 invariant("single-branch tag refs", git("show-ref", "--tags", cwd=reference) ==
                                           git("show-ref", "--tags", cwd=actual))
                     del plain.routes["/repo.git" + suffix], plain.routes["/repo.git/HEAD"]
+                    for client_format, server_format in (("sha1", "sha256"), ("sha256", "sha1")):
+                        name = "static-" + server_format + ".git"
+                        source_other = root / ("source-" + server_format)
+                        remote_other = root / name
+                        git("init", "-q", "-b", "main", "--object-format=" + server_format, str(source_other))
+                        git("commit", "-qm", "initial", "--allow-empty", cwd=source_other)
+                        git("clone", "-q", "--bare", str(source_other), str(remote_other))
+                        git("update-server-info", cwd=remote_other)
+                        plain.routes["/" + name + suffix] = (
+                            200, {"Content-Type": "text/plain"}, (remote_other / "info/refs").read_bytes())
+                        reference, candidate = (root / (label + "-" + client_format)
+                                                for label in ("git-static", "ngit-static"))
+                        for client in (reference, candidate):
+                            git("init", "-q", "-b", "local", "--object-format=" + client_format, str(client))
+                            git("config", "remote.origin.url", plain.url(name), cwd=client)
+                            git("config", "branch.local.remote", "origin", cwd=client)
+                            git("config", "branch.local.merge", "refs/heads/absent", cwd=client)
+                        for refspec in ([], ["refs/heads/main"]):
+                            argv = ["fetch", "origin", *refspec]
+                            expected = run(["git", "-C", str(reference), *argv])
+                            label = "selected ref" if refspec else "no-op fetch"
+                            check(f"mixed hash static HTTP {client_format} {label}",
+                                  ["-C", str(candidate), *argv], expected=expected)
             elif mode in ("fetch", "e2e"):
                 clone = root / "clone"
                 check("https clone", cfg+["clone", "-q", url, str(clone)], expected=(0,b"",b""))
