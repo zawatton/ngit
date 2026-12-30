@@ -1859,7 +1859,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (when dest (ngit-tr--safe-ref dest))
                 (push (list name (nth 1 ref) dest force explicit) out)))))
         (unless (or found wild)
-          (ngit--die "fatal: couldn't find remote ref %s\nfatal: the remote end hung up unexpectedly" src))))
+          (ngit--die "fatal: couldn't find remote ref %s" src))))
     (when tags
       (dolist (ref refs)
         (when (and (string-prefix-p "refs/tags/" (car ref))
@@ -2097,7 +2097,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                  (concat "fetch" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) "")))
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
-        all multiple dry-run prune-tags porcelain upstream no-write refmap refmap-empty stdin-refspecs prefetch
+        all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs prefetch
         atomic jobs keep update-head-ok progress negotiate-only show-forced-updates
         submodules submodules-default submodule-prefix (ngit-tr--fetch-tips nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
@@ -2192,7 +2192,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                  (unless value (ngit--option-missing "fetch" a))
                  (if (string-prefix-p "--refmap" a)
                      (if (string-empty-p value)
-                         (setq refmap-empty t refmap '(""))
+                         (setq refmap '(""))
                        (push (ngit-refname-bytes value) refmap))
                    (unless (string-match-p "\\`[+-]?[0-9]+\\'" value)
                      (ngit--die-with 129 "error: option `jobs' expects a numerical value"))
@@ -2227,10 +2227,6 @@ A tag that is only the source of a refspec is still followed, as in git."
           no-write (or dry-run no-write)
           ngit-tr--server-options (nreverse ngit-tr--server-options)
           ngit-tr--negotiation-tips (nreverse ngit-tr--negotiation-tips))
-    (when refmap-empty
-      (ngit-write-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) "")
-      (unless specs
-        (ngit--die "fatal: --refmap option is only meaningful with command-line refspec(s)")))
     (when (and stdin-refspecs
                (or multiple
                    (and remote (ngit-tr--config-all repo (concat "remotes." remote)))))
@@ -2394,8 +2390,6 @@ A tag that is only the source of a refspec is still followed, as in git."
         (let ((tagopt (ngit-config-get repo (concat "remote." remote ".tagOpt"))))
           (setq no-tags (equal tagopt "--no-tags") tags (equal tagopt "--tags"))))
       (dolist (spec specs) (ngit-tr--validate-refspec spec t))
-      (when (and refmap (not explicit))
-        (ngit--die "fatal: --refmap option is only meaningful with command-line refspec(s)"))
       (when explicit
         (dolist (spec (if refmap (remove "" refmap) tracking))
           (ngit-tr--validate-refspec spec t)))
@@ -2423,20 +2417,32 @@ A tag that is only the source of a refspec is still followed, as in git."
                              refs))
                  (tag-first
                   (and stdin-refspecs (ngit-tr--stdin-tag-first-p refs)))
-                 (mapping (ngit-tr--fetch-map refs specs (if refmap (remove "" refmap) tracking) explicit tags))
+                 (mapping
+                  (condition-case err
+                      (progn
+                        (when (and refmap (not explicit))
+                          (ngit--die "fatal: --refmap option is only meaningful with command-line refspec(s)"))
+                        (let ((mapping (ngit-tr--fetch-map refs specs
+                                                          (if refmap (remove "" refmap) tracking)
+                                                          explicit tags)))
+                          (unless (or update-head-ok (ngit-config-bool repo "core.bare" nil))
+                            (dolist (item mapping)
+                              (let* ((dest (nth 2 item))
+                                     (where (and dest (string-prefix-p "refs/heads/" dest)
+                                                 (ngit--branch-checked-out repo dest))))
+                                (when where
+                                  (ngit--die "fatal: refusing to fetch into branch '%s' checked out at '%s'"
+                                             dest (directory-file-name where))))))
+                          mapping))
+                    (ngit-fatal
+                     ;; An upload-pack still waiting for wants can report an
+                     ;; EOF of its own while we close the connection.
+                     (ngit-native-write-stderr (concat (cadr err) "\n"))
+                     (ngit--die-with (or (nth 2 err) 128) ""))))
                  (ngit-tr--include-tag
                   (and (not (or tags no-tags))
                        (seq-some (lambda (item) (and (nth 2 item) (not (nth 5 item)))) mapping)))
                  wants)
-            (unless (or update-head-ok (ngit-config-bool repo "core.bare" nil))
-              (dolist (item mapping)
-                (when (and (nth 2 item) (string-prefix-p "refs/heads/" (nth 2 item)))
-                  (let ((where (ngit--branch-checked-out repo (nth 2 item))))
-                    (when where
-                      (ngit--die "fatal: refusing to fetch into branch '%s' checked out at '%s'%s"
-                                 (nth 2 item) (directory-file-name where)
-                                 (if (and (ngit-shallow-oids repo) (not atomic))
-                                     "\nfatal: the remote end hung up unexpectedly" "")))))))
             (setq wants (nreverse (mapcar #'cadr mapping)))
             ;; Follow tags whose advertised targets are already wanted or
             ;; present.  Other tags are discovered after receiving the pack.

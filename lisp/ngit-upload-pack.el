@@ -256,6 +256,9 @@
     (dolist (oid server) (ngit-upload--send conn (concat "shallow " oid "\n")))
     (ngit-transport-write conn "0000")
     (setq line (ngit-upload--read conn t) first t)
+    (unless line
+      (ngit-native-write-stderr "fatal: the remote end hung up unexpectedly\n")
+      (kill-emacs 128))
     (while (stringp line)
       (cond
        ((string-prefix-p "want " line)
