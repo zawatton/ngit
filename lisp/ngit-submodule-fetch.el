@@ -220,35 +220,12 @@ REMOVED marks a submodule found only in history."
 
 (defun ngit-submodule-fetch--parallel (tasks jobs options finish)
   "Fetch TASKS with at most JOBS children and call FINISH in task order."
-  (let ((directory (make-temp-file "ngit-submodule-fetch-" t))
-        (serial 0) active ordered)
-    (unwind-protect
-        (while (or tasks ordered)
-          (while (and tasks (< (length active) jobs))
-            (let* ((task (pop tasks))
-                   (log (expand-file-name (number-to-string serial) directory))
-                   (conn (ngit-submodule-fetch--child
-                          (aref task 2) (aref task 1) options (aref task 3)
-                          nil (aref task 6) log))
-                   (entry (vector task log (and (vectorp conn) conn)
-                                  (and (integerp conn) conn))))
-              (setq serial (1+ serial))
-              (when (vectorp conn) (push entry active))
-              (setq ordered (nconc ordered (list entry)))))
-          (dolist (entry active)
-            (let* ((conn (aref entry 2)) (raw (ngit-transport--wait conn 1)))
-              (when raw
-                (aset entry 3 (ngit-transport--status raw))
-                (setq active (delq entry active)))))
-          (while (and ordered (aref (car ordered) 3))
-            (let ((entry (pop ordered)))
-              (funcall finish (aref entry 0) (aref entry 3)
-                       (and (file-exists-p (aref entry 1)) (ngit--read-file (aref entry 1))))))
-          (when (and active (or (null tasks) (>= (length active) jobs)))
-            (ngit-native-check-interrupt nil nil 10)))
-      (dolist (entry active)
-        (ngit-transport-abort (aref entry 2)))
-      (ngit-delete-directory directory t))))
+  (ngit-transport--parallel-clients
+   tasks jobs
+   (lambda (task log)
+     (ngit-submodule-fetch--child (aref task 2) (aref task 1) options (aref task 3)
+                                  nil (aref task 6) log))
+   finish))
 
 (defun ngit-submodule-fetch (repo tips options)
   "Fetch the submodules of REPO after a fetch that brought TIPS.

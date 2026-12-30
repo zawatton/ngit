@@ -660,6 +660,37 @@ If WRAP is supplied, apply it to each chunk before writing."
             (aset conn 7 (logand raw #x7f)))
           (aset conn 4 (ngit-transport--status raw)))))))))
 
+(defun ngit-transport--parallel-clients (tasks jobs start finish)
+  "Run at most JOBS logged clients. Call FINISH with status and log in task order.
+START receives a task and a log path and returns a pipe-free connection or status."
+  (let ((directory (make-temp-file "ngit-fetch-" t))
+        (serial 0) active ordered)
+    (unwind-protect
+        (while (or tasks ordered)
+          (while (and tasks (< (length active) jobs))
+            (let* ((task (pop tasks))
+                   (log (expand-file-name (number-to-string serial) directory))
+                   (conn (funcall start task log))
+                   (entry (vector task log (and (vectorp conn) conn)
+                                  (and (integerp conn) conn))))
+              (setq serial (1+ serial))
+              (when (vectorp conn) (push entry active))
+              (setq ordered (nconc ordered (list entry)))))
+          (dolist (entry active)
+            (let* ((conn (aref entry 2)) (raw (ngit-transport--wait conn 1)))
+              (when raw
+                (aset entry 3 (ngit-transport--status raw))
+                (setq active (delq entry active)))))
+          (while (and ordered (aref (car ordered) 3))
+            (let ((entry (pop ordered)))
+              (funcall finish (aref entry 0) (aref entry 3)
+                       (and (file-exists-p (aref entry 1)) (ngit--read-file (aref entry 1))))))
+          (when (and active (or (null tasks) (>= (length active) jobs)))
+            (ngit-native-check-interrupt nil nil 10)))
+      (dolist (entry active)
+        (ngit-transport-abort (aref entry 2)))
+      (ngit-delete-directory directory t))))
+
 (defun ngit-transport-tty-p ()
   "Return non-nil when stderr is attached to a terminal."
   (and (fboundp 'file-tty-p) (file-tty-p "/dev/stderr")))
