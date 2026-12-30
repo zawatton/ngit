@@ -302,14 +302,17 @@ When RAW is non-nil, emit the machine status to stderr."
                            (good "G")
                            (t "E")))
                (info (list code (or error-text "")
-                           (if (or good (equal code "U") badsig revkeysig expsig expkeysig errsig)
+                           (if (or (equal code "G") (equal code "U")
+                                   badsig revkeysig expsig expkeysig errsig)
                                (or (cdr goodsig) (cdr badsig) (cdr revkeysig)
                                    (cdr expsig) (cdr expkeysig) ssh-signer "") "")
-                           (if (or good (equal code "U") badsig revkeysig expsig expkeysig errsig)
+                           (if (or (equal code "G") (equal code "U")
+                                   badsig revkeysig expsig expkeysig errsig)
                                (or (car goodsig) (car badsig) (car revkeysig)
                                    (car expsig) (car expkeysig)
                                    (car errsig) ssh-key "") "")
-                           (or (car validsig) (and ssh good ssh-key) "")
+                           (if (equal code "N") ""
+                             (or (car validsig) (and ssh good ssh-key) ""))
                            (or (nth 9 validsig) "")
                            (or trust
                                (and ssh good

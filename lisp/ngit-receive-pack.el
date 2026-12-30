@@ -122,6 +122,7 @@
               (setq key (match-string 1 line)))
              ((string-match "\\`\\[GNUPG:\\] REVKEYSIG \\([^ ]+\\) \\(.*\\)\\'" line)
               (setq key (match-string 1 line) signer (match-string 2 line)))))
+          (when (> good-count 1) (setq key nil signer nil))
           (let ((cert-oid (ngit-hex (ngit-write-object repo "blob" cert))))
             (setq ngit-receive--push-cert-env
                   (list (concat "GIT_PUSH_CERT=" cert-oid)

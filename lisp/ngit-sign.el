@@ -223,7 +223,7 @@ KEY overrides user.signingKey in REPO."
 (defun ngit-sign--commit-data (repo data &optional key kind)
   "Add a Git gpgsig header signing commit DATA in REPO."
   (let* ((split (string-match "\n\n" data))
-         (signature (ngit-sign--gpg repo data key kind))
+         (signature (ngit-sign--gpg repo data key (or kind 'commit)))
          (signature (string-trim-right signature "\n"))
          (folded (replace-regexp-in-string "\n" "\n " signature t t)))
     (unless split (ngit--die "fatal: invalid commit data"))
