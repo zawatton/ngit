@@ -346,6 +346,23 @@ STDIN_CASES = [
     ("receive-pack", ["--no-quiet", "--stateless-rpc", "--", "../receive-fixture.git"], b"0000"),
 ]
 
+# Keep annotation, signing and local-user selection independently configurable.
+TAG_CONFIG_CASES = [
+    (False, False, ["-u", "TESTKEY", "--no-sign"]),
+    (False, False, ["-u", "TESTKEY", "--no-local-user"]),
+    (False, False, ["-s", "-u", "TESTKEY", "--no-local-user"]),
+    (False, False, ["-u", "", "--no-sign"]),
+    (True, False, ["-s", "--no-sign"]),
+    (True, False, ["-s", "--no-sig"]),
+    (True, False, ["-a", "--no-sign"]),
+    (True, False, ["--no-sign"]),
+    (True, False, ["-e"]),
+    (True, False, ["-e", "--no-edit"]),
+    (True, True, ["-s", "--no-annotate", "--no-sign"]),
+    (False, True, ["-u", "TESTKEY", "--no-local-user", "--no-sign"]),
+]
+
+
 BARE_CASES = [
     ("commit", ["--allow-empty", "-S", "-m", "bare-commit"]),
     ("tag", ["-s", "-m", "bare-tag", "v2"]),
@@ -445,7 +462,8 @@ def main():
                GIT_AUTHOR_EMAIL="test@example.com", GIT_COMMITTER_NAME="Test",
                GIT_COMMITTER_EMAIL="test@example.com",
                GIT_AUTHOR_DATE="@1700000000 +0000",
-               GIT_COMMITTER_DATE="@1700000000 +0000", SIGN_FAIL="0", VERIFY_FAIL="0")
+               GIT_COMMITTER_DATE="@1700000000 +0000", GIT_EDITOR="true",
+               SIGN_FAIL="0", VERIFY_FAIL="0")
     os.mkdir(env["HOME"])
     signer = os.path.join(root, "fake-gpg")
     with open(signer, "w", encoding="utf-8") as f:
@@ -512,14 +530,21 @@ printf '%s\\n' '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2
     run(git + ["branch", "-D", "patch-series"], root, env)
 
     failures = 0
-    cases = [(command, args, None) for command, args in CASES] + STDIN_CASES
-    for number, (command, template, data) in enumerate(cases, 1):
+    cases = [(command, args, None, ()) for command, args in CASES]
+    cases.extend((command, args, data, ()) for command, args, data in STDIN_CASES)
+    cases.extend(("tag", args + ["-m", "tag", "v2"], None,
+                  (("tag.forceSignAnnotated", str(force).lower()),
+                   ("tag.gpgSign", str(default).lower())))
+                 for force, default, args in TAG_CONFIG_CASES)
+    for number, (command, template, data, settings) in enumerate(cases, 1):
         if data == "patch":
             data = patch
         repos = [os.path.join(root, "git-case-%d" % number),
                  os.path.join(root, "ngit-case-%d" % number)]
         for repo in repos:
             shutil.copytree(base, repo, copy_function=shutil.copy2)
+            for key, value in settings:
+                run(["git", "-C", repo, "config", key, value], root, env)
         args = [x.replace("$TREE", run(["git", "-C", repos[0], "write-tree"], root, env)[1].decode().strip())
                 for x in template]
         remote_refs = []
