@@ -42,6 +42,36 @@
            "If you wish to set tracking information for this branch you can do so with:\n\n"
            "    git branch --set-upstream-to=<remote>/<branch> " branch "\n\n")))
 
+(defconst ngit-rebase-backend-rules
+  '((reapply "fatal: --reapply-cherry-picks requires the merge backend")
+    (rebase-merges "fatal: --rebase-merges requires the merge backend")
+    (update-refs "fatal: apply options are incompatible with rebase.updateRefs.  Consider adding --no-update-refs")
+    (autosquash "fatal: apply options are incompatible with rebase.autoSquash.  Consider adding --no-autosquash")
+    (reschedule "fatal: --reschedule-failed-exec requires the merge backend")
+    (empty "fatal: --empty requires the merge backend")
+    (keep-empty "fatal: --keep-empty requires the merge backend")
+    (exec "fatal: --exec requires the merge backend")
+    (root "fatal: --root without --onto requires the merge backend")
+    (ignore-date "fatal: --ignore-date requires the merge backend")
+    (strategy "fatal: --strategy requires the merge backend")
+    (strategy-option "fatal: -X requires the merge backend")
+    (interactive "fatal: interactive rebase requires the merge backend"))
+  "Merge-backend features, in Git's incompatible-option diagnostic order.")
+
+(defun ngit-rebase-check-backend (apply-backend apply-explicit apply-context active)
+  "Apply the backend rules in ACTIVE to the selected backend."
+  (when apply-backend
+    (let ((rule (seq-find (lambda (row) (cdr (assq (car row) active)))
+                          ngit-rebase-backend-rules)))
+      (when rule
+        (if apply-explicit
+            (ngit--die-with
+             128 "%s"
+             (if (and apply-context (memq (car rule) '(strategy strategy-option)))
+                 "fatal: apply options and merge options cannot be used together"
+               (cadr rule)))
+          'merge)))))
+
 (defun ngit-seq-read (repo name)
   (let ((path (ngit--merge-file repo name)))
     (and (file-exists-p path) (ngit--read-file path))))
@@ -1816,6 +1846,12 @@ TODO is the list as it was before LINE was taken from it."
     ;; git reads the configured mode whatever the command line says.
     (let ((configured (ngit-rebase-config-merges repo)))
       (when (eq rebase-merges 'config) (setq rebase-merges (and (not control) configured))))
+    (when (eq autosquash 'config)
+      (setq autosquash (ngit-config-bool repo "rebase.autosquash" nil)))
+    (when (eq update-refs 'config)
+      (setq update-refs (ngit-config-bool repo "rebase.updaterefs" nil)))
+    (when (eq reschedule 'config)
+      (setq reschedule (ngit-config-bool repo "rebase.reschedulefailedexec" nil)))
     (setq execs (nreverse execs))
     (dolist (command execs)
       (when (string-search "\n" command)
@@ -1832,27 +1868,23 @@ TODO is the list as it was before LINE was taken from it."
       (ngit--die "fatal: options '--keep-base' and '--onto' cannot be used together"))
     (when (and keep-base root)
       (ngit--die "fatal: options '--keep-base' and '--root' cannot be used together"))
-    (when (and apply-backend (or strategy xopts))
-      (if apply-explicit
-          (ngit--die-with 128 "fatal: --strategy requires the merge backend")
-        (setq apply-backend nil)))
-    (when (and apply-backend empty-explicit)
-      (if apply-explicit
-          (ngit--die-with 128 "fatal: --empty requires the merge backend")
-        (setq apply-backend nil)))
-    (when (and apply-backend keep-empty-explicit)
-      (if apply-explicit
-          (ngit--die-with 128 "fatal: %s requires the merge backend"
-                          (if keep-empty "--keep-empty" "--no-keep-empty"))
-        (setq apply-backend nil)))
-    (when (and apply-backend execs)
-      (if apply-explicit
-          (ngit--die-with 128 "fatal: --exec requires the merge backend")
-        (setq apply-backend nil)))
-    (when (and root apply-backend)
-      (if apply-explicit
-          (ngit--die-with 128 "fatal: --root without --onto requires the merge backend")
-        (setq apply-backend nil)))
+    (when (eq (ngit-rebase-check-backend
+               apply-backend apply-explicit apply-context
+               `((reapply . ,reapply)
+                 (rebase-merges . ,rebase-merges)
+                 (update-refs . ,update-refs)
+                 (autosquash . ,(eq autosquash t))
+                 (reschedule . ,reschedule)
+                 (empty . ,empty-explicit)
+                 (keep-empty . ,keep-empty-explicit)
+                 (exec . ,execs)
+                 (root . ,(and root (not onto-name)))
+                 (ignore-date . ,idate)
+                 (strategy . ,strategy)
+                 (strategy-option . ,xopts)
+                 (interactive . ,interactive)))
+              'merge)
+      (setq apply-backend nil))
     (if control (ngit-rebase-control repo control)
       (when (file-directory-p (ngit--merge-file repo "rebase-merge"))
         (ngit--die
