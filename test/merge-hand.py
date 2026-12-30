@@ -66,6 +66,20 @@ def fixture(root, name):
     git(repo, "add", "--all")
     git(repo, "commit", "-qm", "ancestor")
     git(repo, "branch", "base")
+    if name == "split-rename-with-edit":
+        source = b"".join(f"line {i}\n".encode() for i in range(20))
+        write(repo, "source", source)
+        git(repo, "add", "source")
+        git(repo, "commit", "-qm", "source")
+        git(repo, "switch", "-qc", "side")
+        git(repo, "mv", "source", "right")
+        write(repo, "right", source.replace(b"line 5\n", b"side edit\n"))
+        git(repo, "commit", "-qam", "side rename")
+        git(repo, "switch", "-q", "main")
+        git(repo, "mv", "source", "left")
+        git(repo, "commit", "-qm", "main rename")
+        return repo
+
     if name == "two-source-renames":
         write(repo, "first", b"first source\n")
         write(repo, "second", b"second source\n")
@@ -128,6 +142,20 @@ def fixture(root, name):
         git(repo, "mv", "old", "dest")
         write(repo, "dest", data.replace(b"five\n", b"our fifth\n"))
         git(repo, "commit", "-qam", "rename and modify")
+        return repo
+
+    if name == "am-renamed-preimage":
+        data = b"".join(f"line {i}\n".encode() for i in range(20))
+        write(repo, "source", data)
+        git(repo, "add", "source")
+        git(repo, "commit", "-qm", "archive base")
+        git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-qc", "side")
+        write(repo, "source", data.replace(b"line 5\n", b"edited\n"))
+        git(repo, "commit", "-qam", "side edit")
+        git(repo, "switch", "-q", "main")
+        git(repo, "mv", "source", "moved")
+        git(repo, "commit", "-qm", "move original")
         return repo
 
     if name == "am-fallback-cwd":
@@ -561,8 +589,14 @@ def cases():
                ("-c", "advice.resolveConflict=false", "merge", "HEAD", "HEAD"))
     yield Case("merge-refuse-dirty-delete", "dirty-delete",
                ("merge", "-s", "recursive", "delete"))
+    for strategy in ("ort", "recursive"):
+        yield Case(f"split-rename-renormalize-{strategy}", "split-rename-with-edit",
+                   ("merge", "-s", strategy, "-Xrenormalize", "--no-edit", "side"))
     yield Case("two-renames-share-destination", "two-source-renames",
                ("merge", "--no-edit", "side"))
+    for renames in ("true", "false"):
+        yield Case(f"am-fallback-renames-{renames}", "am-renamed-preimage",
+                   ("-c", f"merge.renames={renames}", "am", "-3"), stdin=b"@patch:side@")
     yield Case("am-fallback-then-rename", "am-fallback-cwd", ("am", "-3"),
                subdirectory="original", stdin=b"@patch:side@")
     yield Case("am-record-resolve-undo", "am-resolve-undo",
