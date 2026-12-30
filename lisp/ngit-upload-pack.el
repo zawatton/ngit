@@ -87,8 +87,6 @@
          (default (ngit-config-bool repo "uploadpackfilter.allow" t))
          (maximum (ngit-config-int repo "uploadpackfilter.tree.maxdepth" nil))
          (depth (ngit-filter-spec-depth spec)))
-    (when (member "sparse:oid" (ngit-filter-spec-kinds spec))
-      (ngit-upload--refuse "filter 'sparse:oid' not supported"))
     (dolist (kind (ngit-filter-spec-kinds spec))
       (unless (ngit-config-bool repo (concat "uploadpackfilter." kind ".allow") default)
         (ngit-upload--refuse (format "filter '%s' not supported" kind))))
