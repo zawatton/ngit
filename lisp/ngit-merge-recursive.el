@@ -121,9 +121,9 @@
            ((= ngit-merge-verbosity 1)
             (setq result (plist-put result :messages
                                     (seq-remove (lambda (line) (string-prefix-p "Auto-merging " line))
-                                                (plist-get result :messages)))))
-           ((equal base-tree theirs-tree)
-            (ngit--emit "Already up to date.\n")))
+                                                (plist-get result :messages))))))
+          (when (equal base-tree theirs-tree)
+            (ngit--emit "Already up to date.\n"))
           (ngit-merge-apply repo (plist-put result :keep-auto-merge t) ours-tree nil 128)
           (if failed 1 0))))))
 
