@@ -410,6 +410,8 @@ Windows. Recursive merge helpers can differ from Git in rename conflicts,
 multiple-ancestor merges, and the index stages they leave for resolution.
 Legacy conflict files may include randomly named temporary files in their
 conflict markers, so those marker names vary between runs.
+During a conflicted rebase, Git can report the same invalid attribute
+token more times than ngit does.
 
 Repack can choose a different delta layout from Git. Pack names depend on
 the encoded pack, so commands that read pack names on stdin require names
@@ -510,8 +512,10 @@ does. =grep= and =diff= of revisions are unchanged by the patterns.
 Where Git would lose data in a sparse checkout, ngit keeps it: a refused merge
 keeps an unstaged change to a file outside the patterns, and =stash pop= or
 =reset --keep= refuse, or keep, instead of writing over an untracked file there.
-After an octopus merge gives up, or in the text of the "not up to date"
-warnings (one per path against one list), ngit may also differ slightly.
+A standalone =merge-octopus= that refuses a later head leaves the
+index and worktree as they were before the command. Git can leave an
+earlier successful head installed. The "not up to date" warnings can
+also differ in how they list paths.
 
 apply and am still differ from Git on: stash push --staged of a file whose
 name contains a byte that is not valid UTF-8 (ngit saves the stash, then

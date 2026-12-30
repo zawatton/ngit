@@ -963,7 +963,7 @@ python3 test/merge-mix.py     # random histories, sparse and not, against git; n
 sh test/merge-driver.sh     # merge attribute, merge.default and merge.<name>.driver in every command that merges contents
 sh test/rerere.sh           # recorded conflict resolutions in every command that can conflict, and git rerere (NGIT_RERERE_FULL=1 for all combinations)
 python3 test/merge-random.py bin/ngit --seeds 1 --cases 200 # merge, rerere, driver, helper and replay comparisons
-python3 test/merge-hand.py bin/ngit # compare the synopsis cases against Git
+python3 test/merge-hand.py bin/ngit # compare synopsis, recursive attribute and helper cases with Git, including resolve-undo, index stages and worktree state
 python3 test/merge-hand.py bin/ngit --list # print the case table, including stdin
 python3 test/merge-peer-random.py bin/ngit 1000 25 4 # command sequences against Git with up to four workers
 sh test/format-patch-select.sh  # format-patch commit selection: -N and ranges across merges, date order, X^-N (also log/show/cherry-pick)
