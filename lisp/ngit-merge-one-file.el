@@ -7,14 +7,15 @@
 (require 'ngit-write)
 
 (defconst ngit-merge-one-file--usage
-  "usage: git merge-one-file <orig blob> <our blob> <their blob> <path> <orig mode> <our mode> <their mode>\n\nBlob ids and modes should be empty for missing files.\n")
+  "usage: git merge-one-file <orig blob> <our blob> <their blob> <path> <orig mode> <our mode> <their mode>\n\n")
 
 (defun ngit-cmd-merge-one-file (repo args)
   "Merge one path using the stage entries in the index."
   (unless (= (length args) 7)
-    (ngit-native-write-stderr ngit-merge-one-file--usage)
-    (ngit--die-with 1 ""))
-  (let* ((path (nth 3 args))
+    (ngit--emit ngit-merge-one-file--usage ngit-merge-one-file--usage
+                "Blob ids and modes should be empty for missing files.\n")
+    (ngit--die-with (if (equal args '("-h")) 0 1) ""))
+  (let* ((path (ngit-refname-bytes (nth 3 args)))
          (index (ngit-read-index repo))
          (entries (aref index 0))
          (start (ngit-index-find entries path))
