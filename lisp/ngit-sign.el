@@ -41,7 +41,9 @@
   (or (ngit-sign--configured-value repo "gpg.format" '("openpgp" "x509" "ssh") kind)
       "openpgp"))
 
-(defun ngit-sign--failure (status-text kind ssh)
+(declare-function ngit-tag--message-location "ngit-tag" (repo))
+
+(defun ngit-sign--failure (repo status-text kind ssh)
   "Report signing failure for KIND using STATUS-TEXT from the signing program."
   (let ((missing (and (string-match
                        "ngit-sign: 1: exec: \\(.*\\): not found" status-text)
@@ -59,14 +61,15 @@
                                     "(no gpg output)\n"
                                   (concat (string-trim-right status-text "\n") "\n")))
       (ngit-native-write-stderr "\n")))
-    (ngit-sign--abort kind)))
+    (ngit-sign--abort repo kind)))
 
-(defun ngit-sign--abort (kind)
+(defun ngit-sign--abort (repo kind)
   "Abort KIND after a signing failure has been reported."
     (cond ((eq kind 'commit-tree) (ngit--die-with 1 ""))
             ((eq kind 'tag)
              (ngit-native-write-stderr
-              "error: unable to sign the tag\nThe tag message has been left in .git/TAG_EDITMSG\n")
+              (format "error: unable to sign the tag\nThe tag message has been left in %s\n"
+                      (ngit-tag--message-location repo)))
              (ngit--die-with 128 ""))
             ((eq kind 'push)
              (ngit-native-write-stderr
@@ -182,7 +185,7 @@ KEY overrides user.signingKey in REPO."
          (key (ngit-sign--key repo format key kind)))
     (when (and ssh (or (not key) (string-empty-p key)))
       (ngit-native-write-stderr "error: user.signingKey needs to be set for ssh signing\n")
-      (ngit-sign--abort kind))
+      (ngit-sign--abort repo kind))
     (let* ((env (ngit-hook--env-apply process-environment
                                       (ngit-hook--repository-env repo)))
            (literal (and ssh (ngit-sign--ssh-literal-key key)))
@@ -212,7 +215,7 @@ KEY overrides user.signingKey in REPO."
                 (ngit--emit (ngit-native-read-bytes path 0 (ngit-native-file-size path))))
               (unless (and (zerop status)
                            (or ssh (string-match-p "\\[GNUPG:\\] SIG_CREATED " status-text)))
-                (ngit-sign--failure status-text kind ssh))
+                (ngit-sign--failure repo status-text kind ssh))
               (let ((signed-path (or signature-path path)))
                 (ngit-native-read-bytes signed-path 0 (ngit-native-file-size signed-path)))))
         (dolist (file (delq nil (list path status-path payload-path signature-path key-file)))

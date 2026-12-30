@@ -625,6 +625,7 @@ case " $* " in *' --verify '*)
     ;;
 *)
     cat >/dev/null
+    if test "${FAIL_SIGN-}" = 1; then printf 'signing failed\\n' >&2; exit 2; fi
     printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' 'signed-tag' '-----END PGP SIGNATURE-----'
     printf '\\n[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY\\n' >&2
     ;;
@@ -675,6 +676,26 @@ esac
                 if expected != actual:
                     failures += 1
                     print("%s %r: Git %r, ngit %r" % (object_format, args, expected, actual))
+
+            for cwd in (bare, subdir):
+                msg_path = git("-C", cwd, "rev-parse", "--path-format=absolute",
+                               "--git-path", "TAG_EDITMSG").decode().strip()
+                args = ["tag", "-s", "-m", "rejected", "signing-failure"]
+                env_fail = dict(env, FAIL_SIGN="1")
+                observations = []
+                for exe in ("git", ngit):
+                    with open(msg_path, "wb") as stream:
+                        stream.write(b"earlier message\n")
+                    result = run([exe, *args], cwd, env_fail)
+                    with open(msg_path, "rb") as stream:
+                        saved = stream.read()
+                    observations.append((result, saved, git("-C", cwd, "show-ref")))
+                expected, actual = observations
+                count += 1
+                if expected != actual or not expected[0][0]:
+                    failures += 1
+                    print("%s signed tag failure in %s: Git %r, ngit %r" %
+                          (object_format, cwd, expected, actual))
 
             for name in ("one", "two"):
                 git("-C", repo, "switch", "-qc", name, "main")

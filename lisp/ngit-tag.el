@@ -300,6 +300,22 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
               (_ "object of unknown type"))
             ")")))
 
+(defun ngit-tag--message-location (repo)
+  "Return the path Git reports for REPO's saved tag message."
+  (let ((gitdir (ngit-repo-gitdir repo))
+        (worktree (ngit-repo-toplevel repo))
+        (configured (getenv "GIT_DIR")))
+    (cond
+     ((and configured (not (file-name-absolute-p configured)))
+      (concat (file-name-as-directory configured) "TAG_EDITMSG"))
+     ((and (not configured) worktree
+           (equal (directory-file-name gitdir) (expand-file-name ".git" worktree)))
+      ".git/TAG_EDITMSG")
+     ((and (not configured) (not worktree)
+           (equal (directory-file-name gitdir) (directory-file-name default-directory)))
+      "TAG_EDITMSG")
+     (t (expand-file-name "TAG_EDITMSG" gitdir)))))
+
 (defun ngit--tag-create (repo names annotate given message file force cleanup &optional edit create-reflog trailers sign-option sign-key)
   (when (cddr names) (ngit--die "fatal: too many arguments"))
   (when (and given file)
@@ -401,7 +417,8 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
         (when (or (string-prefix-p (concat other "/") ref)
                   (string-prefix-p (concat ref "/") other))
           (when (or annotate given file)
-            (ngit-native-write-stderr "The tag message has been left in .git/TAG_EDITMSG\n"))
+            (ngit-native-write-stderr
+             (format "The tag message has been left in %s\n" (ngit-tag--message-location repo))))
           (ngit--die "fatal: cannot lock ref '%s': '%s' exists; cannot create '%s'" ref other ref))))
     (let ((ngit--force-reflog (if create-reflog (ngit-refname-bytes ref)
                                 (bound-and-true-p ngit--force-reflog))))
