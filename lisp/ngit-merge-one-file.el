@@ -51,7 +51,7 @@
           (ngit-write-file (expand-file-name (decode-coding-string path 'utf-8) top)
                            text nil nil mode)))
       (when (and ok fresh)
-        (let* ((updated (ngit-index-overlay entries (list fresh) (list path)))
+        (let* ((updated (ngit-index-overlay entries (list fresh) nil))
                (lock (ngit-repo-lock repo (ngit-index-file repo))))
           (unwind-protect
               (progn
