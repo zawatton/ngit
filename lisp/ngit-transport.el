@@ -2504,7 +2504,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (ngit-tr--tag-refspecs specs t)
                 prune prune-tags tags no-tags quiet force append verbose dry-run
                 porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress prefetch
-                check-forced stdin-refspecs))
+                check-forced))
               (top (ngit-repo-toplevel repo)))
           (when (and (= status 0) ngit-tr--refetch auto-maintenance)
             (require 'ngit-maint)
@@ -2585,7 +2585,7 @@ A tag that is only the source of a refspec is still followed, as in git."
 (defun ngit-tr--fetch-one
     (repo remote specs prune prune-tags tags no-tags quiet force append verbose
           dry-run porcelain upstream no-write refmap atomic update-head-ok progress prefetch
-          check-forced stdin-refspecs)
+          check-forced)
     (let* ((ngit-tr--transport-verbose verbose)
            (remote-key (concat "remote." remote "."))
            (url (let (first)
@@ -2668,8 +2668,6 @@ A tag that is only the source of a refspec is still followed, as in git."
                                (sort (copy-sequence refs)
                                      (lambda (a b) (string< (car a) (car b))))
                              refs))
-                 (tag-first
-                  (and stdin-refspecs (ngit-tr--stdin-tag-first-p refs)))
                  (mapping
                   (condition-case err
                       (progn
@@ -2851,21 +2849,14 @@ A tag that is only the source of a refspec is still followed, as in git."
                           (or (nth 4 item)
                               (and (not explicit) (member (car item) (list merge "HEAD"))))))))
               (setq mapping
-                    (if stdin-refspecs
-                        (append (seq-remove for-merge mapping)
-                                (seq-filter for-merge mapping) backfill)
-                      (append (seq-filter for-merge mapping)
-                              (seq-remove for-merge mapping) backfill))))
+                    (append (seq-filter for-merge mapping)
+                            (seq-remove for-merge mapping) backfill)))
             (dolist (item mapping)
               ;; Git does not look for more tags after a failed update.
               (unless (and (or failed atomic-error) (memq item backfill))
                 (let* ((src (car item)) (oid (nth 1 item)) (dest (nth 2 item))
                        (old (and dest (ngit-resolve-ref repo dest)))
-                       (mergep (or (and stdin-refspecs
-                                        (or (equal src "HEAD")
-                                            (string-prefix-p "refs/heads/" src)
-                                            (and tag-first (string-prefix-p "refs/tags/" src))))
-                                   (and (nth 4 item) (not stdin-refspecs))
+                       (mergep (or (nth 4 item)
                                    (and (not explicit) (equal src merge))
                                    (and (not explicit) (equal src "HEAD"))))
                        (tag (string-prefix-p "refs/tags/" src))
@@ -2939,13 +2930,6 @@ A tag that is only the source of a refspec is still followed, as in git."
                        "but that check has been disabled; to re-enable, use '--show-forced-updates'\n"
                        "flag or run 'git config fetch.showForcedUpdates true'\n")))
             (setq fetch-head (nreverse fetch-head))
-            (let ((tag-heads (seq-filter
-                              (lambda (item) (string-match-p "tag '" (cdr item))) fetch-head))
-                  (other-heads (seq-remove
-                                (lambda (item) (string-match-p "tag '" (cdr item))) fetch-head)))
-              (setq fetch-head (if tag-first
-                                   (append tag-heads other-heads)
-                                 (append other-heads tag-heads))))
             (when (and atomic-error (not failed))
               (ngit-native-write-stderr atomic-error)
               (setq failed t))
@@ -3494,19 +3478,6 @@ A tag that is only the source of a refspec is still followed, as in git."
                     (list 'blob oid))
                   out)))))
     (nreverse out)))
-
-(defun ngit-tr--stdin-tag-first-p (refs)
-  "Whether an auto-follow tag sorts before a branch in advertised REFS."
-  (let (tags branches)
-    (dolist (ref refs)
-      (let ((name (ngit-refname-text (car ref))))
-        (cond ((string-prefix-p "refs/tags/" name)
-               (push (substring name 10) tags))
-              ((string-prefix-p "refs/heads/" name)
-               (push (substring name 11) branches)))))
-    (seq-some (lambda (tag)
-                (seq-some (lambda (branch) (string< tag branch)) branches))
-              tags)))
 
 (defun ngit-tr--push-object-oid (oid)
   (unless (ngit-hex-p oid ngit-hash-hex) (ngit--die "fatal: bad object %s" oid))
