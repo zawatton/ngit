@@ -321,7 +321,10 @@ by default.
 =clone=, =fetch=, and =ls-remote= can also read static HTTP repositories
 published with =git update-server-info=. The dumb HTTP walker reads loose
 objects, packs, and alternates. Set =http.followRedirects=true= to enable
-alternates. =http-fetch= exposes this walker directly.
+alternates. =http-fetch= accepts object names or a list of objects and
+optional destination refs on stdin. Loose downloads retain their original
+compressed bytes after verification. A named pack download is verified before
+indexing. If indexing fails, its staging file stays in the object pack folder.
 
 =clone=, =fetch= and =pull= load a Lisp watchdog with an 8192 MiB
 aggregate memory budget and an inherited address-space limit of at most
