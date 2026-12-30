@@ -469,13 +469,21 @@ first, then info/exclude and core.excludesFile."
       (when (null entry) (setq current nil)))
     (and current (null parts) (ngit-read-object repo current))))
 
+(defvar ngit--attr-worktree-overlay nil
+  "Virtual worktree attributes for an operation that prepares changes in memory.")
+(defvar ngit--attr-worktree-overlay-cache nil)
+
 (defun ngit--read-worktree-attr-file (repo base)
   "Read BASE's .gitattributes, falling back to the index when absent.
 An existing empty file must override the index just like any other file."
   (let* ((name (concat base ".gitattributes"))
+         (overlay (and ngit--attr-worktree-overlay (gethash name ngit--attr-worktree-overlay)))
          (top (ngit-repo-toplevel repo))
          (path (and top (expand-file-name (decode-coding-string name 'utf-8) top))))
-    (if (and (not ngit--attr-index-only) path (ngit--worktree-nofollow-p path name)
+    (cond
+     ((and overlay (not ngit--attr-index-only))
+      (ngit--parse-attr-data overlay base name))
+     ((and (not ngit--attr-index-only) path (ngit--worktree-nofollow-p path name)
              (or (file-regular-p path)
                  ;; Git opens a directory as an empty attribute source.
                  (file-directory-p path)))
@@ -483,9 +491,9 @@ An existing empty file must override the index just like any other file."
           (let ((data (ngit--read-worktree-file path name)))
             (if data (ngit--parse-attr-data data base name)
               ;; An open-time symlink race uses the same index fallback.
-              (ngit--read-index-attr-file repo name base))))
-      (when (or top ngit--attr-index-only)
-        (ngit--read-index-attr-file repo name base)))))
+              (ngit--read-index-attr-file repo name base)))))
+     ((or top ngit--attr-index-only)
+      (ngit--read-index-attr-file repo name base)))))
 
 (defvar ngit--attr-index-entries nil
   "When non-nil, the sorted index entries attribute lookups fall back to.
@@ -554,7 +562,8 @@ apply to them.  This also spares them reading the index.")
 
 (defun ngit-attr-stack (repo dir)
   "Return the attribute stack for DIR, cached per directory."
-  (let ((cache (or (aref repo 7) (aset repo 7 (make-hash-table :test 'equal))))
+  (let ((cache (or ngit--attr-worktree-overlay-cache
+                   (aref repo 7) (aset repo 7 (make-hash-table :test 'equal))))
         (key (cond (ngit--attr-index-only (cons 'index-only dir))
                    (ngit--attr-skip-index (cons 'skip-index dir))
                    (t dir))))

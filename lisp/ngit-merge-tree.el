@@ -174,6 +174,26 @@ repository merely to replay a few unrelated paths."
              (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
         (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual))))
 
+(defun ngit-merge--recursive-attribute-overlay (repo paths table ours renamed)
+  "Project stage-zero attribute updates made before recursive content merging."
+  (let ((overlay (make-hash-table :test 'equal)))
+    (dolist (path paths)
+      (when (equal (file-name-nondirectory path) ".gitattributes")
+        (let* ((rec (gethash path table))
+               (original (ngit-index-lookup ours path))
+               (incoming (aref rec 3))
+               (entry (cond ((eq (aref rec 7) t) (aref rec 4))
+                            ((ngit-merge--same (aref rec 1) (aref rec 2)) incoming))))
+          (cond
+           ((and entry (= (logand (aref entry 2) #o170000) #o100000)
+                 (not (ngit-merge--same entry original)))
+            (puthash path (cdr (ngit-read-object repo (aref entry 1))) overlay))
+           ;; Simple deletions can still see the old index entry. A rename
+           ;; removes its source from the worktree and the index.
+           ((and original (not entry) (eq (aref rec 7) t) (assoc path renamed))
+            (puthash path "" overlay))))))
+    (and (> (hash-table-count overlay) 0) overlay)))
+
 (defun ngit-merge--full (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
   "Merge three binary trees with file renames, returning a result plist.
@@ -190,7 +210,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
          (names (make-hash-table :test 'equal))
          (paths nil) (records nil) (depth (if (numberp virtual) virtual (if virtual 1 0)))
          (entries nil) (worktree nil) (conflicts nil) (messages nil) (path-messages nil)
-         (directory-metadata nil) (directory-conflict nil))
+         (directory-metadata nil) (directory-conflict nil)
+         (renamed nil) (ngit--attr-worktree-overlay nil) (ngit--attr-worktree-overlay-cache nil))
     ;; Keep a side list: enumerating hash tables is expensive in NeLisp.
     (let ((side 1))
       (dolist (vector (list base ours theirs))
@@ -216,6 +237,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
              (right (ngit-merge-rename-map repo base-tree theirs-tree ours-tree))
              (ld (ngit-merge-directory-map left ours theirs right))
              (rd (ngit-merge-directory-map right theirs ours left)))
+        (setq renamed right)
         (ngit-merge-rename-reconcile repo table left right ours-label theirs-label depth)
         (let ((dirs (ngit-merge-directory-reconcile
                      repo table paths ld rd ours theirs ours-label theirs-label depth)))
@@ -229,6 +251,11 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                 (while (setq slash (ngit--byte-pos path ?/ start))
                   (puthash (substring path 0 slash) t names)
                   (setq start (1+ slash)))))))))
+    (when (and ngit-merge-recursive-order (zerop depth))
+      (setq ngit--attr-worktree-overlay
+            (ngit-merge--recursive-attribute-overlay repo paths table ours renamed))
+      (when ngit--attr-worktree-overlay
+        (setq ngit--attr-worktree-overlay-cache (make-hash-table :test 'equal))))
     ;; merge-ort.c process_entries walks the sorted paths backwards, which
     ;; orders the user's merge drivers; messages are sorted afterwards.
     (dolist (path (reverse paths))
