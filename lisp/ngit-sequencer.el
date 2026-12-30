@@ -341,7 +341,7 @@ COMMITTER is nil unless it takes the author's date."
                       date (concat (format-time-string "%s") " " (format-time-string "%z"))
                       author t t)))
       (cons author
-            (and same
+            (and same (not ngit-rebase-apply-backend)
                  (string-match date author)
                  (let ((when-text (match-string 0 author)))
                    (replace-regexp-in-string date when-text
