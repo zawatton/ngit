@@ -557,8 +557,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                 (replace-regexp-in-string "\n" "\n "
                                             (string-remove-suffix "\n" data) t t))))))
 
-(defun ngit--merge-tag-comment (repo name tag-info)
-  "Return Git's signature comment for a verified signed tag NAME."
+(defun ngit--merge-tag-comment (repo tag-info)
+  "Return Git's signature comment for a verified signed tag in TAG-INFO."
   (let* ((tag tag-info)
          (object (and tag (ngit-read-object repo (ngit-unhex (car tag)))))
          (data (and object (eq (car object) 'tag) (cdr object))))
@@ -751,20 +751,21 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              (_ (when (and fetched (not (getenv "GIT_REFLOG_ACTION")))
                   (setq action (concat "merge " (car fetched)))))
              (remote (unless heads (ngit-merge--resolve-parent repo name)))
-             (_ (when (and verify-signatures remote
-                           (not (and head
-                                     (progn
-                                       (require 'ngit-branch)
-                                       (ngit--in-merge-bases
-                                        repo (ngit-commit remote)
-                                        (ngit-commit head))))))
+             (tag (and (not heads) (ngit--merge-tag repo (or (car fetched) name))))
+             (already-merged
+              (and head remote (or verify-signatures (and tag (not messages)))
+                   (progn
+                     (require 'ngit-branch)
+                     (ngit--in-merge-bases repo (ngit-commit remote) (ngit-commit head)))))
+             (tag-comment (and tag (not messages) (not already-merged)
+                               (ngit--merge-tag-comment repo tag)))
+             (_ (when (and verify-signatures remote (not already-merged))
                   (require 'ngit-verify-sign)
                   (ngit-sign--verify-merge-head repo remote)))
              (_ (when (and verify-signatures heads)
                   (require 'ngit-verify-sign)
                   (dolist (incoming (car heads))
                     (ngit-sign--verify-merge-head repo (aref incoming 1)))))
-             (tag (and (not heads) (ngit--merge-tag repo (or (car fetched) name))))
              (_ (when tag
                   ;; Git records a tag that is not in its own place under
                   ;; refs/tags/ by a merge commit.
@@ -847,7 +848,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                                     messages log-count cleanup edit into-name
                                                     (mapcar (lambda (h) (aref h 0)) titled))
                             (ngit--merge-message repo title head remote messages log-count cleanup edit into-name))
-                                    (or (and (not heads) (ngit--merge-tag-comment repo name tag)) "")))
+                                    (or tag-comment "")))
                  (base (ngit-merge-base-tree repo head remote))
                  (ngit-merge-ancestor-label
                   (cond ((null bases) "empty tree")
