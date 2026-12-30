@@ -210,6 +210,36 @@ def compare(ngit, template, root, seed, case, rng):
         actual = run([ngit, *args], ngitrepo, env)
         return compare_result("octopus accepted interim tree", args, expected, actual,
                               gitrepo, ngitrepo)
+    if case % 23 == 3:
+        operation = rng.choice(["edit", "rename", "unmerged"])
+        old = os.path.join("first-dir", rng.choice(["file", "a file", "café"]))
+        new = os.path.join("second-dir", rng.choice(["destination", "new file", "déplacé"]))
+        for repo in (gitrepo, ngitrepo):
+            for directory in ("first-dir", "second-dir"):
+                os.mkdir(os.path.join(repo, directory))
+            with open(os.path.join(repo, old), "w", encoding="utf-8") as stream:
+                stream.write("a staged file\n")
+            git(repo, "add", "--", old)
+            git(repo, "commit", "-qm", "stat base")
+            if operation == "rename":
+                git(repo, "mv", "--", old, new)
+            elif operation == "edit":
+                with open(os.path.join(repo, old), "w", encoding="utf-8") as stream:
+                    stream.write("a changed file\n")
+                git(repo, "add", "--", old)
+            else:
+                oid = git(repo, "rev-parse", f"HEAD:{old}")[1].strip().decode()
+                git(repo, "update-index", "--force-remove", "--", old)
+                records = "".join(f"100644 {oid} {stage}\t{old}\n" for stage in (1, 2))
+                assert run(["git", "update-index", "--index-info"], repo, env, records.encode())[0] == 0
+            for directory, word in (("", "root"), ("first-dir", "first"), ("second-dir", "second")):
+                with open(os.path.join(repo, directory, ".gitattributes"), "w", encoding="utf-8") as stream:
+                    stream.write(f"* ({word})\n")
+        args = ["diff", "--cached", rng.choice(["--stat", "--shortstat", "--numstat"])]
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("staged stat attribute contexts", args, expected, actual,
+                              gitrepo, ngitrepo)
     if rng.random() < 0.025:
         topic = rng.choice(["orphan", "topic/orphan"])
         for repo in (gitrepo, ngitrepo):
