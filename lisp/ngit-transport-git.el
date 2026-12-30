@@ -37,7 +37,14 @@
                    (substring host-field 1 -1) host-field))
          (port (or (nth 1 (cdr parsed)) "9418"))
          (path (nth 2 (cdr parsed)))
-         (address (ngit-git--ipv4 host))
+         (address
+          (if (eq ngit-transport--address-family 6)
+              (if (string-match-p "\\`[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\'" host)
+                  (ngit-transport--fail
+                   "fatal: unable to look up %s (port %s) (Address family for hostname not supported)"
+                   host port)
+                (ngit-transport--fail "fatal: IPv6 git transport is unsupported"))
+            (ngit-git--ipv4 host)))
          (parts (mapcar #'string-to-number (split-string address "\\.")))
          (sockaddr (nl-ffi-memory-allocate 16))
          (fd -1) (conn nil))

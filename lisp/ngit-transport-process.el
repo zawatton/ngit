@@ -15,6 +15,9 @@
 (when (and (fboundp 'ngit-windows-p) (ngit-windows-p))
   (require 'ngit-windows-process))
 
+(defvar ngit-transport--address-family nil
+  "The selected explicit SSH or Git transport address family, 4 or 6.")
+
 (defconst ngit-transport--sys-read 0)
 (defconst ngit-transport--sys-write 1)
 (defconst ngit-transport--sys-open 2)
@@ -164,7 +167,9 @@ GIT_TEST_PROTOCOL_VERSION, else 2; receive-pack never uses version 2."
          (git-ssh (getenv "GIT_SSH"))
          (dest (if user (concat user "@" host) host))
          (remote (concat service " " (ngit-transport--shell-quote path)))
-         (args (append (and port (list "-p" port))
+         (args (append (and ngit-transport--address-family
+                            (list (format "-%d" ngit-transport--address-family)))
+                       (and port (list "-p" port))
                        (and (> version 0)
                             (list "-o" "SendEnv=GIT_PROTOCOL"))
                        (list dest remote))))
@@ -455,7 +460,11 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
     (ngit-transport--fail "fatal: unsupported Git service: %s" service))
   (let ((conn
          (if (string-match-p "\\`https?://" url)
-             (progn (require 'ngit-transport-http) (ngit-http-open repo url service))
+             (progn
+               (when (eq ngit-transport--address-family 6)
+                 (ngit-transport--fail "fatal: IPv6 HTTP transport is unsupported"))
+               (require 'ngit-transport-http)
+               (ngit-http-open repo url service))
            (let ((parsed (ngit-transport--parse-url url))
                  (version (ngit-transport-protocol-version repo service)))
              (pcase (car parsed)

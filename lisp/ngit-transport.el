@@ -1551,7 +1551,8 @@ then lets a repository of another format go on."
   (let (bare branch no-checkout no-local no-hardlinks quiet source dest template no-tags single
         (ngit--shared-mode-fixed 'unset)
         shared references dissociate mirror origin separate ref-format parameters reject-shallow
-        unsupported literal local family sparse bundle-uri bundle-settings
+        unsupported literal local sparse bundle-uri bundle-settings
+        (ngit-transport--address-family nil)
         recurse shallow-submodules remote-submodules also-filter jobs
         (ngit-tr--fetch-progress nil)
         (ngit-tr--clone t)
@@ -1590,7 +1591,8 @@ then lets a repository of another format go on."
               ((equal a "--no-ref-format") (setq ref-format nil))
               ((equal a "--no-config") (setq parameters nil))
               ((equal a "--no-jobs") (setq jobs nil))
-              ((member a '("-4" "--ipv4" "-6" "--ipv6")) (setq family a))
+              ((member a '("-4" "--ipv4" "-6" "--ipv6"))
+               (setq ngit-transport--address-family (if (member a '("-4" "--ipv4")) 4 6)))
               ((member option '("-c" "--config" "--separate-git-dir" "--ref-format" "-j" "--jobs"))
                (let ((value (or (and equals (substring a (1+ equals))) (pop args)
                                 (ngit--option-missing "clone" option))))
@@ -1815,11 +1817,6 @@ then lets a repository of another format go on."
                     (when (member helper '("foo" "fp" "ft"))
                       (ngit-native-write-stderr "\nThe most similar command is\n\tremote-ftp\n"))
                     (ngit--die "fatal: remote helper '%s' aborted session" helper))))
-              (when (and family
-                         (or (string-prefix-p "http://" transport-url)
-                             (string-prefix-p "https://" transport-url)
-                             (not (eq (car (ngit-transport--parse-url transport-url)) 'local))))
-                (ngit--die "fatal: requested clone transport options are unsupported"))
               (setq conn (ngit-tr--open-upload repo transport-url)))
             (let* ((specs (ngit-config-get-all repo (concat "remote." origin ".fetch")))
                    (adv (if bundle
@@ -2373,6 +2370,7 @@ A tag that is only the source of a refspec is still followed, as in git."
         all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs prefetch
         atomic jobs keep update-head-ok progress negotiate-only show-forced-updates unshallow
         (auto-maintenance t)
+        (ngit-transport--address-family nil)
         submodules submodules-default submodule-prefix (ngit-tr--fetch-tips nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
         (ngit-tr--shallow-since nil) (ngit-tr--shallow-exclude nil)
@@ -2382,11 +2380,13 @@ A tag that is only the source of a refspec is still followed, as in git."
         (ngit-tr--update-shallow nil)
         (ngit-tr--negotiation-tips nil))
     (while args
-      (setq args (ngit--short-options args "fetch" "pPtqvfamknu" "oj" nil))
+      (setq args (ngit--short-options args "fetch" "pPtqvfamknu46" "oj" nil))
       (let ((a (pop args)))
         (cond ((ngit--option-stop-p a)
                (unless remote (setq remote (pop args)))
                (setq specs (nconc (reverse args) specs) args nil))
+              ((member a '("-4" "--ipv4" "-6" "--ipv6"))
+               (setq ngit-transport--address-family (if (member a '("-4" "--ipv4")) 4 6)))
               ((member a '("--prune" "-p")) (setq prune t))
               ((equal a "--no-prune") (setq prune 'off))
               ((equal a "--unshallow") (setq unshallow t))
@@ -2566,6 +2566,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                      (when prune-tags (list (if (eq prune-tags t) "--prune-tags" "--no-prune-tags")))
                      (when update-head-ok '("--update-head-ok"))
                      (when force '("--force"))
+                     (when ngit-transport--address-family
+                       (list (format "-%d" ngit-transport--address-family)))
                      (when keep '("--keep"))
                      (ngit-tr--recurse-arguments submodules)
                      (when submodules-default
@@ -2611,6 +2613,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                                 (list (if (eq prune-tags t) "--prune-tags" "--no-prune-tags")))
                               (when update-head-ok '("--update-head-ok"))
                               (when force '("--force"))
+                              (when ngit-transport--address-family
+                                (list (format "-%d" ngit-transport--address-family)))
                               (when keep '("--keep"))
                               (ngit-tr--recurse-arguments submodules)
                               (cond (tags '("--tags")) (no-tags '("--no-tags")))
@@ -3895,7 +3899,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
   (when (equal args '("-h")) (ngit--option-help "push"))
   (let (remote specs force tags all delete upstream quiet verbose no-verify push-options push-options-set
                 atomic leases lease-all repo-option mirror prune dry-run porcelain
-                signed recurse progress family receive-program
+                signed recurse progress receive-program
+                (ngit-transport--address-family nil)
                 (includes (ngit-config-bool repo "push.useforceifincludes" nil))
                 (follow (and (not ngit-tr--send-pack-mode)
                              (ngit-config-bool repo "push.followtags" nil))))
@@ -3946,8 +3951,9 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               ((member a '("--thin" "--no-thin")) nil)
               ((member a '("--progress" "--no-progress"))
                (setq progress (if (equal a "--progress") t 'off)))
-              ((member a '("--ipv4" "-4" "--ipv6" "-6")) (setq family a))
-              ((member a '("--no-ipv4" "--no-ipv6")) (setq family nil))
+              ((member a '("--ipv4" "-4" "--ipv6" "-6"))
+               (setq ngit-transport--address-family (if (member a '("-4" "--ipv4")) 4 6)))
+              ((member a '("--no-ipv4" "--no-ipv6")) (setq ngit-transport--address-family nil))
               ((equal a "--signed") (setq signed t))
               ((equal a "--no-signed") (setq signed 'off))
               ((string-prefix-p "--signed=" a)
@@ -4035,9 +4041,6 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                              (ngit-config-get repo "submodule.recurse"))
                          (progn (require 'ngit-submodule-push)
                                 (ngit-submodule-push-mode repo recurse))))
-      (when (and family (or (string-match-p "\\`https?://" url)
-                            (not (eq (car (ngit-transport--parse-url url)) 'local))))
-        (ngit--die "fatal: requested push transport options are unsupported"))
       (if specs
           (when (and (not delete) (or configured (member mode '("upstream" "tracking"))))
             (let ((parsed (mapcar #'ngit-tr--refspec configured)))
