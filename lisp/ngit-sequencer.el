@@ -51,6 +51,7 @@
     (no-reapply "fatal: --no-reapply-cherry-picks requires the merge backend")
     (reapply "fatal: --reapply-cherry-picks requires the merge backend")
     (keep-empty "fatal: --keep-empty requires the merge backend")
+    (no-keep-empty "fatal: --no-keep-empty requires the merge backend")
     (exec "fatal: --exec requires the merge backend")
     (strategy "fatal: --strategy requires the merge backend")
     (strategy-option "fatal: -X requires the merge backend")
@@ -62,10 +63,11 @@
     (autosquash-option "fatal: --autosquash requires the merge backend")
     (autosquash-config "fatal: apply options are incompatible with rebase.autoSquash.  Consider adding --no-autosquash")
     (reschedule "fatal: --reschedule-failed-exec requires the merge backend")
-    (ignore-date "fatal: --ignore-date requires the merge backend"))
+    (ignore-date "fatal: --ignore-date requires the merge backend")
+    (ignore-whitespace "fatal: --ignore-whitespace requires the merge backend"))
   "Merge-backend features, in Git's incompatible-option diagnostic order.")
 
-(defun ngit-rebase-check-backend (apply-backend apply-explicit apply-option active)
+(defun ngit-rebase-check-backend (apply-backend apply-explicit apply-requested active)
   "Apply the backend rules in ACTIVE to the selected backend."
   (when apply-backend
     (let ((rule (seq-find (lambda (row) (cdr (assq (car row) active)))
@@ -74,9 +76,10 @@
         (if apply-explicit
             (ngit--die-with
              128 "%s"
-             (if (or (and apply-option
-                          (memq (car rule) '(empty keep-empty no-reapply strategy strategy-option)))
-                     (eq (car rule) 'interactive))
+             (if (or (eq (car rule) 'interactive)
+                     (and (not apply-requested)
+                          (memq (car rule) '(empty keep-empty no-keep-empty reapply no-reapply
+                                               exec strategy strategy-option root))))
                  "fatal: apply options and merge options cannot be used together"
                (cadr rule)))
           'merge)))))
@@ -1159,9 +1162,12 @@ when the command fails before committing; return 2."
           (ngit-notes-copy-rewritten repo "rebase" rewritten "Notes added by 'git notes copy'\n"))
         (ngit-hook-run repo "post-rewrite" '("rebase") rewritten)))
     (when (ngit-rebase-value repo "verbose")
+      ;; The final diffstat compares the top-level tree entries.
       (ngit--emit-stat
        (ngit--stat-entries
-        repo (ngit-diff-trees repo (ngit-seq-tree repo original) (ngit-seq-tree repo head)))))
+        repo (seq-remove (lambda (change) (string-search "/" (aref change 0)))
+                         (ngit-diff-trees repo (ngit-seq-tree repo original)
+                                          (ngit-seq-tree repo head))))))
     (ngit-rebase-delete-labels repo)
     (ngit-rebase-finish-autostash repo)
     (let ((quiet (ngit-rebase-value repo "quiet"))
@@ -1340,6 +1346,9 @@ TODO is the list as it was before LINE was taken from it."
 (defvar ngit-rebase-apply-context nil
   "Minimum context selected by rebase's apply backend.")
 
+(defvar ngit-rebase-apply-ignore-space nil
+  "Non-nil when the apply backend ignores whitespace in patch context.")
+
 (defvar ngit-rebase-keep-base nil
   "Non-nil while a rebase selected `--keep-base'.")
 
@@ -1358,7 +1367,8 @@ TODO is the list as it was before LINE was taken from it."
                    (progn
                      (require 'ngit-rebase-apply-state)
                      (not (ngit-rebase-apply-state-check
-                           repo hex ngit-rebase-apply-context ngit-rebase-whitespace)))))
+                           repo hex ngit-rebase-apply-context ngit-rebase-whitespace
+                           ngit-rebase-apply-ignore-space)))))
       (ngit--emit "Using index info to reconstruct a base tree...\n")
       (setq overlap (nreverse overlap))
       (dolist (change overlap)
@@ -1512,7 +1522,7 @@ TODO is the list as it was before LINE was taken from it."
 (defun ngit-rebase-run (repo lines &optional force)
   "Run the todo LINES of the rebase in progress."
   (let ((pick (ngit-rebase-pick-options repo))
-        (no-ff (or force (ngit-rebase-value repo "signoff")
+        (no-ff (or ngit-rebase-apply-backend force (ngit-rebase-value repo "signoff")
                    (ngit-rebase-value repo "cdate_is_adate")
                    (ngit-rebase-value repo "ignore_date")))
         (verbose (ngit-rebase-value repo "verbose"))
@@ -1619,7 +1629,7 @@ TODO is the list as it was before LINE was taken from it."
                   (require 'ngit-rebase-apply-state)
                   (ngit-rebase-apply-state-install
                    repo hex apply-index ngit-rebase-apply-context ngit-rebase-whitespace
-                   (ngit-rebase-value repo "signoff") number total))
+                   (ngit-rebase-value repo "signoff") number total ngit-rebase-apply-ignore-space))
                 (unless ngit-rebase-apply-backend
                   (ngit-native-write-stderr
                    (concat "Could not apply " (ngit-abbrev repo hex) "... "
@@ -2071,12 +2081,11 @@ TODO is the list as it was before LINE was taken from it."
         (ngit--die-with 1 "error: exec commands cannot contain newlines"))
       (when (string-match-p "\\`[ \t\r\f\v]*\\'" command)
         (ngit--die-with 1 "error: empty exec command")))
-    (when (and apply-requested reschedule (not empty-invalid) (not (or execs interactive)))
+    (when (and apply-explicit reschedule (not empty-invalid) (not (or execs interactive)))
       (ngit--die-with 128 "fatal: --reschedule-failed-exec requires --exec or --interactive"))
     (unless empty (setq empty (cond (interactive 'stop) (execs 'keep) (t 'drop))))
     (when (eq reapply 'unset) (setq reapply keep-base))
     (setq xopts (nreverse xopts))
-    (when ignore-space (setq xopts (append xopts (list "ignore-space-change"))))
     (when (and strategy (member strategy '("ort" "recursive" "resolve" "ours")))
       (ngit-merge-strategy-check "rebase" strategy))
     (when (or signoff cdate idate) (setq force t))
@@ -2085,7 +2094,7 @@ TODO is the list as it was before LINE was taken from it."
     (when (and keep-base root)
       (ngit--die "fatal: options '--keep-base' and '--root' cannot be used together"))
     (when (or (and apply-requested merge-requested)
-              (and merge-requested apply-option))
+              (and apply-option (or merge-requested (and ignore-space (not apply-requested)))))
       (ngit--die-with 128 "fatal: apply options and merge options cannot be used together"))
     (when (and empty-invalid (not (and apply-backend interactive)))
       (ngit--die "fatal: unrecognized empty type '%s'; valid values are \"drop\", \"keep\", and \"stop\"."
@@ -2105,9 +2114,9 @@ TODO is the list as it was before LINE was taken from it."
                      (not strategy) (null xopts)
                      (eq (ngit-rebase-default-upstream repo) 'missing)))
       (when (eq (ngit-rebase-check-backend
-               apply-backend apply-explicit apply-option
-               `((no-reapply . ,(and reapply-explicit (not reapply)))
-                 (reapply . ,(and reapply-explicit reapply))
+               apply-backend apply-explicit apply-requested
+               `((no-reapply . ,(and (not keep-base) reapply-explicit (not reapply)))
+                 (reapply . ,(and (not keep-base) reapply-explicit reapply))
                  (rebase-merges-config . ,(and (not rebase-merges-explicit)
                                                 (ngit-rebase-config-merges repo)))
                  (rebase-merges . ,rebase-merges)
@@ -2117,15 +2126,18 @@ TODO is the list as it was before LINE was taken from it."
                  (autosquash-config . ,(and (not autosquash-explicit) (eq autosquash t)))
                  (reschedule . ,reschedule)
                  (empty . ,(and empty-explicit (not empty-invalid)))
-                 (keep-empty . ,keep-empty-explicit)
+                 (keep-empty . ,(and keep-empty-explicit keep-empty))
+                 (no-keep-empty . ,(and keep-empty-explicit (not keep-empty)))
                  (exec . ,execs)
                  (root . ,(and root (not onto-name)))
                  (ignore-date . ,(and interactive idate))
                  (strategy . ,strategy)
                  (strategy-option . ,xopts)
-                 (interactive . ,interactive)))
+                 (interactive . ,interactive)
+                 (ignore-whitespace . ,(and ignore-space (not apply-requested)))))
                 'merge)
         (setq apply-backend nil)))
+    (when ignore-space (setq xopts (append xopts (list "ignore-space-change"))))
     (when (and apply-backend (not empty-explicit)) (setq empty nil))
     (when (and apply-backend force-rebase-option)
       (setq keep-empty t empty 'stop))
@@ -2270,10 +2282,15 @@ TODO is the list as it was before LINE was taken from it."
         (unwind-protect
             (condition-case err
             (progn
-        (setq all (ngit-seq-commits
-                   repo (list (concat (or (and fork-point-base (ngit--c-hex fork-point-base))
-                                          upstream onto)
-                                      ".." original)) nil))
+        (let ((range (concat (or (and fork-point-base (ngit--c-hex fork-point-base))
+                                 upstream onto)
+                             ".." original)))
+          (setq all
+                (if apply-backend
+                    (progn
+                      (require 'ngit-rebase-apply-state)
+                      (ngit-rebase-apply-state-commits repo range))
+                  (ngit-seq-commits repo (list range) nil))))
         (setq commits (if rebase-merges all
                         (seq-remove (lambda (hex) (cdr (ngit-commit-parents repo hex))) all)))
         (unless keep-empty
@@ -2301,7 +2318,10 @@ TODO is the list as it was before LINE was taken from it."
               (unless quiet
                 (ngit--emit (if (equal branch "HEAD") "HEAD is up to date.\n"
                               (concat "Current branch " branch " is up to date.\n")))) 0)
-          (when (and force (not execs) (not interactive) (not root) (not (eq autosquash t))
+          (when (and force (not execs) (not interactive) (not root)
+                     (or (not (eq autosquash t))
+                         (and (not autosquash-explicit)
+                              (not (ngit-rebase-autosquash-active-p repo commits))))
                      (not (seq-some (lambda (c) (cdr (ngit-commit-parents repo (ngit--c-hex c))))
                                     (ngit--merge-incoming repo onto original)))
                      (equal bases (list onto))
@@ -2411,9 +2431,9 @@ TODO is the list as it was before LINE was taken from it."
               (ngit-rebase-write repo name ""))
             (funcall write-options)
             (setq todo-lines (ngit-rebase-todo-start repo todo-lines (if keep-base onto upstream) original onto onto-name)))
-          ;; Leading picks already in place are not replayed.
+          ;; The merge backend can reuse leading picks which are already in place.
           (setq base onto)
-          (unless force
+          (unless (or force apply-backend)
             (while (and todo-lines
                         (or (string-match-p "\\`\\(drop \\|noop\\)" (car todo-lines))
                             (and (string-prefix-p "pick " (car todo-lines))
@@ -2484,6 +2504,7 @@ TODO is the list as it was before LINE was taken from it."
           (let ((ngit-rebase-apply-backend apply-backend)
                 (ngit-rebase-whitespace whitespace)
                 (ngit-rebase-apply-context apply-context)
+                (ngit-rebase-apply-ignore-space ignore-space)
                 (ngit-rebase-keep-base keep-base))
             (when (and apply-backend
                        (or todo-lines (equal whitespace "fix")))

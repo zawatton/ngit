@@ -220,7 +220,8 @@ rebase-cousins."
   (require 'ngit-hook)
   (let* ((script (ngit-seq-read repo "rebase-merge/author-script"))
          (names '("GIT_AUTHOR_NAME" "GIT_AUTHOR_EMAIL" "GIT_AUTHOR_DATE"))
-         (saved (mapcar (lambda (name) (cons name (getenv name))) names)))
+         (saved (mapcar (lambda (name) (cons name (getenv name)))
+                        (cons "GIT_COMMITTER_DATE" names))))
     (ngit--flush)
     (aset repo 4 nil)
     (unwind-protect
@@ -229,6 +230,12 @@ rebase-cousins."
             (dolist (name names)
               (when (string-match (concat name "='\\(\\(?:[^']\\|'\\\\''\\)*\\)'") script)
                 (ngit-hook-setenv name (string-replace "'\\''" "'" (match-string 1 script))))))
+          (when (ngit-rebase-value repo "ignore_date")
+            (ngit-hook-setenv "GIT_AUTHOR_DATE"
+                              (concat "@" (format-time-string "%s %z"))))
+          (when (ngit-rebase-value repo "cdate_is_adate")
+            (let ((author-date (getenv "GIT_AUTHOR_DATE")))
+              (when author-date (ngit-hook-setenv "GIT_COMMITTER_DATE" author-date))))
           (let ((ngit-commit-forced-action action))
             (condition-case err
                 (let ((code (ngit-cmd-commit repo args)))

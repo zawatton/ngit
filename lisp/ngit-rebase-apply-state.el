@@ -28,6 +28,13 @@
                   entries)))))
     entries))
 
+(defun ngit-rebase-apply-state-commits (repo range)
+  "Select non-merge commits in the order used by format-patch."
+  (require 'ngit-describe)
+  (let ((ngit--commit-table (make-hash-table :test 'equal)))
+    (mapcar (lambda (commit) (ngit--c-hex commit))
+            (ngit-inspect--walk repo (list "--topo-order" "--reverse" "--no-merges" range "--")))))
+
 (defun ngit-rebase-apply-state--mail (repo hex)
   "Return the format-patch mail for HEX, using ngit's patch formatter."
   (require 'ngit-format-patch)
@@ -42,18 +49,19 @@
          (end (and start (string-match "^-- \n" mail start))))
     (if start (substring mail start end) "")))
 
-(defun ngit-rebase-apply-state--options (context whitespace)
+(defun ngit-rebase-apply-state--options (context whitespace ignore-space)
   (append (when context (list (format "-C%d" context)))
-          (when whitespace (list (concat "--whitespace=" whitespace)))))
+          (when whitespace (list (concat "--whitespace=" whitespace)))
+          (when ignore-space '("--ignore-whitespace"))))
 
-(defun ngit-rebase-apply-state-check (repo hex context whitespace)
+(defun ngit-rebase-apply-state-check (repo hex context whitespace ignore-space)
   "Check whether the patch for HEX applies directly to the current index."
   (require 'ngit-patch)
   (let ((ngit--out nil)
         (patch (ngit-rebase-apply-state--patch (ngit-rebase-apply-state--mail repo hex))))
     (condition-case nil
         (memq (ngit-cmd-apply
-               repo (append (ngit-rebase-apply-state--options context whitespace)
+               repo (append (ngit-rebase-apply-state--options context whitespace ignore-space)
                             '("--check" "--index" "--quiet"))
                patch)
               '(nil 0))
@@ -66,7 +74,7 @@
   (when (file-exists-p path) (ngit--read-file path)))
 
 (defun ngit-rebase-apply-state-install (repo current old-index context whitespace
-                                            signoff number total)
+                                            signoff number total ignore-space)
   "Replace sequencer state with Git's apply-backend state after CURRENT stops.
 OLD-INDEX is the parsed index saved before the patch was applied."
   (let* ((gitdir (ngit-repo-gitdir repo))
@@ -92,7 +100,7 @@ OLD-INDEX is the parsed index saved before the patch was applied."
     (setq patches (nreverse patches))
     (unless current-mail
       (setq current-mail (ngit-rebase-apply-state--mail repo current)))
-    (setq opts (ngit-rebase-apply-state--options context whitespace))
+    (setq opts (ngit-rebase-apply-state--options context whitespace ignore-space))
     (when (file-directory-p apply-dir)
       (ngit-worktree-delete-directory apply-dir))
     (ngit-seq-remove repo "MERGE_MSG")
