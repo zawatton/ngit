@@ -1772,7 +1772,24 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                t (lambda () (ngit-patch--preflight-windows repo prepared (or cached index threeway))))
             (ngit-patch--preflight-windows repo prepared (or cached index threeway)))
           (when apply
-            (unless cached (ngit-patch--write-worktree repo prepared))
+            (unless cached
+              (let ((ngit--checkout-attr-cache
+                     (when (seq-some
+                            (lambda (one)
+                              (or (equal (file-name-nondirectory (or (plist-get one :old) ""))
+                                         ".gitattributes")
+                                  (equal (file-name-nondirectory (or (plist-get one :path) ""))
+                                         ".gitattributes")))
+                            prepared)
+                       (make-hash-table :test 'equal))))
+                ;; Apply uses the original checkout rules for every result,
+                ;; even when the patch itself changes those rules.
+                (when ngit--checkout-attr-cache
+                  (dolist (one prepared)
+                    (let ((path (plist-get one :path)))
+                      (when path
+                        (ngit--checkout-attr-stack repo (or (file-name-directory path) ""))))))
+                (ngit-patch--write-worktree repo prepared)))
             (when reject
               (require 'ngit-apply-reject)
               (ngit-patch--write-rejects repo prepared quiet))
