@@ -65,30 +65,10 @@
 
 (defun ngit-upload--pack-progress (conn path records reused)
   "Describe the written pack at PATH on CONN's progress channel."
-  (let* ((total (length records)) (candidates 0) (deltas 0) (reused-deltas 0)
-         (remaining-reused reused)
-         (output (lambda (line)
-                   (ngit-transport-write conn (ngit-tr--pkt (concat (unibyte-string 2) line))))))
-    (ngit-native--with-memory (header ngit-pack--header-window)
-      (let ((cache (vector header (nl-ffi-memory-address header) 0 0 (ngit-native-file-size path))))
-        (dolist (record (reverse records))
-          (let* ((entry (ngit-pack--parse-header-windowed path (aref record 2) cache))
-                 (delta (memq (aref entry 0) '(ofs-delta ref-delta))))
-            (when delta (setq deltas (1+ deltas)))
-            (if (> remaining-reused 0)
-                (progn
-                  (setq remaining-reused (1- remaining-reused))
-                  (when delta (setq reused-deltas (1+ reused-deltas))))
-              (when (or delta (>= (aref entry 1) ngit-pack--delta-min-size))
-                (setq candidates (1+ candidates))))))))
-    (when (> total 0)
-      (funcall output (format "Enumerating objects: %d, done.\n" total))
-      (ngit-tr--progress-meter "Counting objects" total output))
-    (when (> candidates 1)
-      (ngit-tr--progress-meter "Compressing objects" candidates output))
-    (funcall output
-             (format "Total %d (delta %d), reused %d (delta %d), pack-reused 0 (from 0)\n"
-                     total deltas reused reused-deltas))))
+  (ngit-tr--pack-progress path records reused
+                          (lambda (line)
+                            (ngit-transport-write
+                             conn (ngit-tr--pkt (concat (unibyte-string 2) line))))))
 
 (defun ngit-upload--pack (conn repo wants haves band ofs &optional tags filter shallow progress)
   (let* ((objects (cond

@@ -294,7 +294,7 @@ With ALLOW-EOF, return nil for EOF immediately before a header."
       (push (ngit-tr--chomp packet) lines))
     (nreverse lines)))
 
-(defun ngit-tr--progress-meter (title count output &optional start-at-zero)
+(defun ngit-tr--progress-meter (title count output &optional start-at-zero suffix)
   "Print progress for COUNT objects using OUTPUT and TITLE."
   (when (> count 0)
     (let ((position (if start-at-zero 0 1)))
@@ -302,7 +302,48 @@ With ALLOW-EOF, return nil for EOF immediately before a header."
         (let ((percent (/ (* 100 position) count)))
           (funcall output (format "%s: %3d%% (%d/%d)\r" title percent position count))
           (setq position (max (1+ position) (/ (+ (* (1+ percent) count) 99) 100))))))
-    (funcall output (format "%s: 100%% (%d/%d), done.\n" title count count))))
+    (funcall output (format "%s: 100%% (%d/%d)%s, done.\n" title count count (or suffix "")))))
+
+(defun ngit-tr--pack-progress (path records reused output &optional writing)
+  "Report pack RECORDS at PATH to OUTPUT. WRITING is an optional final size."
+  (let* ((total (length records)) (candidates 0) (deltas 0) (reused-deltas 0)
+         (remaining-reused reused))
+    (ngit-native--with-memory (header ngit-pack--header-window)
+      (let ((cache (vector header (nl-ffi-memory-address header) 0 0 (ngit-native-file-size path))))
+        (dolist (record (reverse records))
+          (let* ((entry (ngit-pack--parse-header-windowed path (aref record 2) cache))
+                 (delta (memq (aref entry 0) '(ofs-delta ref-delta))))
+            (when delta (setq deltas (1+ deltas)))
+            (if (> remaining-reused 0)
+                (progn
+                  (setq remaining-reused (1- remaining-reused))
+                  (when delta (setq reused-deltas (1+ reused-deltas))))
+              (when (or delta (>= (aref entry 1) ngit-pack--delta-min-size))
+                (setq candidates (1+ candidates))))))))
+    (when (> total 0)
+      (funcall output (format "Enumerating objects: %d, done.\n" total))
+      (ngit-tr--progress-meter "Counting objects" total output))
+    (when (> candidates 1)
+      (ngit-tr--progress-meter "Compressing objects" candidates output))
+    (when writing
+      (ngit-tr--progress-meter "Writing objects" total output nil writing))
+    (funcall output
+             (format "Total %d (delta %d), reused %d (delta %d), pack-reused 0 (from 0)\n"
+                     total deltas reused reused-deltas))))
+
+(defun ngit-tr--push-progress-size (size)
+  (let ((value (float size)) (units '("bytes" "KiB" "MiB" "GiB" "TiB")))
+    (while (and (cdr units) (>= value 1024))
+      (setq value (/ value 1024) units (cdr units)))
+    (if (equal (car units) "bytes") (format "%d bytes" size)
+      (format "%.2f %s" value (car units)))))
+
+(defun ngit-tr--push-pack-progress (path records reused started)
+  (let* ((size (ngit-native-file-size path))
+         (rate (/ size (max (/ 1.0 1024) (- (float-time) started))))
+         (suffix (format ", %s | %s/s" (ngit-tr--push-progress-size size)
+                         (ngit-tr--push-progress-size (truncate rate)))))
+    (ngit-tr--pack-progress path records reused #'ngit-native-write-stderr suffix)))
 
 (defun ngit-tr--remote-output-fragment (tail fragment)
   "Print complete progress lines from TAIL and FRAGMENT and return the remainder."
@@ -3885,9 +3926,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                              (ngit-config-get repo "submodule.recurse"))
                          (progn (require 'ngit-submodule-push)
                                 (ngit-submodule-push-mode repo recurse))))
-      (when (or (eq progress t)
-                (and family (or (string-match-p "\\`https?://" url)
-                                (not (eq (car (ngit-transport--parse-url url)) 'local)))))
+      (when (and family (or (string-match-p "\\`https?://" url)
+                            (not (eq (car (ngit-transport--parse-url url)) 'local))))
         (ngit--die "fatal: requested push transport options are unsupported"))
       (if specs
           (when (and (not delete) (or configured (member mode '("upstream" "tracking"))))
@@ -4084,8 +4124,15 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                        reachable))
                          (base (expand-file-name (concat "objects/pack/push-" (number-to-string (emacs-pid))) (ngit-repo-commondir repo)))
                          (sha nil) path)
-                    (setq sha (ngit-pack-write repo reachable base 0 0 t 'stream)
-                          path (concat base "-" sha ".pack"))
+                    (let* ((show-progress (or (eq progress t)
+                                              (and (not progress) (not quiet) (ngit-transport-tty-p))))
+                           (started (and show-progress (float-time)))
+                           (ngit-pack--observe-output
+                            (when show-progress
+                              (lambda (pack-path records reused)
+                                (ngit-tr--push-pack-progress pack-path records reused started)))))
+                      (setq sha (ngit-pack-write repo reachable base 0 0 t 'stream)
+                            path (concat base "-" sha ".pack")))
                     (unwind-protect (ngit-transport-send-file conn path (and ngit-tr--send-pack-rpc #'ngit-tr--pkt)
                                                     (and ngit-tr--send-pack-rpc 65516))
                       (ngit-native-close path)
