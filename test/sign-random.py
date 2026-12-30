@@ -70,7 +70,7 @@ def one(seed, case, ngit, keep):
                 " '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2\n")
     os.chmod(signer, 0o755)
     repos = [os.path.join(top, n) for n in ("git", "ngit")]
-    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-tag", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "ref-sign", "ssh-sign", "ssh-verify", "ssh-default", "x509-sign", "x509-verify"])
+    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-tag", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "push-if-asked", "ref-sign", "ssh-sign", "ssh-verify", "ssh-default", "x509-sign", "x509-verify"])
     ssh_mode = command in ("ssh-sign", "ssh-verify")
     ssh_default_mode = command == "ssh-default"
     x509_mode = command in ("x509-sign", "x509-verify")
@@ -253,6 +253,22 @@ def one(seed, case, ngit, keep):
             if command == "pull-sign":
                 run(["git", "-C", repo, "config", "merge.verifySignatures", "false"], top, env)
         args = ["pull", "--no-rebase", "--no-edit"] + ([merge_option] if merge_option else []) + ["origin", "topic"]
+    elif command == "push-if-asked":
+        config_if_asked = rng.randrange(2)
+        remote = os.path.join(top, "remote.git")
+        init_remote = ["git", "init", "--bare", "-q"]
+        if object_format == "sha256":
+            init_remote.append("--object-format=sha256")
+        run(init_remote + [remote], top, env)
+        for repo in repos:
+            run(["git", "-C", repo, "-c", "commit.gpgSign=false",
+                 "commit", "--allow-empty", "-qm", "base"], top, env)
+            run(["git", "-C", repo, "branch", "-M", "master"], top, env)
+            run(["git", "-C", repo, "remote", "add", "origin", remote], top, env)
+            if config_if_asked:
+                run(["git", "-C", repo, "config", "push.gpgsign", "if-asked"], top, env)
+        push_option = rng.choice([None, "--signed=if-asked", "--signed=false", "--signed=true"])
+        args = ["push"] + ([push_option] if push_option else []) + ["--dry-run", "origin", "master"]
     elif command == "ref-sign":
         for repo in repos:
             run(["git", "-C", repo, "commit", "--allow-empty", "-q", "-S", "-m", "signed"], top, env)
