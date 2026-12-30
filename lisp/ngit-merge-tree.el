@@ -236,7 +236,12 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
             (setq i (1+ i))))
         (setq side (1+ side))))
     (setq paths (sort paths #'string<))
-    (when renames
+    ;; With just one changed tree, ort has no opposite-side change for
+    ;; file or directory rename processing to reconcile.
+    (when (and renames (or ngit-merge-recursive-order
+                           (not (or (equal base-tree ours-tree)
+                                    (equal base-tree theirs-tree)
+                                    (equal ours-tree theirs-tree)))))
       (let* ((left (ngit-merge-rename-map repo base-tree ours-tree theirs-tree))
              (right (ngit-merge-rename-map repo base-tree theirs-tree ours-tree))
              (ld (ngit-merge-directory-map left ours theirs right))
