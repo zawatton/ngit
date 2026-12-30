@@ -2206,9 +2206,12 @@ A tag that is only the source of a refspec is still followed, as in git."
     (concat (substring destination 0 (- (length destination) (length source))) "*"))
    (t destination)))
 
-(defun ngit-tr--display-fetch (url rows &optional width compact)
+(defun ngit-tr--display-fetch (url rows &optional width compact header-shown)
   (when rows
-    (ngit-native-write-stderr (concat "From " (ngit-tr--display-url (if (string-suffix-p ".git" url) (substring url 0 -4) url)) "\n"))
+    (unless header-shown
+      (ngit-native-write-stderr
+       (concat "From " (ngit-tr--display-url (if (string-suffix-p ".git" url) (substring url 0 -4) url))
+               "\n")))
     (let ((source-width (or width 10)) (summary-width 17))
       (dolist (row rows)
         (unless width (setq source-width (max source-width (ngit--display-width (nth 2 row)))))
@@ -2224,6 +2227,17 @@ A tag that is only the source of a refspec is still followed, as in git."
                                             (ngit-tr--fetch-compact-destination source (nth 3 row))
                                           (nth 3 row))
                    (if (nth 4 row) (concat "  (" (nth 4 row) ")") "") "\n")))))))
+
+(defun ngit-tr--report-fetch (repo url rows width quiet porcelain &optional header-shown)
+  (unless quiet
+    (if porcelain
+        (dolist (row rows)
+          (ngit--emit (format "%s %s %s %s\n" (car row)
+                              (or (nth 5 row) ngit-hash-null)
+                              (or (nth 6 row) ngit-hash-null)
+                              (nth 7 row))))
+      (ngit-tr--display-fetch
+       url rows width (equal (ngit-config-get repo "fetch.output") "compact") header-shown))))
 
 (defun ngit-tr--fetch-remotes (repo all multiple remote specs)
   (let (names)
@@ -2717,7 +2731,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                        (equal remote (ngit-config-get repo
                                                      (concat "branch." (ngit-refname-text branch) ".remote")))
                        (ngit-tr--branch-merge repo branch)))
-           (fetch-head nil) (rows nil) (failed nil) (missing-tags nil) backfill unreceived written atomic-error
+           (fetch-head nil) (rows nil) (failed nil) (missing-tags nil) backfill unreceived written atomic-error header-shown
            (source-width 10))
       (when new-filter
         (require 'ngit-promisor)
@@ -2825,6 +2839,39 @@ A tag that is only the source of a refspec is still followed, as in git."
               (when (and (nth 2 item) (not (equal (car item) "HEAD"))
                          (or verbose (not (equal (ngit-resolve-ref repo (nth 2 item)) (nth 1 item)))))
                 (setq source-width (max source-width (ngit--display-width (ngit-tr--short (car item)))))))
+            ;; Report prune candidates before negotiating the incoming pack.
+            (when prune
+              (let ((locals (ngit-tr--local-refs repo))
+                    (prune-specs (if explicit specs tracking))
+                    (mapped (ngit-tr--fetch-destinations mapping)))
+                (dolist (local locals)
+                  (let ((ref (car local)) sources)
+                    (unless (gethash ref mapped)
+                      (dolist (spec prune-specs)
+                        (unless (string-prefix-p "^" spec)
+                          (let* ((p (ngit-tr--refspec spec))
+                                 (dst (ngit-tr--fetch-dst (nth 1 p)))
+                                 (capture (and dst (ngit-tr--match dst ref))))
+                            (when capture (push (ngit-tr--expand (car p) capture) sources))))))
+                    (when (and sources
+                               (not (string-prefix-p "ref: " (or (ngit-read-ref repo ref) "")))
+                               (not (seq-some (lambda (source) (assoc source refs)) sources))
+                               (not (seq-some
+                                     (lambda (spec)
+                                       (and (string-prefix-p "^" spec)
+                                            (seq-some (lambda (source)
+                                                        (ngit-tr--match (substring spec 1) source))
+                                                      sources)))
+                                     prune-specs)))
+                      (cond (dry-run nil)
+                            (atomic (push (list ref (cadr local)) deletions))
+                            (t (ngit--delete-ref repo ref)))
+                      (push (list "-" "[deleted]" "(none)" (ngit-tr--short ref)
+                                  nil (cadr local) nil ref) rows))))))
+            (when rows
+              (ngit-tr--report-fetch repo url (nreverse rows) source-width quiet porcelain)
+              (when porcelain (ngit--flush))
+              (setq header-shown (not quiet) rows nil))
             (let ((needed (seq-some
                            (lambda (oid)
                              (and oid (or ngit-tr--refetch
@@ -2901,34 +2948,6 @@ A tag that is only the source of a refspec is still followed, as in git."
                               item))
                           mapping))
             (setq ngit-tr--merge-heads (ngit-tr--merge-candidates mapping explicit merge))
-            (when prune
-              (let ((locals (ngit-tr--local-refs repo))
-                    (prune-specs (if explicit specs tracking))
-                    (mapped (ngit-tr--fetch-destinations mapping)))
-                (dolist (local locals)
-                  (let ((ref (car local)) sources)
-                    (unless (gethash ref mapped)
-                      (dolist (spec prune-specs)
-                        (unless (string-prefix-p "^" spec)
-                          (let* ((p (ngit-tr--refspec spec))
-                                 (dst (ngit-tr--fetch-dst (nth 1 p)))
-                                 (capture (and dst (ngit-tr--match dst ref))))
-                            (when capture (push (ngit-tr--expand (car p) capture) sources))))))
-                    (when (and sources
-                               (not (string-prefix-p "ref: " (or (ngit-read-ref repo ref) "")))
-                               (not (seq-some (lambda (source) (assoc source refs)) sources))
-                               (not (seq-some
-                                     (lambda (spec)
-                                       (and (string-prefix-p "^" spec)
-                                            (seq-some (lambda (source)
-                                                        (ngit-tr--match (substring spec 1) source))
-                                                      sources)))
-                                     prune-specs)))
-                      (cond (dry-run nil)
-                            (atomic (push (list ref (cadr local)) deletions))
-                            (t (ngit--delete-ref repo ref)))
-                      (push (list "-" "[deleted]" "(none)" (ngit-tr--short ref)
-                                  nil (cadr local) nil ref) rows))))))
             ;; store_updated_refs visits merge entries before not-for-merge
             ;; entries, both for FETCH_HEAD and for the displayed updates.
             (let ((for-merge
@@ -3000,16 +3019,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                                 (if dest (ngit-tr--short dest) "FETCH_HEAD")
                                 reason old oid (or dest "FETCH_HEAD")) rows)))))
             (setq rows (nreverse rows))
-            (unless quiet
-              (if porcelain
-                  (dolist (row rows)
-                    (ngit--emit (format "%s %s %s %s\n" (car row)
-                                        (or (nth 5 row) ngit-hash-null)
-                                        (or (nth 6 row) ngit-hash-null)
-                                        (nth 7 row))))
-                (ngit-tr--display-fetch
-                 url rows source-width
-                 (equal (ngit-config-get repo "fetch.output") "compact"))))
+            (ngit-tr--report-fetch repo url rows source-width quiet porcelain header-shown)
             (when (and (not check-forced)
                        (seq-some (lambda (item)
                                    (string-prefix-p "refs/heads/" (car item))) mapping))
