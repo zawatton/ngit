@@ -76,6 +76,11 @@
 (defun ngit-cmd-credential (_repo args)
   "Run credential plumbing ARGS."
   (cond
+   ((equal args '("--help"))
+    (if (executable-find "man")
+        (call-process "man" nil nil nil "git-credential")
+      (ngit-native-write-stderr "warning: failed to exec 'man': No such file or directory\n")
+      (ngit--die "fatal: no man viewer handled the request")))
    ((equal args '("capability"))
     (princ "version 0\ncapability authtype\ncapability state\n") 0)
    ((and (= (length args) 1) (member (car args) '("fill" "approve" "reject")))
