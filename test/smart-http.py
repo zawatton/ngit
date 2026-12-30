@@ -406,6 +406,15 @@ def main(mode):
                 pair("rejected atomic batch",args+["--atomic","HEAD:refs/heads/blocked","HEAD:refs/heads/good"],reject)
                 invariant("atomic rejection leaves no refs", run(["git","--git-dir="+str(remote),"show-ref","--verify","refs/heads/good"])[0]!=0)
                 invariant("push full fsck",run(["git","--git-dir="+str(remote),"fsck","--full"])[0]==0)
+                empty = root / "empty-push.git"
+                git("init", "-q", "--bare", "-b", "other", str(empty))
+                git("config", "http.receivepack", "true", cwd=empty)
+                requests = len(server.requests)
+                for option in ([], ["-q"], ["--porcelain"], ["--dry-run"]):
+                    check("empty push " + " ".join(option),
+                          ["-C", str(source), "push", *option, "--tags", server.url(empty.name)])
+                invariant("empty pushes send no POST",
+                          all(request[0] != "POST" for request in server.requests[requests:]))
             elif mode == "auth":
                 with SmartHTTPServer(root, auth="alice:password", headers={"X-Fixture":"yes"}) as auth:
                     git("config", "--global", "http.sslCAInfo", auth.ca_file)
