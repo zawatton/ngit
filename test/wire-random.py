@@ -226,6 +226,32 @@ def remote_helper_case(seed, ngit, git, home):
     return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
 
 
+def fetch_pack_diag_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    destinations = [
+        "work", "./work", "../café repository.git", "/a/b:c", "",
+        "file:///a%20b", "file://localhost/a", "file://host/%ZZ", "file:///~user",
+        "git://127.0.0.1:9988/a", "git://[::1]:9988/~user/r", "git:///without-host",
+        "git://127%2e0.0.1/a%2F%7E", "git://host/%00x", "git://host/%FF",
+        "git://host/%20path?arg=1#ref", "git://host",
+        "ssh://user@host:49/~user", "ssh://user@[::1]:22/r", "ssh://host:/x",
+        "ssh://user@host:service/x", "ssh://host:65536/x", "ssh://u%40x@h:001/r",
+        "[::1]:repo", "user@host:repo", "host:", "fd::3/a", "ext::printf test",
+        "https://127.0.0.1/a", "custom+scheme://host/a", "SSH://host/a",
+    ]
+    url = rng.choice(destinations)
+    args = ["fetch-pack", "--diag-url", url]
+    results = []
+    for executable, subdir in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        path = os.path.join(root, subdir)
+        before = snapshot(path)
+        result = run([executable, *args], env, cwd=path)
+        results.append((result.returncode, result.stdout, result.stderr, before == snapshot(path)))
+    expected, actual = results
+    return (expected == actual, f"fetch-pack --diag-url {url!r} Git={expected!r} ngit={actual!r}",
+            "fetch-pack-diag")
+
+
 def fetch_pack_case(root, branch, tag, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     uploader = os.path.join(os.fsdecode(run([git, "--exec-path"], env).stdout).strip(),
@@ -288,6 +314,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 23 == 0:
+            return fetch_pack_diag_case(root, rng, ngit, git, home)
         if seed % 19 == 0:
             return fetch_pack_case(root, branch, tag, rng, ngit, git, home)
         command = rng.choice(["ls-remote", "clone", "fetch", "push"])

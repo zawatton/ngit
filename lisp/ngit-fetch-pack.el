@@ -68,7 +68,7 @@
         (cond
          (close (setq host (concat (substring host 0 start)
                                    (substring host (1+ start) close))))
-         (port (setq host (substring host 0 colon))))))
+         ((or port (equal value "")) (setq host (substring host 0 colon))))))
     (ngit--emit "Diag: url=" (ngit-refname-bytes url) "\nDiag: protocol=" protocol "\n"
                 (if (equal protocol "ssh") "Diag: userandhost=" "Diag: hostandport=") host "\n")
     (when (equal protocol "ssh") (ngit--emit "Diag: port=" (or port "NONE") "\n"))
