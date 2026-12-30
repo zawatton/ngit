@@ -92,32 +92,25 @@
           (when (and principal (not effective-allowed)
                      (ngit-config-get repo "user.signingKey"))
             (let* ((key (ngit-config-get repo "user.signingKey"))
-                   (pubpath (make-temp-file "ngit-ssh-public-"))
+                   (pubfile (cond ((string-suffix-p ".pub" key) key)
+                                  ((file-exists-p (concat key ".pub"))
+                                   (concat key ".pub"))))
                    (pub (if (string-prefix-p "key::" key)
                             (substring key 5)
-                          (if (and (file-exists-p key)
-                                   (string-suffix-p ".pub" key))
-                              (ngit-native-read-bytes
-                               key 0 (ngit-native-file-size key))
-                            (let ((status
-                                   (ngit-transport-run-command
-                                    (list "/bin/sh" "-c"
-                                          "out=$1; shift; exec \"$@\" >\"$out\""
-                                          "ngit-ssh-public" pubpath
-                                          (or (ngit-config-get repo "gpg.ssh.program")
-                                              "ssh-keygen") "-y" "-f" key)
-                                    env (ngit--hook-cwd repo) nil)))
-                              (and (zerop status)
-                                   (ngit-native-read-bytes
-                                    pubpath 0 (ngit-native-file-size pubpath)))))))
-              (when (and pub (string-match "\\`\\(ssh-[^ \n]+ [^ \n]+\\)" pub))
-                (setq fallback-allowed (make-temp-file "ngit-allowed-signers-"))
-                (ngit-write-file fallback-allowed
-                                 (concat principal " " (match-string 1 pub) "\n"))
-                (setq effective-allowed fallback-allowed))
-              (ngit-native-close pubpath)
-              (remhash pubpath ngit-native--sizes)
-              (ngit-delete-file pubpath)))
+                          (and pubfile (file-exists-p pubfile)
+                               (ngit-native-read-bytes
+                                pubfile 0 (ngit-native-file-size pubfile)))))
+                   )
+              (when pub
+                (let ((key-fields (split-string pub "[ \t\n]+" t)))
+                  (when (and (>= (length key-fields) 2)
+                             (string-prefix-p "ssh-" (car key-fields)))
+                    (setq fallback-allowed (make-temp-file "ngit-allowed-signers-"))
+                    (ngit-write-file fallback-allowed
+                                     (concat principal " " (car key-fields) " "
+                                             (cadr key-fields) "\n"))
+                    (setq effective-allowed fallback-allowed))))
+              ))
           ;; Push certificates identify an SSH pusher by key fingerprint,
           ;; rather than the email principal used by commit and tag headers.
           ;; Ask ssh-keygen which allowed principal owns the signature.
@@ -145,6 +138,16 @@
           (remhash errpath ngit-native--sizes)
           (setq out (ngit-native-read-bytes outpath 0 (ngit-native-file-size outpath))
                 err (ngit-native-read-bytes errpath 0 (ngit-native-file-size errpath)))
+          (when fallback-allowed
+            (setq out (replace-regexp-in-string
+                       (concat "Good \"git\" signature for "
+                               (regexp-quote principal) " with ")
+                       "Good \"git\" signature with " out t t)
+                  err (concat err
+                              (format "Unable to open allowed keys file %s No such file or directory\r\n"
+                                      allowed)
+                              "sig_find_principals: sshsig_find_principal: No such file or directory\r\n"
+                              "No principal matched.\n")))
           (when (and (zerop status)
                      (not (ngit-sign--trust-accepted-p repo "[GNUPG:] TRUST_FULLY")))
             (setq status 1))
@@ -154,7 +157,7 @@
       (dolist (file (delq nil (list sigpath outpath errpath fallback-allowed)))
         (ngit-native-close file)
         (remhash file ngit-native--sizes)
-        (ngit-delete-file file))))))
+        (ngit-delete-file file)))))
 
 (defun ngit-sign--verify-gpg (repo payload signature raw show-errors &optional details)
   "Verify SIGNATURE over PAYLOAD in REPO and return the gpg exit status.

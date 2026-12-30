@@ -23,6 +23,7 @@
 (require 'cl-lib)
 
 (defvar ngit-editor-comment-character nil)
+(autoload 'ngit--merge-file "ngit-merge")
 (defvar ngit-editor-verbose 0)
 
 (require 'ngit-add)

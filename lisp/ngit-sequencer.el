@@ -15,6 +15,11 @@
 
 (require 'ngit-merge)
 (require 'ngit-editor)
+(autoload 'ngit--merge-file "ngit-merge")
+(unless (fboundp 'ngit--merge-file)
+  (defun ngit--merge-file (repo name)
+    "Return NAME below REPO's Git directory when merge support is not loaded."
+    (expand-file-name name (ngit-repo-gitdir repo))))
 (eval-when-compile (require 'cl-lib))
 
 (declare-function ngit-cli--usage-text "ngit-cli-usage" (command))
