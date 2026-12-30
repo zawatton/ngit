@@ -74,8 +74,16 @@ def one_case(seed, case, ngit, root, home):
     if worktree_case:
         shutil.copy2(os.path.join(gitdir, ".git", "index"),
                      os.path.join(ngitdir, ".git", "index"))
-    option = rng.choice([["--tool=probe"], ["--tool", "probe"], []])
-    gui = bool(rng.randrange(2))
+    mode = rng.randrange(5)
+    if mode == 0:
+        option = ["--tool=probe"]
+    elif mode == 1:
+        option = ["-t", "probe"]
+    elif mode == 2:
+        option = []
+    else:
+        option = ["-x", 'printf "EXT:LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\\n"']
+    gui = bool(rng.randrange(2)) and mode <= 2
     if gui:
         option = [rng.choice(["--gui", "-g"])] + option
     if worktree_case:
