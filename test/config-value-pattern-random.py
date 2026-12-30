@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Random Git comparisons for config --get value patterns.
+
+Usage: config-value-pattern-random.py NGIT --seeds S[,S2|A-B] --seconds N [--keep]
+"""
+import argparse, os, random, shutil, subprocess, sys, time
+
+ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+           LC_ALL="C", GIT_PAGER="cat", PAGER="cat", HOME=os.path.join(os.getcwd(), "home"))
+
+
+def run(argv, cwd):
+    p = subprocess.run(argv, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=30)
+    return p.returncode, p.stdout, p.stderr
+
+
+def one_seed(seed, ngit, base, keep, cases):
+    rng = random.Random(seed)
+    top = os.path.join(base, "config-vp-%d" % seed)
+    gitrepo, ngitrepo = os.path.join(top, "git"), os.path.join(top, "ngit")
+    os.makedirs(gitrepo)
+    os.makedirs(ngitrepo)
+    os.makedirs(ENV["HOME"], exist_ok=True)
+    run(["git", "init", "-q", gitrepo], top)
+    values = ["alpha", "beta", "a.*", "", "éè", "two words", "alpha"]
+    key = rng.choice(["demo.value", "demo.other", "demo.utf8"])
+    for value in values:
+        run(["git", "-C", gitrepo, "config", "--add", key, value], top)
+    shutil.copytree(os.path.join(gitrepo, ".git"), os.path.join(ngitrepo, ".git"))
+    options = []
+    for value in values + ["missing"]:
+        options.extend([value, "^" + value + "$", value[:2] + ".*"])
+    bad = []
+    for case in range(cases):
+        pattern = rng.choice(options)
+        args = ["config"]
+        if rng.random() < 0.5:
+            args.append("--fixed-value")
+        if rng.random() < 0.5:
+            args.append("--get-all")
+        else:
+            args.append("--get")
+        args += [key, pattern]
+        want = run(["git"] + args, gitrepo)
+        got = run([ngit] + args, ngitrepo)
+        if want != got:
+            bad.append((case, args, want, got))
+    for case, args, want, got in bad:
+        print("seed %d case %d: %r" % (seed, case, args))
+        for label, a, b in zip(("status", "stdout", "stderr"), want, got):
+            if a != b:
+                print("  %s git  %r" % (label, a if label == "status" else a[:300]))
+                print("  %s ngit %r" % (label, b if label == "status" else b[:300]))
+    if bad and keep:
+        print("kept", top)
+    else:
+        shutil.rmtree(top)
+    return len(bad)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("ngit")
+    ap.add_argument("--seeds", default="1")
+    ap.add_argument("--seconds", type=float, default=0)
+    ap.add_argument("--cases", type=int, default=20)
+    ap.add_argument("--keep", action="store_true")
+    a = ap.parse_args()
+    seeds = []
+    for part in a.seeds.split(","):
+        lo, _, hi = part.partition("-")
+        seeds.extend(range(int(lo), int(hi or lo) + 1))
+    if not seeds or a.cases < 1:
+        ap.error("at least one seed and one case are required")
+    ngit = os.path.abspath(a.ngit)
+    base, started, failures, count = os.getcwd(), time.time(), 0, 0
+    while count < len(seeds) or a.seconds:
+        if a.seconds and time.time() - started >= a.seconds:
+            break
+        seed = seeds[count] if count < len(seeds) else seeds[-1] + count - len(seeds) + 1
+        failures += one_seed(seed, ngit, base, a.keep, a.cases)
+        count += 1
+    print("%d seeds, %d cases, %d differences" % (count, count * a.cases, failures))
+    return 1 if failures or count == 0 else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
