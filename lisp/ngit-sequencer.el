@@ -52,6 +52,7 @@
     (exec "fatal: --exec requires the merge backend")
     (strategy "fatal: --strategy requires the merge backend")
     (strategy-option "fatal: -X requires the merge backend")
+    (root "fatal: --root without --onto requires the merge backend")
     (rebase-merges-config "fatal: apply options are incompatible with rebase.rebaseMerges.  Consider adding --no-rebase-merges")
     (rebase-merges "fatal: --rebase-merges requires the merge backend")
     (update-refs-option "fatal: --update-refs requires the merge backend")
@@ -59,7 +60,6 @@
     (autosquash-option "fatal: --autosquash requires the merge backend")
     (autosquash-config "fatal: apply options are incompatible with rebase.autoSquash.  Consider adding --no-autosquash")
     (reschedule "fatal: --reschedule-failed-exec requires the merge backend")
-    (root "fatal: --root without --onto requires the merge backend")
     (interactive "fatal: interactive rebase requires the merge backend")
     (ignore-date "fatal: --ignore-date requires the merge backend"))
   "Merge-backend features, in Git's incompatible-option diagnostic order.")
@@ -73,7 +73,8 @@
         (if apply-explicit
             (ngit--die-with
              128 "%s"
-             (if (or (and apply-option (memq (car rule) '(strategy strategy-option)))
+             (if (or (and apply-option
+                          (memq (car rule) '(empty keep-empty no-reapply strategy strategy-option)))
                      (eq (car rule) 'interactive))
                  "fatal: apply options and merge options cannot be used together"
                (cadr rule)))
