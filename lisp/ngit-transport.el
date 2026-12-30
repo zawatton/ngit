@@ -1198,7 +1198,9 @@ then lets a repository of another format go on."
          (ngit--commit-table (make-hash-table :test 'equal))
          (before (ngit-shallow-oids repo))
          (state (unless (or (and (null wants) (not ngit-tr--fetch-pack-trace))
-                            (and (not ngit-tr--clone) (not before) (not ngit-tr--refetch)
+                            (and (not ngit-tr--clone) (not ngit-tr--refetch)
+                                 ;; Legacy advertisements reveal whether the server is shallow.
+                                 (or (not before) (and (/= (nth 2 adv) 2) (not (nth 3 adv))))
                                  (not ngit-tr--fetch-pack-trace)
                                  (not (ngit-tr--deepening-p)) (ngit-tr--known-wants-p repo wants)))
                   ;; A refetch offers no haves, so the server sends everything.
