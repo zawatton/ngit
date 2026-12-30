@@ -731,12 +731,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                              (ngit-editor-cleanup-mode repo cleanup edit)) "whitespace"))
     (when (and strategy (not (member strategy '("octopus" "ours" "recursive" "resolve" "subtree" "ort"))))
       (ngit--die-with 1 "Could not find merge strategy '%s'.\nAvailable strategies are: octopus ours recursive resolve subtree." strategy))
-    ;; The ours strategy always records a merge commit, even when merge.ff
-    ;; is set to only; it ignores the fast-forward policy.
-    (when (and (equal strategy "ours") (eq ff 'only)) (setq ff 'no))
-    ;; An ours strategy always records a merge result, which takes precedence
-    ;; over merge.ff=only wherever it appears in the strategy list.
-    (when (and (member "ours" strategies) (eq ff 'only)) (setq ff 'no))
+    ;; Suppress fast-forwarding when the strategy list includes ours.
+    (when (member "ours" strategies) (setq ff 'no))
     ;; With an explicit octopus strategy followed by a fallback, even a
     ;; fast-forwardable single head must exercise the requested strategy list.
     (when (and (equal strategy "octopus") (cdr strategies)) (setq ff 'no))
@@ -1074,11 +1070,13 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
   (when (bound-and-true-p ngit-merge--stashed) (setq ngit-merge--stashed 'forwarded))
   (let ((ngit-convert-filter-revision (cons nil remote)))
     (ngit--switch-twoway repo ours theirs "merge"))
-  (unless quiet
-    (ngit--emit (if messages "Fast-forward (no commit created; -m option ignored)\n" "Fast-forward\n")))
-  (if squash
-      (ngit--merge-squash-message repo head remote)
-    (ngit-update-head repo remote head (ngit-ident repo "COMMITTER") (concat action ": Fast-forward")))
+  (let ((label (if messages "Fast-forward (no commit created; -m option ignored)"
+                 "Fast-forward")))
+    (unless quiet (ngit--emit label "\n"))
+    (if squash
+        (ngit--merge-squash-message repo head remote)
+      (ngit-update-head repo remote head (ngit-ident repo "COMMITTER")
+                        (concat action ": " label))))
   (when stat (ngit--merge-stat repo ours theirs))
   (if squash
       (ngit-ref-delete-state repo "AUTO_MERGE")
