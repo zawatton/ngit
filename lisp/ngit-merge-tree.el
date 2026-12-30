@@ -22,9 +22,6 @@
   "Whether to merge using trees without consulting the index.")
 (defvar ngit-merge-skip-conflict-tree nil
   "When non-nil, avoid materializing an unused conflicted merge tree.")
-(defvar ngit-merge-record-resolve-undo nil
-  "Record the input stages of clean content merges for the am fallback.")
-
 (defvar ngit-merge-index-only nil
   "Whether the caller needs an index but no final tree object.")
 (defvar ngit-merge-favor nil
@@ -318,7 +315,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                  (clean (nth 1 content)))
             (aset rec 4 (car content))
             (aset rec 5 (or (eq (aref rec 7) 'path-conflict) (not clean)))
-            (when (and ngit-merge-record-resolve-undo clean (not (aref rec 5)))
+            (when (and ngit-merge-recursive-order (zerop depth) clean (not (aref rec 5)))
               (push (ngit--resolve-undo-record path (vector nil b o th)) resolve-undo))
             (let ((progress (nth 2 content))
                   (conflict (unless clean
