@@ -126,6 +126,7 @@
 (defvar ngit-tr--fetch-pack-trace nil)
 (defvar ngit-tr--thin-pack t)
 (defvar ngit-tr--keep-received-pack nil)
+(defvar ngit-tr--fetch-keep nil)
 (defvar ngit-tr--uri-protocols nil)
 (declare-function ngit-pack-uris-install "ngit-pack-uris" (repo entries))
 (defvar ngit-tr--receive-pack-installer nil)
@@ -835,12 +836,16 @@ then lets a repository of another format go on."
     (dolist (record (ngit-pack--scan path nil repo))
       (ngit-write-object repo (symbol-name (aref record 6)) (aref record 7)))))
 
+(defun ngit-tr--fetch-unpack-limit (repo)
+  (unless (or ngit-tr--clone ngit-tr--promisor ngit-tr--filter
+              ngit-tr--keep-received-pack ngit-tr--fetch-keep)
+    (ngit-tr--unpack-limit repo)))
+
 (defun ngit-tr--small-fetch-p (repo path)
-  (when (and (not ngit-tr--clone) (not ngit-tr--promisor) (not ngit-tr--filter)
-             (not ngit-tr--keep-received-pack))
-    (let ((count (ngit-tr--pack-count path))
-          (limit (ngit-tr--unpack-limit repo)))
-      (and count (or (zerop limit) (< count limit))))))
+  (let ((limit (ngit-tr--fetch-unpack-limit repo)))
+    (when limit
+      (let ((count (ngit-tr--pack-count path)))
+        (and count (or (zerop limit) (< count limit)))))))
 
 (defun ngit-tr--install-pack (repo path &optional check)
   (let* ((dir (expand-file-name "objects/pack/" (ngit-repo-commondir repo)))
@@ -882,11 +887,11 @@ then lets a repository of another format go on."
                     (file-already-exists nil))
                   (condition-case nil
                       (ngit-rename-file idx final-index)
-                    (file-already-exists (ngit-delete-file idx)))
-                  (ngit-pack--write-reverse-index
-                   repo final-index nil (ngit-native-creation-mode #o444)))
+                    (file-already-exists (ngit-delete-file idx))))
               (ngit-rename-file path (concat base ".pack") t)
               (ngit-rename-file idx final-index t))
+            (ngit-pack--write-reverse-index repo final-index nil
+                                            (ngit-native-creation-mode #o444))
             (setq installed t)
             (when locked (setq ngit-tr--kept-pack (car indexed))))
         (when (and locked (not installed))
@@ -2572,14 +2577,15 @@ A tag that is only the source of a refspec is still followed, as in git."
                      (when no-write '("--no-write-fetch-head"))
                      (when porcelain '("--porcelain")))))
        (t
-        (let ((status
-               (ngit-tr--fetch-one
-                repo (or (and all (car remotes)) remote (ngit-tr--default-remote repo))
-                (ngit-tr--tag-refspecs specs t)
-                prune prune-tags tags no-tags quiet force append verbose dry-run
-                porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress prefetch
-                check-forced))
-              (top (ngit-repo-toplevel repo)))
+        (let* ((ngit-tr--fetch-keep keep)
+               (status
+                (ngit-tr--fetch-one
+                 repo (or (and all (car remotes)) remote (ngit-tr--default-remote repo))
+                 (ngit-tr--tag-refspecs specs t)
+                 prune prune-tags tags no-tags quiet force append verbose dry-run
+                 porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress prefetch
+                 check-forced))
+               (top (ngit-repo-toplevel repo)))
           (when (and (= status 0) ngit-tr--refetch auto-maintenance)
             (require 'ngit-maint)
             (condition-case failure
