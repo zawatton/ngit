@@ -3266,7 +3266,9 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
       (when (> sep 0)
         (if ngit-diff--zero (ngit-diff--emit-machine-record "\0")
           (ngit--emit "\n")))
-      (let* ((emit-one
+      (let* ((ngit-diff--patch-whitespace-diagnostics
+              (when (eq ngit--ld-merge 'remerge) (make-hash-table :test 'eq)))
+             (emit-one
               (lambda (c)
                 (if (or (/= (aref c 1) ?C) (ngit-diff--external repo (aref c 8)))
                     (ngit--emit-patch repo c ngit--ld-context ngit--ld-reverse)
@@ -3279,6 +3281,8 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
                                  (apply #'concat (nreverse ngit--out)))))
                     (ngit--emit (replace-regexp-in-string "^rename \\(from\\|to\\) " "copy \\1 " text))))))
              (texts (and (cdr changes)
+                         ;; Attribute diagnostics must be emitted in path order.
+                         (not ngit-diff--patch-whitespace-diagnostics)
                          (ngit-diff--parallel-texts
                           emit-one changes
                           (lambda () (ngit--prewarm-diff-attrs repo changes))))))

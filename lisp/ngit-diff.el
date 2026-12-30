@@ -241,6 +241,9 @@ and ASCII whitespace is removed from paths and text lines."
 
 (defvar ngit--attr-skip-index)
 (defvar ngit-diff-stat--index-attributes)
+(defvar ngit-attr-diagnostic-context)
+(defvar ngit-diff--patch-whitespace-diagnostics nil
+  "Separate attribute diagnostic context for text patch whitespace rules.")
 (defvar ngit-diff--abbrev-length nil
   "Diff-local object name width, or nil to use core.abbrev.")
 (defvar ngit-diff--full-index nil
@@ -843,16 +846,20 @@ numbers of the blank lines git flags at the end of the new file
          (hunks (and (not binary)
                      (not (and ngit-diff--irreversible-delete old-bin
                                (null new-bin) (null new-data)))
-                     (if (or ngit-diff--function-context
-                             (/= ngit-diff--inter-hunk-context 0))
-                         (progn
-                           (require 'ngit-diff-context)
-                           (ngit-xdiff--emit-with-context
-                            old new ctx ngit-diff--inter-hunk-context
-                            ngit-diff--function-context))
-                       (if rewrite-score
-                           (ngit--rewrite-hunks old new)
-                         (ngit-xdiff-unified old new ctx)))))
+                     (progn
+                       (when (and ngit-diff--patch-whitespace-diagnostics (not (equal old new)))
+                         (let ((ngit-attr-diagnostic-context ngit-diff--patch-whitespace-diagnostics))
+                           (ngit-attrs repo path-b nil)))
+                       (if (or ngit-diff--function-context
+                               (/= ngit-diff--inter-hunk-context 0))
+                           (progn
+                             (require 'ngit-diff-context)
+                             (ngit-xdiff--emit-with-context
+                              old new ctx ngit-diff--inter-hunk-context
+                              ngit-diff--function-context))
+                         (if rewrite-score
+                             (ngit--rewrite-hunks old new)
+                           (ngit-xdiff-unified old new ctx))))))
          (hunks (if (and hunks
                          (or ngit-diff--word-diff-mode ngit-diff--color-moved-mode))
                     (progn (require 'ngit-diff-options)
