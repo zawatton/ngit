@@ -23,20 +23,6 @@ Git lists the refs of a bundle last first, without symrefs."
       (push (list (car ref) (cadr ref) nil nil) refs))
     (list refs nil 2)))
 
-(defun ngit-clone-bundle--missing-object (repo wants)
-  "Report the first object a filtered bundle left out below WANTS."
-  (let ((seen (make-hash-table :test 'equal)) missing)
-    (while (and wants (not missing))
-      (let ((oid (pop wants)))
-        (unless (gethash oid seen)
-          (puthash oid t seen)
-          (if (not (ngit-object-exists-p repo (ngit-unhex oid)))
-              (setq missing oid)
-            (let ((object (ngit-read-object repo (ngit-unhex oid))))
-              (unless (eq (car object) 'blob)
-                (setq wants (append (mapcar #'cdr (ngit-object-links object)) wants))))))))
-    missing))
-
 (defun ngit-clone-bundle-receive (repo conn wants &optional check)
   "Unbundle CONN into REPO unless every object in WANTS is already there."
   (when ngit-tr--depth
@@ -50,10 +36,10 @@ Git lists the refs of a bundle last first, without symrefs."
                    (ngit-bundle-install repo (aref conn 1) header check))
         (ngit--die-with 1 ""))
       (when (ngit-bundle-filter header)
-        (let ((missing (ngit-clone-bundle--missing-object repo (delq nil (copy-sequence wants)))))
+        (let ((missing (ngit-object-missing-edge repo wants)))
           (when missing
-            (ngit--die-with 1 "fatal: missing blob object '%s'\nerror: %s did not send all necessary objects\n"
-                            missing (aref conn 3))))))))
+            (ngit--die-with 1 "fatal: missing %s object '%s'\nerror: %s did not send all necessary objects\n"
+                            (or (car missing) 'blob) (cdr missing) (aref conn 3))))))))
 
 (defun ngit-clone-bundle-default-head (repo)
   "Return the branch a clone of a bundle without HEAD starts on, with git's hint."

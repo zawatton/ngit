@@ -80,6 +80,27 @@ Gitlinks point into another repository and are not graph edges here."
         (when hex (push (cons (and kind (intern kind)) hex) out)))))
     (nreverse out)))
 
+(defun ngit-object-missing-edge (repo roots)
+  "Find the first missing (TYPE . HEX) edge below ROOTS in REPO."
+  (let ((pending (mapcar (lambda (oid) (cons nil oid)) (delq nil (copy-sequence roots))))
+        (seen (make-hash-table :test 'equal))
+        missing)
+    (while (and pending (not missing))
+      (let* ((edge (pop pending))
+             (oid (cdr edge))
+             (bin (ngit-unhex oid)))
+        (unless (gethash oid seen)
+          (puthash oid t seen)
+          (if (not (ngit-object-exists-p repo bin))
+              (setq missing edge)
+            (unless (eq (car edge) 'blob)
+              (let* ((object (ngit-read-object repo bin))
+                     (links (ngit-object-links object)))
+                (when (and (eq (car object) 'commit) (ngit-shallow-p repo oid))
+                  (setq links (seq-remove (lambda (link) (eq (car link) 'commit)) links)))
+                (setq pending (nconc links pending))))))))
+    missing))
+
 (defun ngit-pack-loose-oids (repo &optional unordered)
   "Return loose object names in REPO; UNORDERED uses Git traversal order."
   (let* ((dir (ngit--objects-dir repo))

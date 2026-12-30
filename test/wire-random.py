@@ -226,6 +226,44 @@ def remote_helper_case(seed, ngit, git, home):
     return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
 
 
+def filtered_fetch_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    url = "file://" + os.path.join(root, "repo.git")
+    mode = rng.choice(["fetch", "dry-run", "missing-ref", "unsupported", "missing-repo",
+                       "refmap", "existing", "no-op", "raw-url", "raw-path", "unknown-remote"])
+    upstream = os.path.join(root, "repo.git")
+    if mode not in ("unsupported",):
+        run([git, "-C", upstream, "config", "uploadpack.allowFilter", "true"], env).check_returncode()
+    args = ["fetch", "--filter=blob:none"]
+    if mode == "dry-run":
+        args.append("--dry-run")
+    if mode == "refmap":
+        args.append("--refmap=")
+    args.append({"raw-url": url, "raw-path": upstream, "unknown-remote": "not-configured"}.get(mode, "origin"))
+    if mode == "missing-ref":
+        args.append("no-such-ref")
+    states = []
+    for executable, name in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        repo = os.path.join(root, name)
+        address = os.path.join(root, "nonexistent") if mode == "missing-repo" else url
+        run([git, "-C", repo, "remote", "add", "origin", address], env).check_returncode()
+        if mode == "existing":
+            run([git, "-C", repo, "fetch", "--quiet", "--filter=blob:limit=1", "origin"], env).check_returncode()
+        if mode == "no-op":
+            run([git, "-C", repo, "fetch", "--quiet", "origin"], env).check_returncode()
+        result = run([executable, *args], env, cwd=repo)
+        config = run([git, "-C", repo, "config", "--local", "--list"], env)
+        inventory = run([git, "-C", repo, "cat-file", "--batch-all-objects", "--batch-check"], env)
+        snapshot = directory_snapshot(repo)
+        states.append((result.returncode, result.stdout, result.stderr,
+                       config.stdout, inventory.stdout, snapshot))
+    expected, actual = states
+    return (expected == actual,
+            f"filtered fetch case={mode} Git={expected[:3]!r} ngit={actual[:3]!r} "
+            f"config_equal={expected[3] == actual[3]} objects_equal={expected[4] == actual[4]} "
+            f"files_equal={expected[5] == actual[5]}", "fetch-filter-registration")
+
+
 def remote_helper_preflight_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     helper = rng.choice(["ext", "fd"])
@@ -550,6 +588,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 41 == 0:
+            return filtered_fetch_case(root, rng, ngit, git, home)
         if seed % 37 == 0:
             return remote_helper_preflight_case(root, rng, ngit, git, home)
         if seed % 31 == 0:

@@ -150,15 +150,16 @@ One of these may be missing: the promisor remote can send it again."
 
 (defun ngit-promisor-config (remote spec)
   "Return the settings that make REMOTE a promisor remote filtered by SPEC."
-  (let ((settings (list (cons (concat "remote." remote ".promisor") "true")
-                        (cons (concat "remote." remote ".partialclonefilter") spec))))
-    ;; An absolute path can be written as a subsection, but each setting
-    ;; is rejected when Git tries to register it as a promisor remote.
-    (when (string-prefix-p "/" remote)
-      (dolist (_ settings)
+  (list (cons (concat "remote." remote ".promisor") "true")
+        (cons (concat "remote." remote ".partialclonefilter") spec)))
+
+(defun ngit-promisor-warn-invalid-name (repo remote)
+  "Warn about configured promisor REMOTE if its name is an absolute path."
+  (when (string-prefix-p "/" remote)
+    (dolist (key '("promisor" "partialclonefilter"))
+      (when (ngit-config-get repo (concat "remote." remote "." key))
         (ngit-native-write-stderr
-         (format "warning: promisor remote name cannot begin with '/': %s\n" remote))))
-    settings))
+         (format "warning: promisor remote name cannot begin with '/': %s\n" remote))))))
 
 (defun ngit-promisor-sought (refs)
   "Return the text of a .promisor file for the sought REFS, (NAME . OID)."

@@ -2448,7 +2448,8 @@ A tag that is only the source of a refspec is still followed, as in git."
       (when new-filter
         (require 'ngit-promisor)
         (ngit-config-set repo "core.repositoryformatversion" "1")
-        (ngit-config-set-batch repo (ngit-promisor-config remote new-filter)))
+        (ngit-config-set-batch repo (ngit-promisor-config remote new-filter))
+        (ngit-promisor-warn-invalid-name repo remote))
       (unless (or tags no-tags)
         (let ((tagopt (ngit-config-get repo (concat "remote." remote ".tagOpt"))))
           (setq no-tags (equal tagopt "--no-tags") tags (equal tagopt "--tags"))))
@@ -2563,6 +2564,12 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (ngit-tr--finish-write conn)
                 (unless (= 0 (ngit-tr--close conn))
                   (ngit--die-with 1 "error: remote transport failed"))))
+            (when (and new-filter (string-prefix-p "/" remote) mapping (not dry-run))
+              (let ((missing (ngit-object-missing-edge repo wants)))
+                (when missing
+                  (ngit-promisor-warn-invalid-name repo remote)
+                  (ngit--die-with 1 "fatal: missing %s object '%s'\nerror: %s did not send all necessary objects"
+                                  (or (car missing) 'blob) (cdr missing) (ngit-tr--display-url url)))))
             ;; git walks every ref to check what it received, and stops at
             ;; one that names nothing, before any ref is updated.
             (when (and mapping (not dry-run))
