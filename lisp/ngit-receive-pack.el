@@ -482,14 +482,19 @@ the type of the entry's mode, or when it is a received blob of TYPES."
 
 (defun ngit-receive--stage-loose (repo checked quarantine types)
   "Write the verified, new objects to QUARANTINE as loose objects."
-  (let ((loose (copy-sequence repo)))
-    (aset loose 5 (file-name-as-directory quarantine))
+  (let ((loose (copy-sequence repo))
+        (store (file-name-as-directory quarantine)))
+    (aset loose 5 store)
     (aset loose 3 nil)
-    (maphash (lambda (oid _type)
-               (unless (ngit-object-exists-p repo oid)
-                 (let ((object (ngit-read-object checked oid)))
-                   (ngit-write-object loose (symbol-name (car object)) (cdr object)))))
-             types)))
+    ;; REPO handles existing objects. The writer needs only quarantine files.
+    (puthash store nil ngit--alternate-stores)
+    (unwind-protect
+        (maphash (lambda (oid _type)
+                   (unless (ngit-object-exists-p repo oid)
+                     (let ((object (ngit-read-object checked oid)))
+                       (ngit-write-object loose (symbol-name (car object)) (cdr object)))))
+                 types)
+      (ngit--forget-alternates loose))))
 
 (defvar ngit-receive--incoming-shallow nil)
 (defvar ngit-receive--shallow-by-ref nil)
