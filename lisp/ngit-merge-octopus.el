@@ -20,6 +20,18 @@
   "Paths whose content the script merged and wrote to the work tree.
 In a sparse checkout git leaves them there whatever the patterns say.")
 
+(defvar ngit-octopus-standalone nil
+  "Whether the octopus helper was invoked directly.")
+
+(defun ngit-octopus--require-toplevel (repo)
+  (let ((top (ngit-repo-toplevel repo)))
+    (when (and top
+               (not (equal (file-name-as-directory (file-truename top))
+                           (file-name-as-directory (file-truename default-directory)))))
+      (ngit-native-write-stderr
+       "You need to run this command from the toplevel of the working tree.\n")
+      (ngit--die-with 1 ""))))
+
 (defvar ngit-octopus-resolve-helper nil
   "Non-nil when running the standalone merge-resolve strategy helper.")
 (defvar ngit-octopus-no-conflict-object nil
@@ -590,20 +602,22 @@ RESOLVE-TREES can supply the current and incoming tree for a sequencer pick."
      (when failed
        (ngit--emit "Automated merge did not work.\nShould not be doing an octopus.\n")
        (throw 'ngit-octopus 2))
-     (let ((common (unless ngit-octopus-resolve-helper
+     (let ((common (when (and remote (not ngit-octopus-resolve-helper))
                      (mapcar (lambda (c) (ngit--c-hex c))
                              (ngit-merge-bases repo (ngit-commit remote)
                                                (mapcar #'ngit-commit tips))))))
        (cond
         ((and (not common) (not ngit-octopus-resolve-helper))
+         (unless remote
+           (ngit-native-write-stderr (format "fatal: Not a valid object name %s\n" name)))
          (ngit-native-write-stderr (format "Unable to find common commit with %s\n" name))
-         (throw 'ngit-octopus 2))
-        ((member remote common) (ngit--emit "Already up to date with " name "\n"))
+         (throw 'ngit-octopus (if ngit-octopus-standalone 'no-common-base 2)))
         ((and ff (equal common tips))
          (ngit--emit "Fast-forwarding to: " name "\n")
          (setq table (funcall tables remote) tips (list remote))
          (ngit-octopus--check repo index original table nil)
          (setq ngit-octopus--written nil))
+        ((member remote common) (ngit--emit "Already up to date with " name "\n"))
         (t
          (setq ff nil)
              (if ngit-octopus-resolve-helper
@@ -686,6 +700,7 @@ When CLEAN-ONLY is non-nil, leave conflicts uninstalled."
       (setq result (catch 'ngit-octopus (ngit-octopus--run repo head remotes names base-trees)))
       (cond
        ((eq result 2) (cons 2 nil))
+       ((eq result 'no-common-base) (cons 1 nil))
        ((and clean-only (= (car result) 1)) (cons 1 nil))
        (t
         (pcase-let* ((`(,status ,table ,unmerged ,image ,conflicts) result)
