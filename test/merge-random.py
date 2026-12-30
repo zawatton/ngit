@@ -158,6 +158,20 @@ def compare(ngit, template, root, seed, case, rng):
         expected = run(["git", *args], gitrepo, env)
         actual = run([ngit, *args], ngitrepo, env)
         return compare_result("rerere help-all", args, expected, actual, gitrepo, ngitrepo)
+    if rng.random() < 0.06:
+        path = rng.choice(["f", "space name", "utf8-é", "sub/file"])
+        blobs = [git(gitrepo, "rev-parse", tree + ":" + path)[1].strip().decode("ascii")
+                 for tree in ("main", "main^", "side")]
+        args = ["merge-file", "--object-id"]
+        if rng.getrandbits(1):
+            args.append("-p")
+        favor = rng.choice([None, "--ours", "--theirs", "--union"])
+        if favor:
+            args.append(favor)
+        args += blobs
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("merge-file object ID", args, expected, actual, gitrepo, ngitrepo)
     if rng.random() < 0.18:
         base = git(gitrepo, "rev-parse", "main^")[1].strip().decode("ascii")
         side = git(gitrepo, "rev-parse", "side")[1].strip().decode("ascii")
