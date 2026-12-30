@@ -924,13 +924,13 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                           "hint: Diverging branches can't be fast-forwarded, you need to either:\nhint:\nhint: \tgit merge --no-ff\nhint:\nhint: or:\nhint:\nhint: \tgit rebase\nhint:\nhint: Disable this message with \"git config advice.diverging false\"\n" "")
                       "fatal: Not possible to fast-forward, aborting.")))
          (t
+          (ngit-ident repo "COMMITTER")
+          (unless no-commit (ngit-ident repo "AUTHOR"))
+          (ngit--merge-autostash repo)
           (when (and (cdr strategies) (or (null head) (not (equal head remote))))
             (ngit--emit "Trying merge strategy " strategy "...\n"))
           (when (and (member strategy '("recursive" "subtree")) (>= verbosity 5))
             (ngit-merge--recursive-verbose repo head name bases))
-          (ngit-ident repo "COMMITTER")
-          (unless no-commit (ngit-ident repo "AUTHOR"))
-          (ngit--merge-autostash repo)
           (let ((staged (ngit-diff-tree-index repo ours)))
             (setq snapshot (ngit--merge-save-state repo head ours staged))
             (when staged
