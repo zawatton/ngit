@@ -379,7 +379,7 @@ malformed known flags signal Git's parse-options diagnostic and status."
             (format "error: option `%s' takes no value"
                     (substring name 2)))
            (known nil)
-           ((equal command "cherry-pick") "")
+           ((member command '("cherry-pick" "revert")) "")
            ((null format) "")
            ((member command '("diff" "diff --no-index" "blame"))
             (apply #'format format args))

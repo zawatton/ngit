@@ -772,8 +772,8 @@ when the command fails before committing; return 2."
     (ngit-merge-strategy-check action (plist-get opts :strategy))))
 
 (defun ngit-seq-command (repo args action)
-  (when (and (equal action "cherry-pick") (equal args '("-h")))
-    (ngit--option-help "cherry-pick"))
+  (when (equal args '("-h"))
+    (ngit--option-help action))
   (let ((opts nil) (control nil) (revisions nil)
         (pick (equal action "cherry-pick"))
         (empty nil) (reference 'config) (cleanup nil) (sign-option nil) (sign-key nil))
@@ -837,10 +837,8 @@ when the command fails before committing; return 2."
          ((ngit--option-stop-p arg) (setq revisions (append (reverse args) revisions) args nil))
          ((equal arg "-") (push arg revisions))
          ((string-prefix-p "-" arg)
-          (if pick
-              (or (ngit--option-error action arg nil)
-                  (ngit--die "ngit: %s: unsupported argument %s" action arg))
-            (ngit--die "ngit: %s: unsupported argument %s" action arg)))
+          (or (ngit--option-error action arg nil)
+              (ngit--die "ngit: %s: unsupported argument %s" action arg)))
          (t (push arg revisions)))))
     (when empty
       (setq opts (plist-put opts :drop (equal empty "drop")))
