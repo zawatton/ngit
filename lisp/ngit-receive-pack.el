@@ -82,12 +82,16 @@
         (unless (and end sig payload signature command-lines)
           (ngit--die "fatal: malformed push certificate"))
         (require 'ngit-verify-sign)
-        (let* ((verified
-                (if (and (equal (ngit-config-get repo "gpg.format") "ssh")
-                         (not (let ((allowed (ngit-config-get repo
-                                                             "gpg.ssh.allowedSignersFile")))
-                                    (and allowed (file-exists-p allowed)))))
-                    '(1 "" "" nil)
+        (let* ((allowed (ngit-config-get repo "gpg.ssh.allowedSignersFile"))
+               (missing-ssh-allowed
+                (and (equal (ngit-config-get repo "gpg.format") "ssh")
+                     (not (and allowed (file-exists-p allowed)))))
+               (verified
+                (if missing-ssh-allowed
+                    (progn
+                      (ngit-native-write-stderr
+                       "error: gpg.ssh.allowedSignersFile needs to be configured and exist for ssh signature verification\n")
+                      '(1 "" "" nil))
                   (ngit-sign--verify-gpg repo payload signature nil nil t)))
                (status (car verified))
                (status-text (concat (or (nth 1 verified) "")

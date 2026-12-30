@@ -84,7 +84,6 @@
          (env (ngit-hook--env-apply process-environment
                                     (ngit-hook--repository-env repo)))
          (status nil) (out "") (err "") (principal-error ""))
-    (unless allowed (ngit--die "error: gpg.ssh.allowedSignersFile is not configured"))
     (unwind-protect
         (progn
           (ngit-write-file sigpath signature)
@@ -158,7 +157,8 @@
                               "sig_find_principals: sshsig_find_principal: No such file or directory\r\n"
                               "No principal matched.\n")))
           (when (and effective-allowed (not principal))
-            (setq err (concat err "No principal matched.\n")))
+            (unless (string-match-p "No principal matched" (concat out err))
+              (setq err (concat err "No principal matched.\n"))))
           (when (and revoked (not (file-exists-p revoked)))
             (setq out
                   (concat (format "warning: ssh signing revocation file configured but not found: %s\n"
