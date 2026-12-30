@@ -408,6 +408,33 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def fetch_prune_failure_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    address = "file://" + os.path.join(root, "repo.git")
+    protocol = rng.choice(["0", "1", "2"])
+    mode = rng.choice([[], ["--atomic"], ["--dry-run"], ["--porcelain"], ["--quiet"]])
+    invalid = rng.choice([True, False])
+    args = ["-c", f"protocol.version={protocol}", "fetch", "--prune", "--prune-tags", *mode]
+    if invalid:
+        args.append("--shallow-exclude=missing")
+    states = []
+    for executable, name in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        repo = os.path.join(root, name)
+        run([git, "-C", repo, "remote", "add", "origin", address], env).check_returncode()
+        run([git, "-C", repo, "fetch", "--quiet", "--no-tags", "origin"], env).check_returncode()
+        run([git, "-C", repo, "tag", "stale", "FETCH_HEAD"], env).check_returncode()
+        result = run([executable, *args, "origin"], env, cwd=repo)
+        objects = run([git, "-C", repo, "cat-file", "--batch-all-objects", "--batch-check"], env)
+        objects.check_returncode()
+        states.append((result.returncode, result.stdout, result.stderr, directory_snapshot(repo),
+                       objects.stdout))
+    expected, actual = states
+    return (expected == actual,
+            f"fetch prune {args!r}: Git={expected[:3]!r} ngit={actual[:3]!r} "
+            f"files_equal={expected[3] == actual[3]} objects_equal={expected[4] == actual[4]}",
+            "fetch-prune-failure")
+
+
 def fetch_pack_unmatched_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     repo = os.path.join(root, "ref-fetch")
@@ -1204,6 +1231,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 151 == 0:
+            return fetch_prune_failure_case(root, rng, ngit, git, home)
         if seed % 149 == 0:
             return fetch_stdin_case(root, branch, rng, ngit, git, home)
         if seed % 139 == 0:
