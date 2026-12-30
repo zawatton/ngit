@@ -1985,8 +1985,10 @@ then lets a repository of another format go on."
             ;; hooks after a failed transport.
             (when conn
               ;; A legacy server waits for wants after its advertisement.
+              ;; HTTP has no open request there.
               (when (and (/= (nth 2 adv) 2) (or copied (null wants))
-                         (not (ngit-tr--inline-p conn)))
+                         (not (ngit-tr--inline-p conn))
+                         (not (and (fboundp 'ngit-http-p) (ngit-http-p conn))))
                 (ngit-transport-write conn "0000"))
               (ngit-tr--finish-write conn)
               (let ((status (ngit-tr--close conn)))
