@@ -383,9 +383,9 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
     (ptr-write-u8 addr (length bytes) 0)
     addr))
 
-(defun ngit-merge-file--read (path)
+(defun ngit-merge-file--read (path &optional display-name)
   "Read PATH as read_mmfile does, with its Git error messages."
-  (let ((addr (ngit-merge-file--path path)) size mode)
+  (let ((addr (ngit-merge-file--path path)) (shown (or display-name path)) size mode)
     (ngit-native--with-memory (statbuf 144)
       (let* ((stat (nl-ffi-memory-address statbuf))
              (rc (if (ngit-windows-p)
@@ -393,7 +393,7 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
                    (syscall-direct 4 addr stat 0 0 0 0))))
         (when (< rc 0)
           (ngit--die-with 255 "error: Could not stat %s: %s"
-                          path (ngit-merge-file--errno (- rc))))
+                          shown (ngit-merge-file--errno (- rc))))
         (setq size (ptr-read-u64 stat 48) mode (ptr-read-u32 stat 24))))
     (when (= (logand mode #o170000) #o040000)
       (ngit--die-with 255 "error: Could not open %s: Is a directory" path))
@@ -407,8 +407,24 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
       (unless (= (length text) size)
         (ngit--die-with 255 "error: Could not read %s" path))
       (when (string-search "\0" (if (> size 8000) (substring text 0 8000) text))
-        (ngit--die-with 255 "error: Cannot merge binary files: %s" path))
+          (ngit--die-with 255 "error: Cannot merge binary files: %s" shown))
       text)))
+
+(defun ngit-merge-file--display-path (repo path)
+  "Return PATH as a top-relative diagnostic name in REPO."
+  (if (and repo (ngit-repo-toplevel repo) (not (file-name-absolute-p path)))
+      (file-relative-name (expand-file-name path)
+                          (file-name-as-directory (ngit-repo-toplevel repo)))
+    path))
+
+(defun ngit-merge-file--read-object (repo name)
+  "Read the blob named by NAME in REPO for --object-id mode."
+  (require 'ngit-cat-file)
+  (let* ((hex (ngit-cat-file--follow repo name))
+         (object (and hex (ngit-read-object repo (ngit-unhex hex)))))
+    (unless (and object (eq (car object) 'blob))
+      (ngit--die-with 255 "error: object '%s' does not exist" name))
+    (cdr object)))
 
 (defun ngit-merge-file--write (path text &optional stdout)
   "Write TEXT to PATH or STDOUT, checking write and close errors."
@@ -442,7 +458,8 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
 ;;;###autoload
 (defun ngit-cmd-merge-file (repo args)
   "Run merge-file with ARGS; REPO is optional for this standalone command."
-  (let ((style (and repo (ngit-config-get repo "merge.conflictstyle")))
+    (let ((style (and repo (ngit-config-get repo "merge.conflictstyle")))
+        (algorithm nil) (object-id nil)
         (favor 'none) (marker 7) (labels nil) (paths nil)
         (stdout nil) (quiet nil) (end-options nil))
     (when (and style (not (member style '("merge" "diff3" "zdiff3"))))
@@ -465,12 +482,11 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
                  (neg (string-prefix-p "no-" name))
                  (key (if neg (substring name 3) name))
                  (options '("stdout" "diff3" "zdiff3" "ours" "theirs"
-                            "union" "marker-size" "quiet"))
+                            "union" "marker-size" "quiet" "object-id" "diff-algorithm"))
                  (matches nil))
             (if (member key options)
                 (setq matches (list key))
-              (dolist (option (append options (if neg '("object-id")
-                                               '("object-id" "diff-algorithm"))))
+              (dolist (option options)
                 (when (string-prefix-p key option) (push option matches))))
             (when (> (length matches) 1)
               ;; parse-options sends the usage for ambiguity to stdout.
@@ -487,12 +503,19 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
             (unless (= (length matches) 1)
               (ngit-merge-file--usage-error (format "unknown option `%s'" (substring arg 2))))
             (setq key (car matches))
-            (when (member key '("object-id" "diff-algorithm"))
-              (ngit-merge-file--usage-error (format "unknown option `%s'" (substring arg 2))))
             (setq name (concat (if neg "no-" "") key))
-            (when (and value (or neg (not (string= key "marker-size"))))
+            (when (and value (or neg (not (member key '("marker-size" "diff-algorithm")))))
               (ngit--die-with 129 "error: option `%s' takes no value" name))
             (cond
+             ((string= key "object-id") (setq object-id (not neg) stdout (not neg)))
+             ((string= key "diff-algorithm")
+              (when neg (ngit--die-with 129 "error: option `%s' takes no value" name))
+              (unless value
+                (unless args (ngit--die-with 129 "error: option `%s' requires a value" name))
+                (setq value (pop args)))
+              (unless (member value '("myers" "default" "minimal" "patience" "histogram"))
+                (ngit--die-with 129 "error: unknown diff algorithm '%s'" value))
+              (setq algorithm (unless (member value '("myers" "default")) (intern value))))
              ((string= key "marker-size")
               (if neg
                   (setq marker 0)
@@ -532,9 +555,16 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
     (setq paths (nreverse paths) labels (nreverse labels))
     (unless (= (length paths) 3) (ngit-merge-file--usage-error))
     (condition-case err
-        (let* ((ours (ngit-merge-file--read (nth 0 paths)))
-               (base (ngit-merge-file--read (nth 1 paths)))
-               (theirs (ngit-merge-file--read (nth 2 paths)))
+        (let* ((ngit-xdiff-algorithm algorithm)
+               (ours (if object-id (ngit-merge-file--read-object repo (nth 0 paths))
+                       (ngit-merge-file--read (nth 0 paths)
+                                              (ngit-merge-file--display-path repo (nth 0 paths)))))
+               (base (if object-id (ngit-merge-file--read-object repo (nth 1 paths))
+                       (ngit-merge-file--read (nth 1 paths)
+                                              (ngit-merge-file--display-path repo (nth 1 paths)))))
+               (theirs (if object-id (ngit-merge-file--read-object repo (nth 2 paths))
+                         (ngit-merge-file--read (nth 2 paths)
+                                                (ngit-merge-file--display-path repo (nth 2 paths)))))
                (result (ngit-merge-file
                         base ours theirs
                         :labels (list (or (nth 1 labels) (nth 1 paths))
