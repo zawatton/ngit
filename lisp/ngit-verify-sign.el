@@ -126,6 +126,13 @@
 (defun ngit-sign--verify-gpg (repo payload signature raw show-errors &optional details)
   "Verify SIGNATURE over PAYLOAD in REPO and return the gpg exit status.
 When RAW is non-nil, emit the machine status to stderr."
+  (let ((minimum (ngit-config-get repo "gpg.minTrustLevel")))
+    (when (and minimum
+               (not (member (downcase minimum)
+                            '("never" "marginal" "fully" "ultimate"))))
+      (ngit--die-with 128
+                      (format "error: invalid value for 'gpg.mintrustlevel': '%s'\n"
+                              minimum))))
   (if (equal (ngit-config-get repo "gpg.format") "ssh")
       (ngit-sign--verify-ssh repo payload signature (or show-errors raw) details)
     (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
@@ -141,7 +148,7 @@ When RAW is non-nil, emit the machine status to stderr."
          (command (list "/bin/sh" "-c"
                         "out=$1; err=$2; sig=$3; shift 3; exec \"$@\" >\"$out\" 2>\"$err\""
                         "ngit-verify" statuspath errorpath sigpath program
-                        "--status-fd=1" "--verify" sigpath "-"))
+                        "--keyid-format=long" "--status-fd=1" "--verify" sigpath "-"))
          (status nil) (status-text "") (error-text ""))
     (unwind-protect
         (progn
@@ -244,17 +251,18 @@ When RAW is non-nil, emit the machine status to stderr."
 (defun ngit-sign--verify-object (repo name kind verbose raw format)
   "Verify signed object NAME of KIND, optionally printing contents and RAW status."
   (let* ((hex (or (ngit-rev-try repo name)
-                  (ngit--die "error: object '%s' not found" name)))
+                  (ngit--die-with
+                   1 (format "error: %s '%s' not found."
+                             (if (eq kind 'commit) "commit" "tag") name))))
          (object (ngit-rev-read repo hex))
          (expected (if (eq kind 'commit) 'commit 'tag)))
     (unless (eq (car object) expected)
-      (ngit--die "error: object '%s' is a %s, not a %s" name (car object) expected))
+      (ngit--die-with 1 (format "error: object '%s' is a %s, not a %s"
+                                name (car object) expected)))
     (let* ((data (cdr object))
            (parts (if (eq kind 'commit) (ngit-sign--commit-parts data)
                     (ngit-sign--tag-parts data))))
       (unless parts
-        (ngit-native-write-stderr
-         (format "error: no signature found\n"))
         (ngit--die-with 1 ""))
       (let ((status (ngit-sign--verify-gpg
                      repo (car parts) (cadr parts) raw (and (not raw) (not format)))))
@@ -267,9 +275,12 @@ When RAW is non-nil, emit the machine status to stderr."
          (verbose (ngit--emit (car parts))))
         status))))
 
-(defun ngit-sign--verify-command (repo args kind)
+(defun ngit-sign--verify-command (repo args kind &optional tag-command)
   "Verify objects in ARGS as KIND."
-  (let ((raw nil) (verbose nil) (format nil) (names nil) (command (if (eq kind 'commit) "verify-commit" "verify-tag")))
+  (let ((raw nil) (verbose nil) (format nil) (names nil)
+        (command (cond (tag-command "tag")
+                       ((eq kind 'commit) "verify-commit")
+                       (t "verify-tag"))))
     (while args
       (let ((arg (pop args)))
         (cond

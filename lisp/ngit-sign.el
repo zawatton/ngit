@@ -11,14 +11,10 @@
 
 (defun ngit-sign--failure (status-text &optional kind)
   "Report a signing failure using the captured signer STATUS-TEXT."
-  (let (lines diagnostic)
-    (dolist (line (split-string status-text "\n" t))
-      (unless (string-prefix-p "[GNUPG:] " line) (push line lines)))
-    (setq diagnostic (mapconcat #'identity (nreverse lines) "\n"))
     (ngit-native-write-stderr "error: gpg failed to sign the data:\n")
-    (ngit-native-write-stderr (if (string-empty-p diagnostic)
+    (ngit-native-write-stderr (if (string-empty-p status-text)
                                   "(no gpg output)\n"
-                                (concat diagnostic "\n")))
+                                (concat (string-trim-right status-text "\n") "\n")))
       (ngit-native-write-stderr "\n")
       (cond ((eq kind 'commit-tree) (ngit--die-with 1 ""))
             ((eq kind 'tag)
@@ -34,7 +30,7 @@
                         (fboundp 'ngit-rebase-reschedule-hint))
                (ngit-rebase-reschedule-hint ngit-sign--rebase-line))
              (ngit--die-with 1 ""))
-            (t (ngit--die-with 128 "fatal: failed to write commit object")))))
+            (t (ngit--die-with 128 "fatal: failed to write commit object"))))
 
 (defun ngit-sign--ssh-default-key (repo)
   "Run REPO's SSH default key command and return a temporary key path."
@@ -64,6 +60,13 @@
 (defun ngit-sign--gpg (repo payload &optional key kind)
   "Return an OpenPGP detached signature of PAYLOAD, or signal on failure.
 KEY overrides user.signingKey in REPO."
+  (let ((minimum (ngit-config-get repo "gpg.minTrustLevel")))
+    (when (and minimum
+               (not (member (downcase minimum)
+                            '("never" "marginal" "fully" "ultimate"))))
+      (ngit--die-with 128
+                      (format "error: invalid value for 'gpg.mintrustlevel': '%s'\n"
+                              minimum))))
   (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
          (program (or (ngit-config-get repo (concat "gpg." format ".program"))
                       (and (equal format "openpgp")

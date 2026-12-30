@@ -541,7 +541,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
       (require 'ngit-verify-sign)
       (ngit-sign--verify-command
        repo (append (list "--verbose") (and format (list (concat "--format=" format))) names)
-       'tag))
+       'tag t))
      (t (ngit--tag-create repo names annotate given message file force cleanup edit create-reflog
                           trailers sign-option sign-key)))))
 
