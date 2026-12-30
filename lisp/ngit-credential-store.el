@@ -35,15 +35,12 @@
             (if (and path (not (equal path "")))
                 (concat "/" (ngit-credential-store--encode path t)) ""))))
 
-(defun ngit-credential-store--default-file ()
-  "Return the first default credential file path."
-  (let ((xdg (getenv "XDG_CONFIG_HOME")) (home (getenv "HOME")))
-    (let ((home-file (expand-file-name ".git-credentials" home))
-          (xdg-file (and xdg (not (equal xdg ""))
-                         (expand-file-name "git/credentials" xdg))))
-      (cond ((file-exists-p home-file) home-file)
-            ((and xdg-file (file-exists-p xdg-file)) xdg-file)
-            (t home-file)))))
+(defun ngit-credential-store--default-files ()
+  (let* ((home (or (getenv "HOME") "~"))
+         (xdg (getenv "XDG_CONFIG_HOME"))
+         (base (if (and xdg (not (equal xdg ""))) xdg (expand-file-name ".config" home))))
+    (list (expand-file-name ".git-credentials" home)
+          (expand-file-name "git/credentials" base))))
 
 (defun ngit-credential-store--parse-url (line)
   "Parse one stored LINE, returning nil for malformed entries."
@@ -57,12 +54,10 @@
 
 (defun ngit-credential-store--matches-p (stored request)
   "Return non-nil when STORED matches requested credential fields REQUEST."
-  (and (equal (cdr (assoc "protocol" stored)) (cdr (assoc "protocol" request)))
-       (equal (cdr (assoc "host" stored)) (downcase (cdr (assoc "host" request))))
-       (or (not (assoc "path" request))
-           (equal (cdr (assoc "path" stored)) (cdr (assoc "path" request))))
-       (or (not (assoc "username" request))
-           (equal (cdr (assoc "username" stored)) (cdr (assoc "username" request))))))
+  (seq-every-p (lambda (key)
+                 (let ((value (assoc key request)))
+                   (or (not value) (equal (cdr value) (cdr (assoc key stored))))))
+               '("protocol" "host" "path" "username")))
 
 (defun ngit-credential-store--read-lines (file)
   (if (file-exists-p file)
@@ -83,14 +78,13 @@
             (syscall-direct 35 (nl-ffi-memory-address pause) 0 0 0 0 0))
         (nl-ffi-memory-release pause))))))
 
-(defun ngit-credential-store--write (file lines)
-  "Atomically write LINES to FILE with owner-only access and a lock."
+(defun ngit-credential-store--write (file update)
+  "Read FILE under its lock and write the lines returned by UPDATE."
   (let* ((lock (concat file ".lock"))
          (start (float-time))
          (fd (ngit-native-fd-open lock
                                   (logior ngit-native--o-rdonly-cloexec #o301)
-                                  #o600))
-         (text (if lines (concat (mapconcat #'identity lines "\n") "\n") "")))
+                                  #o600)))
     (while (and (= fd -17) (< (- (float-time) start) 1.0))
       (ngit-credential-store--pause)
       (setq fd (ngit-native-fd-open lock
@@ -102,7 +96,9 @@
                       (if (= fd -17) "File exists" "Permission denied")))
     (ngit-native-fd-close fd)
     (unwind-protect
-        (ngit-commit-lock lock (encode-coding-string text 'utf-8) #o600)
+        (let* ((lines (funcall update (ngit-credential-store--read-lines file)))
+               (text (if lines (concat (mapconcat #'identity lines "\n") "\n") "")))
+          (ngit-commit-lock lock (encode-coding-string text 'utf-8) #o600))
       (ngit-unlock lock))))
 
 (defun ngit-credential-store--run (files operation request)
@@ -118,47 +114,53 @@
                 (let ((entry (assoc key stored)))
                   (when entry (princ (concat key "=" (cdr entry) "\n")))))
               (throw 'found t)))))))
-   ((equal operation "store")
+   ((and (equal operation "store")
+         (assoc "protocol" request) (assoc "host" request)
+         (assoc "username" request) (assoc "password" request))
     (let ((url (ngit-credential-store--url request)))
       (dolist (file files)
-        (let* ((lines (ngit-credential-store--read-lines file))
-               (matches (seq-some (lambda (line)
-                                    (let ((stored (ngit-credential-store--parse-url line)))
-                                      (and stored (ngit-credential-store--matches-p stored request))))
-                                  lines)))
-          (unless matches (ngit-credential-store--write file (append lines (list url))))))))
-   ((equal operation "erase")
+        (ngit-credential-store--write
+         file (lambda (lines) (cons url (ngit-credential-store--erase-lines lines request)))))))
+   ((and (equal operation "erase")
+         (or (assoc "protocol" request) (assoc "host" request) (assoc "username" request)))
     (dolist (file files)
       (when (file-exists-p file)
-        (let ((lines (ngit-credential-store--read-lines file)))
-          (ngit-credential-store--write
-           file (seq-remove (lambda (line)
-                              (let ((stored (ngit-credential-store--parse-url line)))
-                                (and stored (ngit-credential-store--matches-p stored request))))
-                            lines))))))))
+        (ngit-credential-store--write
+         file (lambda (lines) (ngit-credential-store--erase-lines lines request))))))))
 
-(defun ngit-cmd-credential-store (_repo args)
+(defun ngit-credential-store--erase-lines (lines request)
+  (seq-remove (lambda (line)
+                (let ((stored (ngit-credential-store--parse-url line)))
+                  (and stored (ngit-credential-store--matches-p stored request))))
+              lines))
+
+(defun ngit-cmd-credential-store (_repo args &optional input)
   "Run the credential-store helper with OPTIONS and ACTION ARGS."
-  (let ((files nil) (rest args) (done nil) disabled)
+  (let ((files nil) (rest args) done)
     (while (and rest (not done))
-      (let ((arg (car rest)))
+      (let* ((arg (car rest))
+             (equals (string-search "=" arg))
+             (option (substring arg 0 equals))
+             (long (and (string-prefix-p "--" option) (> (length option) 2)
+                        (substring option 2))))
         (cond
+         ((equal arg "--") (pop rest) (setq done t))
          ((or (equal arg "-h") (equal arg "--help"))
           (setq rest nil done t)
           (princ (concat "usage: git credential-store [<options>] <action>\n\n"
                          "    --[no-]file <path>    fetch and store credentials in <path>\n\n"))
           (ngit--die-with 129 ""))
-         ((or (equal arg "--file") (string-prefix-p "--file=" arg)
-              (string-prefix-p "--fil" arg))
-          (let ((value (if (string-match "\\`--file=\\(.*\\)\\'" arg)
-                           (match-string 1 arg)
-                         (progn (setq rest (cdr rest)) (car rest)))))
-            (unless (and value (not (equal value "")))
+         ((and long (string-prefix-p long "file"))
+          (let ((value (if equals (substring arg (1+ equals)) (progn (pop rest) (car rest)))))
+            (unless value
               (ngit--die-with 129 "error: option `file' requires a value"))
-            (setq files (list (expand-file-name value)) disabled nil)
-            (setq rest (cdr rest))))
-         ((or (equal arg "--no-file") (string-prefix-p "--no-fi" arg))
-          (setq files nil disabled nil rest (cdr rest)))
+            (setq files (list (expand-file-name value)))
+            (pop rest)))
+         ((and long (> (length long) 3) (string-prefix-p long "no-file"))
+          (when equals
+            (ngit--die-with 129 "error: option `no-file' takes no value"))
+          (setq files nil)
+          (pop rest))
          ((string-prefix-p "-" arg)
           (ngit-native-write-stderr
            (format "error: unknown option `%s'\n"
@@ -166,15 +168,17 @@
           (ngit-cli-usage--exit "credential-store"))
          (t (setq done t)))))
     (setq files (nreverse files))
-    (unless (or files disabled)
-      (setq files (list (ngit-credential-store--default-file))))
+    (unless files
+      (setq files (ngit-credential-store--default-files))
+      (when (equal (car rest) "store")
+        (setq files (list (or (seq-find #'file-exists-p files) (car files))))))
     (unless (and (= (length rest) 1) (member (car rest) '("get" "store" "erase")))
       (if (and (= (length rest) 1) (not (string-prefix-p "-" (car rest))))
           (setq done t)
         (ngit-cli-usage--exit "credential-store")))
     (when (member (car rest) '("get" "store" "erase"))
-      (let ((context (ngit-cred--context (ngit-cred--read-request))))
-        (ngit-credential-store--run files (car rest) (aref context 1))))
+      (ngit-credential-store--run
+       files (car rest) (ngit-cred--helper-fields (ngit-cred--read-request input))))
     0))
 
 (provide 'ngit-credential-store)

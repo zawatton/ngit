@@ -300,7 +300,9 @@ and =http.extraHeader=. =credential fill=, =approve=, =reject= and
 =capability= expose the credential-helper protocol. Missing credentials
 are requested through =GIT_ASKPASS=, =core.askPass=, =SSH_ASKPASS=, or the
 controlling terminal on Linux. Set =GIT_TERMINAL_PROMPT=0= to disable
-terminal prompts. Keep tokens out of remote URLs and shell history.
+terminal prompts. =credential-store= writes owner-only files, and
+=credential-cache= provides an expiring Unix socket cache compatible
+with Git's daemon. Keep tokens out of remote URLs and shell history.
 Certificate verification is enabled; =GIT_SSL_CAINFO= or =http.sslCAInfo=
 can select a private CA. =http.cookieFile= reads HTTP headers or a
 Netscape-format jar. =http.saveCookies= saves it with private permissions. Cookies and

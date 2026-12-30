@@ -12,15 +12,18 @@
   `(syscall-direct ,number ,@args ,@(make-list (- 6 (length args)) 0)))
 
 (defun ngit-credential-cache--default-socket ()
-  (expand-file-name "git/credential/socket"
-                    (or (getenv "XDG_CACHE_HOME")
-                        (expand-file-name ".cache" (or (getenv "HOME") "~")))))
+  (let* ((home (or (getenv "HOME") "~"))
+         (legacy (expand-file-name ".git-credential-cache" home))
+         (xdg (getenv "XDG_CACHE_HOME")))
+    (if (file-directory-p legacy) (expand-file-name "socket" legacy)
+      (expand-file-name "git/credential/socket"
+                        (if (and xdg (not (equal xdg ""))) xdg (expand-file-name ".cache" home))))))
 
 (defun ngit-credential-cache--address ()
   (let ((address ngit-credential-cache--memory))
     (ptr-write-u8 address 0 1)
     (ptr-write-u8 address 1 0)
-    (ptr-write-bytes (+ address 2) (concat ngit-credential-cache--socket "\0"))
+    (ptr-write-bytes (+ address 2) (concat (encode-coding-string ngit-credential-cache--socket 'utf-8) "\0"))
     address))
 
 (defun ngit-credential-cache--connect ()
@@ -28,7 +31,7 @@
     (when (>= fd 0)
       (if (zerop (ngit-credential-cache--sys
                   42 fd (ngit-credential-cache--address)
-                  (+ 3 (length ngit-credential-cache--socket))))
+                  (+ 3 (string-bytes ngit-credential-cache--socket))))
           fd
         (ngit-credential-cache--sys 3 fd)
         nil))))
@@ -58,34 +61,31 @@
     (decode-coding-string (apply #'concat (nreverse chunks)) 'utf-8)))
 
 (defun ngit-credential-cache--request-fields (text)
-  (let* ((lines (split-string text "\n"))
-         (header (split-string (car lines) " "))
-         (fields nil) (bytes 0) done)
-    (dolist (line (cdr lines))
-      (unless done
-        (setq bytes (+ bytes (length line)))
-        (when (> bytes 262144) (ngit-credential--fail))
-        (if (or (equal line "") (not (string-match "\\`\\([^=]+\\)=\\(.*\\)\\'" line)))
-            (setq done t)
-          (let ((key (match-string 1 line)) (value (match-string 2 line)))
-            (ngit-credential--safe key)
-            (ngit-credential--safe value)
-            (setq fields (append fields (list (cons key value))))))))
-    (list (car header) (string-to-number (cadr header)) fields)))
+  (let ((fields (ngit-cred--read-request text)))
+    (unless (and (equal (caar fields) "action") (equal (caadr fields) "timeout"))
+      (ngit-credential--fail))
+    (list (cdar fields) (string-to-number (cdadr fields)) (ngit-cred--helper-fields (cddr fields)))))
 
 (defun ngit-credential-cache--response (fields)
   (mapconcat (lambda (entry)
                (concat (car entry) "=" (ngit-credential--safe (cdr entry)) "\n"))
              fields ""))
 
+(defun ngit-credential-cache--result (fields)
+  (let* ((token (and (assoc "authtype" fields) (assoc "credential" fields)))
+         (order (append '("username" "password") (when token '("authtype" "credential"))
+                        '("password_expiry_utc" "oauth_refresh_token"))))
+    (concat "capability[]=authtype\n"
+            (ngit-credential-cache--response
+             (delq nil (mapcar (lambda (key) (assoc key fields)) order))))))
+
 (defun ngit-credential-cache--daemon (listener)
   (let ((last-use (floor (float-time))) (entries nil) (stop nil)
         (poll-address (+ ngit-credential-cache--memory 280000)))
-    (ngit-credential-cache--sys 112)
-    (ngit-credential-cache--sys 95 #o077)
-    (dotimes (fd 3) (ngit-credential-cache--sys 3 fd))
     (while (not stop)
-      (if (>= (- (floor (float-time)) last-use) 1800)
+      (let ((now (floor (float-time))))
+        (setq entries (seq-filter (lambda (entry) (> (car entry) now)) entries)))
+      (if (and (not entries) (>= (- (floor (float-time)) last-use) 30))
           (setq stop t)
         (ptr-write-u32 poll-address 0 listener)
         (ptr-write-u32 poll-address 4 1)
@@ -106,28 +106,19 @@
                                           current))
                          (output ""))
                     (cond
-                     ((equal action "store")
+                     ((and (equal action "store")
+                           (not (member (downcase (or (cdr (assoc "ephemeral" fields)) ""))
+                                        '("1" "true" "yes" "on")))
+                           (or (and (assoc "username" fields) (assoc "password" fields))
+                               (and (assoc "authtype" fields) (assoc "credential" fields))))
                       (setq current (seq-remove
                                      (lambda (entry)
                                        (ngit-credential-store--matches-p (cdr entry) fields)) current))
                       (when (> client-timeout 0)
-                        (let* ((expiry (+ now client-timeout))
-                               (password-expiry (cdr (assoc "password_expiry_utc" fields))))
-                          (when (and password-expiry (string-match-p "\\`[0-9]+\\'" password-expiry))
-                            (setq expiry (min expiry (string-to-number password-expiry))))
-                          (when (> expiry now) (push (cons expiry fields) current))))
+                        (push (cons (+ now client-timeout) fields) current))
                       (setq entries current))
                      ((equal action "get")
-                      (when found
-                        (setq output
-                              (ngit-credential-cache--response
-                               (seq-filter (lambda (field)
-                                             (member (car field)
-                                                     '("username" "password" "password_expiry_utc"
-                                                       "oauth_refresh_token" "authtype" "credential"
-                                                       "ephemeral" "continue" "state[]" "wwwauth[]"
-                                                       "capability[]")))
-                                           (cdr found))))))
+                      (when found (setq output (ngit-credential-cache--result (cdr found)))))
                      ((equal action "erase")
                       (setq entries (seq-remove
                                      (lambda (entry)
@@ -139,21 +130,41 @@
               (ngit-credential-cache--sys 3 client))))))
     (ngit-credential-cache--sys 3 listener)
     (let ((path (+ ngit-credential-cache--memory 290000)))
-      (ptr-write-bytes path (concat ngit-credential-cache--socket "\0"))
+      (ptr-write-bytes path (concat (encode-coding-string ngit-credential-cache--socket 'utf-8) "\0"))
       (ngit-credential-cache--sys 87 path))))
 
-(defun ngit-credential-cache--start ()
-  (let* ((parent (file-name-directory ngit-credential-cache--socket))
-         (address (ngit-credential-cache--address))
-         (listener nil))
+(defun ngit-credential-cache--prepare-directory ()
+  (unless (file-name-absolute-p ngit-credential-cache--socket)
+    (ngit--die "fatal: socket directory must be an absolute path"))
+  (let ((parent (directory-file-name (file-name-directory ngit-credential-cache--socket))))
     (unless (file-directory-p parent)
       (make-directory parent t)
       (set-file-modes parent #o700))
-    (unless (= (logand (file-modes parent) #o777) #o700)
-      (ngit-credential--fail))
+    (unless (= (logand (file-modes parent) #o077) 0)
+      (ngit--die (concat "fatal: The permissions on your socket directory are too loose; other\n"
+                         "users may be able to read your cached credentials. Consider running:\n\n"
+                         "\tchmod 0700 %s") parent))
+    parent))
+
+(defun ngit-credential-cache--listen ()
+  (let* ((parent (ngit-credential-cache--prepare-directory))
+         (fd (ngit-native-fd-open parent (logior ngit-native--o-rdonly-cloexec #x10000))))
+    (unless (>= fd 0) (ngit-credential--fail))
+    (unwind-protect
+        (progn
+          (unless (= 0 (ngit-credential-cache--sys 73 fd 2)) (ngit-credential--fail))
+          (catch 'ngit-credential-cache-in-use
+            (ngit-credential-cache--bind)))
+      (ngit-native-fd-close fd))))
+
+(defun ngit-credential-cache--bind ()
+  (let ((address (ngit-credential-cache--address)) listener existing)
     (let ((attrs (and (file-exists-p ngit-credential-cache--socket)
                       (file-attributes ngit-credential-cache--socket 'integer))))
       (when attrs
+        (when (setq existing (ngit-credential-cache--connect))
+          (ngit-credential-cache--sys 3 existing)
+          (throw 'ngit-credential-cache-in-use nil))
         (let ((modes (if (fboundp 'file-attribute-modes)
                          (file-attribute-modes attrs) (nth 8 attrs))))
           (unless (and (stringp modes) (string-prefix-p "s" modes))
@@ -162,17 +173,17 @@
                      (/= (nth 2 attrs) (ngit-credential-cache--sys 102)))
             (ngit-credential--fail))
           (let ((path (+ ngit-credential-cache--memory 290000)))
-            (ptr-write-bytes path (concat ngit-credential-cache--socket "\0"))
+            (ptr-write-bytes path (concat (encode-coding-string ngit-credential-cache--socket 'utf-8) "\0"))
             (ngit-credential-cache--sys 87 path)))))
     (setq listener (ngit-credential-cache--sys 41 1 #x80001))
     (when (< listener 0) (ngit-credential--fail))
     (let ((bound (ngit-credential-cache--sys
-                  49 listener address (+ 3 (length ngit-credential-cache--socket)))))
+                  49 listener address (+ 3 (string-bytes ngit-credential-cache--socket)))))
       (when (< bound 0)
         (ngit-credential-cache--sys 3 listener)
         (ngit-credential--fail)))
     (let ((path (+ ngit-credential-cache--memory 290000)))
-      (ptr-write-bytes path (concat ngit-credential-cache--socket "\0"))
+      (ptr-write-bytes path (concat (encode-coding-string ngit-credential-cache--socket 'utf-8) "\0"))
       (when (< (ngit-credential-cache--sys 90 path #o600) 0)
         (ngit-credential-cache--sys 3 listener)
         (ngit-credential-cache--sys 87 path)
@@ -181,17 +192,30 @@
       (ngit-credential-cache--sys 3 listener)
       (ngit-credential-cache--sys 87 (+ ngit-credential-cache--memory 290000))
       (ngit-credential--fail))
+    listener))
+
+(defun ngit-credential-cache--start ()
+  (let ((listener (ngit-credential-cache--listen)))
+    (when listener
     (let ((pid (ngit-credential-cache--sys 57)))
       (cond
        ((= pid 0)
+        (ngit-credential-cache--sys 112)
+        (ngit-credential-cache--sys 95 #o077)
+        ;; Retain only the listening socket. The cache may start inside HTTP.
+        (unless (= listener 3)
+          (ngit-credential-cache--sys 33 listener 3)
+          (setq listener 3))
+        (ngit-credential-cache--sys 436 4 #xffffffff 0)
+        (dotimes (fd 3) (ngit-credential-cache--sys 3 fd))
         (ngit-credential-cache--daemon listener)
         (ngit-credential-cache--sys 60 0))
        ((> pid 0) (ngit-credential-cache--sys 3 listener))
-       (t (ngit-credential-cache--sys 3 listener) (ngit-credential--fail))))))
+       (t (ngit-credential-cache--sys 3 listener) (ngit-credential--fail)))))))
 
 (defun ngit-credential-cache--exchange (action fields timeout &optional start)
   (let ((connection (ngit-credential-cache--connect))
-        (message (concat action " " (number-to-string timeout) "\n"
+        (message (concat "action=" action "\ntimeout=" (number-to-string timeout) "\n"
                          (ngit-credential-cache--response fields) "\n")))
     (when (and (not connection) start)
       (ngit-credential-cache--start)
@@ -204,42 +228,42 @@
             (ngit-credential-cache--read-all connection))
         (ngit-credential-cache--sys 3 connection)))))
 
-(defun ngit-cmd-credential-cache (_repo args)
+(defun ngit-cmd-credential-cache (_repo args &optional input)
   "Run the credential-cache helper's usage and option checks."
   (let ((rest args) (timeout 900) socket done)
     (while (and rest (not done))
-      (let ((arg (car rest)))
+      (let* ((arg (car rest))
+             (equals (string-search "=" arg))
+             (option (substring arg 0 equals))
+             (long (and (string-prefix-p "--" option) (> (length option) 2)
+                        (substring option 2))))
         (cond
+         ((equal arg "--") (pop rest) (setq done t))
          ((member arg '("-h" "--help"))
           (setq done t)
           (princ (concat "usage: git credential-cache [<options>] <action>\n\n"
                          "    --[no-]timeout <n>    number of seconds to cache credentials\n"
                          "    --[no-]socket <path>  path of cache-daemon socket\n\n"))
           (ngit--die-with 129 ""))
-         ((or (member arg '("--timeout" "--socket"))
-              (string-match-p "\\`--\\(?:timeout\\|socket\\)=" arg)
-              (and (> (length arg) 2) (string-prefix-p "--" arg)
-                   (or (string-prefix-p (substring arg 2) "timeout")
-                       (string-prefix-p (substring arg 2) "socket"))))
-          (let* ((name (if (string-prefix-p "--t" arg) "timeout" "socket"))
-                 (value (if (string-match "\\`--[^=]+=\\(.*\\)\\'" arg)
-                            (match-string 1 arg)
-                          (progn (setq rest (cdr rest)) (car rest)))))
-            (unless (and value (not (equal value "")))
-              (ngit--die-with 129 (format "error: option `%s' requires a value" name)))
+         ((and long (or (string-prefix-p long "timeout") (string-prefix-p long "socket")))
+          (let* ((name (if (string-prefix-p "--t" option) "timeout" "socket"))
+                 (value (if equals (substring arg (1+ equals)) (progn (pop rest) (car rest)))))
+            (unless value
+              (ngit--die-with 129 "error: option `%s' requires a value" name))
             (if (equal name "timeout")
-                (if (string-match-p "\\`[0-9]+\\'" value)
+                (if (string-match-p "\\`[+-]?[0-9]+\\'" value)
                     (setq timeout (string-to-number value))
-                  (ngit--die-with 129 "fatal: invalid timeout"))
-              (setq socket (expand-file-name value)))
-            (setq rest (cdr rest))))
-         ((or (string-match-p "\\`--no-timeout\\'" arg)
-              (string-match-p "\\`--no-socket\\'" arg)
-              (and (> (length arg) 5) (string-prefix-p "--no-" arg)
-                   (or (string-prefix-p (substring arg 5) "timeout")
-                       (string-prefix-p (substring arg 5) "socket"))))
-          (if (string-prefix-p "--no-t" arg) (setq timeout 0) (setq socket nil))
-          (setq rest (cdr rest)))
+                  (ngit--die-with 129 "error: option `timeout' expects a numerical value"))
+              (setq socket value))
+            (pop rest)))
+         ((and long (> (length long) 3)
+               (or (string-prefix-p long "no-timeout") (string-prefix-p long "no-socket")))
+          (let ((timeout-p (string-prefix-p long "no-timeout")))
+            (when equals
+              (ngit--die-with 129 "error: option `no-%s' takes no value"
+                              (if timeout-p "timeout" "socket")))
+            (if timeout-p (setq timeout 0) (setq socket nil))
+            (pop rest)))
          ((string-prefix-p "-" arg)
           (ngit-native-write-stderr
            (format "error: unknown option `%s'\n"
@@ -257,9 +281,9 @@
            (result
             (unwind-protect
                 (let* ((fields (if (equal action "exit") nil
-                                 (aref (ngit-cred--context (ngit-cred--read-request)) 1)))
+                                 (ngit-cred--helper-fields (ngit-cred--read-request input))))
                        (response (ngit-credential-cache--exchange
-                                  action fields timeout (not (equal action "exit")))))
+                                  action fields timeout (equal action "store"))))
                   (when (and (equal action "get") response) (princ response))
                   0)
               (nl-ffi-memory-release owner))))

@@ -4,9 +4,9 @@
 (require 'ngit-credential)
 (require 'ngit-cli-usage)
 
-(defun ngit-cred--read-request ()
+(defun ngit-cred--read-request (&optional input)
   "Read a bounded credential request from stdin and return its fields."
-  (let ((text (decode-coding-string (ngit-native-read-stdin) 'utf-8))
+  (let ((text (or input (decode-coding-string (ngit-native-read-stdin) 'utf-8)))
         (fields nil) (bytes 0) done)
     (dolist (line (split-string text "\n"))
       (unless done
@@ -20,6 +20,24 @@
             (ngit-credential--safe value)
             (setq fields (append fields (list (cons key value))))))))
     fields))
+
+(defun ngit-cred--helper-fields (fields)
+  "Read raw helper FIELDS without applying repository credential policy."
+  (let (result)
+    (dolist (entry fields)
+      (cond
+       ((equal (car entry) "url")
+        (let ((parts (ngit-credential--url (cdr entry))))
+          (dolist (key '("protocol" "host" "path" "username" "password"))
+            (setq result (seq-remove (lambda (field) (equal (car field) key)) result))
+            (let ((value (pop parts)))
+              (when (and value (not (and (equal key "path") (equal value ""))))
+                (push (cons key value) result))))))
+       ((string-suffix-p "[]" (car entry)) (push entry result))
+       (t
+        (setq result (seq-remove (lambda (field) (equal (car field) (car entry))) result))
+        (push entry result))))
+    (nreverse result)))
 
 (defun ngit-cred--context (fields)
   "Create the configured credential context for input FIELDS."

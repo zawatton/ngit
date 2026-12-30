@@ -230,6 +230,41 @@ def cookie_case(seed, number, git, ngit, top, env):
     return int(mismatch)
 
 
+def store_transaction_case(seed, number, git, ngit, top, env):
+    results = []
+    old = b"https://fixture:old@fixture.invalid/folder\n"
+    inherited = b"https://fixture:secondary@secondary.invalid\n"
+    account = b"protocol=https\nhost=fixture.invalid\npath=folder\nusername=fixture\n"
+    commands = [
+        ("get", b"host=secondary.invalid\n\n"),
+        ("store", account + b"password=made-up-new\n\n"),
+        ("get", account + b"\n"),
+        ("erase", account + b"\n"),
+    ]
+    for name, program in (("expected", git), ("actual", ngit)):
+        home = Path(top, "store-update-" + name)
+        config = home / ".config" / "git"
+        config.mkdir(parents=True, mode=0o700)
+        first, second = home / ".git-credentials", config / "credentials"
+        first.write_bytes(old)
+        second.write_bytes(inherited + old)
+        for file in (first, second):
+            file.chmod(0o600)
+        states = []
+        for operation, fields in commands:
+            result = command([program, "credential-store", operation], top, dict(env, HOME=str(home)), fields)
+            states.append((result.returncode, result.stdout, result.stderr,
+                           first.read_bytes(), second.read_bytes(), stat.S_IMODE(first.stat().st_mode)))
+        results.append(states)
+    failures = 0
+    for offset, (a, b) in enumerate(zip(*results)):
+        if a != b:
+            failures += 1
+            print(f"FAIL seed={seed} case={number + offset} credential-store/{commands[offset][0]} "
+                  f"status={a[0]}/{b[0]} stdout-bytes={len(a[1])}/{len(b[1])}", flush=True)
+    return failures
+
+
 def one_seed(seed, ngit, keep, count):
     rng = random.Random(seed)
     top = fresh_cwd()
@@ -269,9 +304,13 @@ def one_seed(seed, ngit, keep, count):
              (["credential-store", rng.choice(["bad", "--wat", "--file"])], b""),
              (["credential-store", "--no-fi", "store"],
               b"protocol=https\nhost=disabled.invalid\nusername=fixture-user\npassword=made-up-password\n\n"),
+             (["credential-cache--daemon", "-h"], b""),
+             (["credential-cache--daemon", "--wat"], b""),
+             (["credential-cache--daemon", "relative"], b""),
              (["credential-cache", "-h"], b""),
              (["credential-cache", "--wat", "get"], b""),
              (["credential-cache", "--time", "1", "--no-soc", "exit"], b""),
+             (["credential-cache", ("--t=-1", "--timeout=junk", "--t=", "--no-timeout=1")[seed % 4], "exit"], b""),
              (["credential-cache", "--socket"], b""),
              (["credential-cache", "exit"], b""),
              (["credential-cache"], b""),
@@ -478,11 +517,12 @@ def one_seed(seed, ngit, keep, count):
     failures += backend_case(seed, len(cases) + 8, git, ngit, top, env, rng)
     failures += dumb_http_case(seed, len(cases) + 9, git, ngit, top, env, rng)
     failures += cookie_case(seed, len(cases) + 10, git, ngit, top, env)
+    failures += store_transaction_case(seed, len(cases) + 11, git, ngit, top, env)
     if failures and keep:
         print("kept seed=%d folder=%s" % (seed, top))
     else:
         shutil.rmtree(top)
-    return len(cases) + 10, failures
+    return len(cases) + 14, failures
 
 
 def main():

@@ -149,6 +149,9 @@ networking disabled and image pulls disabled.
   command; helper execution and credential policy live in
   =lisp/ngit-credential.el=. The prompt module =lisp/ngit-credential-prompt.el=
   loads when configured helpers leave the credential incomplete.
+  =ngit-credential-store.el= updates disk files under their lock.
+  =ngit-credential-cache-daemon.el= runs the cache service in the foreground
+  using the same Unix socket protocol as the cache client.
 - =lisp/ngit-commit.el= — commit: index refresh, -a, COMMIT_EDITMSG,
   commit object, ref and reflog updates, the summary (shortstat, create/
   delete/rename/mode lines), local time zone from TZif files.
