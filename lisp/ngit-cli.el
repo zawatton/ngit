@@ -1185,8 +1185,8 @@ before status prints anything."
     0))
 
 
-(defun ngit-cli--split-alias (name value)
-  "Split VALUE using Git's split_cmdline rules for alias NAME."
+(defun ngit-cli--split-command-line (value description)
+  "Split VALUE using Git's split_cmdline rules, labeling errors with DESCRIPTION."
   (let ((i 0) (n (length value)) quote word words)
     (while (< i n)
       (let ((c (aref value i)))
@@ -1202,12 +1202,16 @@ before status prints anything."
           (when (and (= c ?\\) (not (eq quote ?\')))
             (setq i (1+ i))
             (when (= i n)
-              (ngit--die "fatal: bad alias.%s string: cmdline ends with \\" name))
+              (ngit--die "fatal: %s: cmdline ends with \\" description))
             (setq c (aref value i)))
           (push c word))))
       (setq i (1+ i)))
-    (when quote (ngit--die "fatal: bad alias.%s string: unclosed quote" name))
+    (when quote (ngit--die "fatal: %s: unclosed quote" description))
     (nreverse (cons (apply #'string (nreverse word)) words))))
+
+(defun ngit-cli--split-alias (name value)
+  "Split VALUE using Git's split_cmdline rules for alias NAME."
+  (ngit-cli--split-command-line value (format "bad alias.%s string" name)))
 
 (defvar ngit-cli--alias-paginate nil "Pager choice accumulated during alias expansion.")
 (defvar ngit--config-pager-command-child)

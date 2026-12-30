@@ -139,6 +139,8 @@ Return nil when the program could not be launched."
       (or (ngit-config-get repo (concat "gpg." format ".program"))
           (if (equal format "ssh") "ssh-keygen" "gpgsm")))))
 
+(declare-function ngit-cli--split-command-line "ngit-cli" (value description))
+
 (defun ngit-sign--ssh-default-key (repo kind)
   "Return the first public key from REPO's SSH default key command."
   (let ((command (ngit-config-get repo "gpg.ssh.defaultKeyCommand")))
@@ -146,29 +148,26 @@ Return nil when the program could not be launched."
       (ngit--die
        (concat "fatal: either user.signingkey or gpg.ssh.defaultKeyCommand needs to be configured"
                (if (eq kind 'push) "\nfatal: the remote end hung up unexpectedly" ""))))
-    (let* ((output (make-temp-file "ngit-ssh-key-command-"))
+    (let* ((argv (ngit-cli--split-command-line command "malformed build-time gpg.ssh.defaultKeyCommand"))
+           (output (make-temp-file "ngit-ssh-key-command-"))
+           (errors (make-temp-file "ngit-ssh-key-command-err-"))
            (env (ngit-hook--env-apply process-environment
                                       (ngit-hook--repository-env repo))))
       (unwind-protect
-          (let* ((status (ngit-transport-run-command
-                          (list "/bin/sh" "-c"
-                                "out=$1; cmd=$2; exec /bin/sh -c \"$cmd\" >\"$out\""
-                                "ngit-ssh-default-key" output command)
-                          env (ngit--hook-cwd repo) nil))
+          (let* ((status (ngit-sign--run-program argv env (ngit--hook-cwd repo) nil output errors))
                  (text (ngit-native-read-bytes output 0 (ngit-native-file-size output))))
-            (cond
-             ((not (zerop status))
+            (if (and status (zerop status) (string-prefix-p "key::" text))
+                (substring text 0 (string-search "\n" text))
               (ngit-native-write-stderr
-               (format "warning: gpg.ssh.defaultKeyCommand failed: %s\n" text))
-              nil)
-             ((not (string-prefix-p "key::" text))
-              (ngit-native-write-stderr
-               (format "warning: gpg.ssh.defaultKeyCommand succeeded but returned no keys:  %s\n" text))
-              nil)
-             (t (substring text 0 (string-search "\n" text)))))
-        (ngit-native-close output)
-        (remhash output ngit-native--sizes)
-        (ngit-delete-file output)))))
+               (format "warning: gpg.ssh.defaultKeyCommand %s: %s %s\n"
+                       (if (and status (zerop status)) "succeeded but returned no keys" "failed")
+                       (ngit-native-read-bytes errors 0 (ngit-native-file-size errors))
+                       text))
+              nil))
+        (dolist (path (list output errors))
+          (ngit-native-close path)
+          (remhash path ngit-native--sizes)
+          (ngit-delete-file path))))))
 
 (defun ngit-sign--key (repo format override kind)
   "Return the signing key selected by OVERRIDE and REPO for FORMAT and KIND."
