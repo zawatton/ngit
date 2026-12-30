@@ -163,6 +163,31 @@ def compare(ngit, template, root, seed, case, rng):
         actual = run([ngit, *args], ngitrepo, env)
         return compare_result("equal-side rename attributes", args, expected, actual,
                               gitrepo, ngitrepo)
+    if case % 23 == 1:
+        retained = rng.choice(["retained", "retained file", "gardé"])
+        stamp = int(time.time()) + 3600
+        for repo in (gitrepo, ngitrepo):
+            kept_path = os.path.join(repo, retained)
+            attrs = os.path.join(repo, ".gitattributes")
+            with open(kept_path, "w", encoding="utf-8") as stream:
+                stream.write("unchanged\n")
+            with open(attrs, "w", encoding="utf-8") as stream:
+                stream.write("# clean attributes\n")
+            git(repo, "add", "--", retained, ".gitattributes")
+            git(repo, "commit", "-qm", "prepare index refresh")
+            os.utime(kept_path, (stamp, stamp))
+            git(repo, "update-index", "--refresh")
+            oid = git(repo, "rev-parse", "HEAD:.gitattributes")[1].strip().decode("ascii")
+            git(repo, "update-index", "--force-remove", "--", ".gitattributes")
+            stages = f"100644 {oid} 1\t.gitattributes\n100644 {oid} 2\t.gitattributes\n"
+            assert run(["git", "update-index", "--index-info"], repo, env, stages.encode())[0] == 0
+            with open(attrs, "w", encoding="utf-8") as stream:
+                stream.write("* (invalid)\n")
+        args = [rng.choice(["cherry-pick", "revert"]), "HEAD"]
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("unmerged pick refresh", args, expected, actual,
+                              gitrepo, ngitrepo)
     if rng.random() < 0.025:
         topic = rng.choice(["orphan", "topic/orphan"])
         for repo in (gitrepo, ngitrepo):
