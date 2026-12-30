@@ -138,12 +138,12 @@
       resolved)))
 
 (defun ngit-daemon--open-path (candidate base strict folders)
-  "Return (PATH . REPO) when CANDIDATE is an authorized repository."
+  "Open CANDIDATE when it is an authorized repository."
   (let ((path (ngit-daemon--authorized-path candidate base strict folders)))
     (when path
       (require 'ngit-pack-server)
       (condition-case nil
-          (cons path (ngit-pack-server-repo path base))
+          (ngit-pack-server-repo path base)
         (error nil)))))
 
 (defun ngit-daemon--resolve-path (base request strict folders relaxed metadata)
@@ -193,18 +193,13 @@
         (format "%s:%d" (mapconcat #'number-to-string (nreverse octets) ".")
                 (+ (ash (ptr-read-u8 address 2) 8) (ptr-read-u8 address 3)))))))
 
-(defun ngit-daemon--exported-p (path export-all)
-  (or export-all
-      (file-exists-p (expand-file-name "git-daemon-export-ok" path))
-      (file-exists-p (expand-file-name ".git/git-daemon-export-ok" path))))
-
-(defun ngit-daemon--serve (service repository conn enabled export-all request-path)
-  (unless (member service '("git-upload-pack" "git-receive-pack" "git-upload-archive"))
+(defun ngit-daemon--serve (service repo conn enabled export-all request-path)
+  (unless (and (member service '("git-upload-pack" "git-receive-pack" "git-upload-archive"))
+               (or export-all
+                   (file-exists-p
+                    (expand-file-name "git-daemon-export-ok" (ngit-repo-gitdir repo)))))
     (error "access denied or repository not exported: %s" request-path))
-  (unless (ngit-daemon--exported-p (car repository) export-all)
-    (error "access denied or repository not exported: %s" request-path))
-  (let* ((repo (cdr repository))
-         (setting (replace-regexp-in-string "-" "" (substring service 4)))
+  (let* ((setting (replace-regexp-in-string "-" "" (substring service 4)))
          (default (and (member service enabled) t)))
     (unless (if (member service ngit-daemon--overrides)
                 (ngit-config-bool repo (concat "daemon." setting) default)
