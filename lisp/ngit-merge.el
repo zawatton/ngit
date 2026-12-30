@@ -827,7 +827,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
         (ngit--die "fatal: options '--squash' and '--no-ff.' cannot be used together"))
       (when (and squash explicit-commit) (ngit--die "fatal: options '--squash' and '--commit.' cannot be used together"))
       (when (file-exists-p (ngit--merge-file repo "CHERRY_PICK_HEAD"))
-        (ngit--die "fatal: You have not concluded your cherry-pick (CHERRY_PICK_HEAD exists)."))
+        (ngit--die (concat "fatal: You have not concluded your cherry-pick (CHERRY_PICK_HEAD exists)."
+                           (if (ngit-config-bool repo "advice.resolveConflict" t)
+                               "\nPlease, commit your changes before you merge." ""))))
       (unless names (setq names (list (ngit--merge-upstream repo))))
       (when (equal names '("-")) (setq names '("@{-1}")))
       (let* ((action (or (getenv "GIT_REFLOG_ACTION")
