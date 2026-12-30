@@ -209,10 +209,11 @@ GIT_TEST_PROTOCOL_VERSION, else 2; receive-pack never uses version 2."
       (prog1 (cons (ptr-read-u32 addr 0) (ptr-read-u32 addr 4))
         (nl-ffi-memory-release owner)))))
 
-(defun ngit-transport--spawn (argv env &optional cwd stdout-mode no-stdin fallback report-exec)
+(defun ngit-transport--spawn (argv env &optional cwd stdout-mode no-stdin fallback report-exec stderr-fd)
   "Spawn ARGV with ENV and return a transport connection.
 When CWD is non-nil, change to it before exec.  STDOUT-MODE t makes file
-descriptors 1 and 2 identical; `inherit' leaves fd 1 inherited.
+descriptors 1 and 2 identical; `inherit' leaves fd 1 inherited. Numeric
+STDOUT-MODE and STDERR-FD redirect the corresponding output descriptors.
 NO-STDIN connects standard input to /dev/null, or keeps the inherited one
 when it is `inherit'.  FALLBACK, when non-nil,
 is exec'd after an ENOEXEC from ARGV (the hook shell-script fallback).
@@ -266,7 +267,11 @@ REPORT-EXEC adds a close-on-exec pipe used for exact hook diagnostics."
             (syscall-direct ngit-transport--sys-dup2 fd 0 0 0 0 0)
             (syscall-direct ngit-transport--sys-close fd 0 0 0 0 0)))
        (t (syscall-direct ngit-transport--sys-dup2 (car input) 0 0 0 0 0)))
+      (when stderr-fd
+        (syscall-direct ngit-transport--sys-dup2 stderr-fd 2 0 0 0 0))
       (cond
+       ((integerp stdout-mode)
+        (syscall-direct ngit-transport--sys-dup2 stdout-mode 1 0 0 0 0))
        ((eq stdout-mode t)
         (syscall-direct ngit-transport--sys-dup2 2 1 0 0 0 0))
        ((null stdout-mode)
@@ -340,15 +345,18 @@ REPORT-EXEC adds a close-on-exec pipe used for exact hook diagnostics."
                            (20 . "Not a directory"))))
       (format "errno %d" number)))
 
-(defun ngit-transport-run-command (argv env cwd input &optional fallback inherit-stdout)
+(defun ngit-transport-run-command (argv env cwd input &optional fallback inherit-stdout redirects)
   "Run ARGV synchronously for a hook and return its numeric exit status.
 ENV is a complete exec environment, CWD is the hook working directory,
 and INPUT is a string or nil.  Nil uses /dev/null; a string, including an
 empty one, is written to a pipe.  Hook stdout normally uses fd 2; when
-INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
+INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does.
+REDIRECTS optionally supplies (STDOUT-FD STDERR-FD PROGRAM-NAME). In
+that mode an exec failure returns nil after reporting its diagnostic."
   (let* ((conn (ngit-transport--spawn argv env cwd
-                                      (if inherit-stdout 'inherit t)
-                                      (null input) fallback t))
+                                      (if redirects (car redirects)
+                                        (if inherit-stdout 'inherit t))
+                                      (null input) fallback t (nth 1 redirects)))
          (exec-error (ngit-transport--exec-error conn)))
     (unwind-protect
         (condition-case err
@@ -358,11 +366,11 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
                (if (>= exec-error #x10000)
                    (format "fatal: cannot chdir to '%s': %s\n" cwd
                            (ngit-transport--errno-string (- exec-error #x10000)))
-                 (format "fatal: cannot exec '%s': %s\n" (car argv)
+                 (format "fatal: cannot exec '%s': %s\n" (or (nth 2 redirects) (car argv))
                          (ngit-transport--errno-string exec-error))))
               (ngit-transport-finish-write conn)
               (ngit-transport-close conn)
-              1)
+              (unless redirects 1))
           (progn
           (when input
             (condition-case err

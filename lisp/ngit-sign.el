@@ -101,6 +101,40 @@
              (ngit--die-with 1 ""))
           (t (ngit--die-with 128 "fatal: failed to write commit object"))))
 
+(defun ngit-sign--run-program (argv env cwd input stdout stderr)
+  "Run a signer or verifier with STDOUT and STDERR captured in files.
+Return nil when the program could not be launched."
+  (if (and (fboundp 'ngit-windows-p) (ngit-windows-p))
+      (ngit-transport-run-command
+       (append (list "/bin/sh" "-c"
+                     "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
+                     "ngit-signature" stdout stderr)
+               argv)
+       env cwd input)
+    (let* ((program (car argv))
+           (process-environment env)
+           (default-directory cwd)
+           (executable (if (string-search "/" program) program
+                         (require 'ngit-exec-path)
+                         (ngit-exec-path-find-command program)))
+           (fds nil))
+      (if (not executable)
+          (progn
+            (ngit-native-write-stderr
+             (format "fatal: cannot exec '%s': No such file or directory\n" program))
+            nil)
+        (unwind-protect
+            (progn
+              (dolist (path (list stdout stderr))
+                (let ((fd (ngit-native-fd-open path #o2001001)))
+                  (when (< fd 0)
+                    (ngit--die "fatal: cannot open '%s': %s"
+                               path (ngit-transport--errno-string (- fd))))
+                  (push fd fds)))
+              (ngit-transport-run-command (cons executable (cdr argv)) env cwd input nil nil
+                                          (list (cadr fds) (car fds) program)))
+          (dolist (fd fds) (ngit-native-fd-close fd)))))))
+
 (defun ngit-sign--program (repo format)
   "Return REPO's signing program for FORMAT."
   (let ((program nil))

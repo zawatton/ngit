@@ -177,28 +177,26 @@ When RAW is non-nil, emit the machine status to stderr."
              (sigpath (make-temp-file ".git_vtag_tmp"))
              (statuspath (make-temp-file "ngit-verify-status-"))
              (errorpath (make-temp-file "ngit-verify-error-"))
-             (command (append
-                       (list "/bin/sh" "-c"
-                             "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
-                             "ngit-verify" statuspath errorpath program)
-                       (and pgp (list "--keyid-format=long"))
-                       (list "--status-fd=1" "--verify" sigpath "-"))))
+             (command (append (list program)
+                              (and pgp (list "--keyid-format=long"))
+                              (list "--status-fd=1" "--verify" sigpath "-"))))
         (unwind-protect
             (progn
               (ngit-write-file sigpath signature)
-              (let* ((process-status (ngit-transport-run-command
-                                      command env (ngit--hook-cwd repo) payload))
+              (let* ((process-status (ngit-sign--run-program
+                                      command env (ngit--hook-cwd repo) payload statuspath errorpath))
                      (status-text (ngit-native-read-bytes
                                    statuspath 0 (ngit-native-file-size statuspath)))
-                     (error-text (ngit-native-read-bytes
-                                   errorpath 0 (ngit-native-file-size errorpath)))
+                     (error-text (and process-status
+                                      (ngit-native-read-bytes
+                                       errorpath 0 (ngit-native-file-size errorpath))))
                      (fields (ngit-sign--gpg-fields status-text))
-                     (status (if (and (zerop process-status)
+                     (status (if (and process-status (zerop process-status)
                                       (member (car fields) '("G" "U"))
                                       (string-search "\n[GNUPG:] GOODSIG " status-text)
                                       (ngit-sign--trust-accepted-p repo (nth 5 fields)))
                                  0 1)))
-                (when show-errors (ngit-native-write-stderr error-text))
+                (when (and show-errors error-text) (ngit-native-write-stderr error-text))
                 (when raw (ngit-native-write-stderr status-text))
                 (if details (list status status-text error-text nil nil fields) status)))
           (dolist (path (list sigpath statuspath errorpath))
@@ -303,7 +301,8 @@ When RAW is non-nil, emit the machine status to stderr."
          (output (when parts
                    (let ((diagnostics (nth 2 (ngit-sign--verify-gpg
                                               repo (car parts) (cadr parts) nil nil t))))
-                     (if (string-empty-p diagnostics) "No signature\n" diagnostics))))
+                     (when diagnostics
+                       (if (string-empty-p diagnostics) "No signature\n" diagnostics)))))
          (mergetags (and data (ngit-sign--show-mergetags repo data))))
     (and (or output mergetags) (concat output mergetags))))
 
