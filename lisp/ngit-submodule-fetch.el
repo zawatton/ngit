@@ -195,32 +195,64 @@ TIPS holds (OID) or (OID REF . OLD)."
       (plist-get options :default)
       'on-demand))
 
-(defun ngit-submodule-fetch--child (gitdir path options mode tail &optional removed)
-  "Fetch in GITDIR.  Return the exit status.
-REMOVED marks a submodule found only in history, which Git fetches without
-looking for its work tree."
+(defun ngit-submodule-fetch--child (gitdir path options mode tail &optional removed log)
+  "Fetch in GITDIR. Return the exit status or, with LOG, a running connection.
+REMOVED marks a submodule found only in history."
   (let ((lost (and (not removed) (ngit-submodule-fetch--lost-worktree gitdir))))
     (if lost
-        (progn (ngit--flush)
-               (ngit-native-write-stderr
-                (concat "fatal: cannot chdir to '"
-                        (encode-coding-string lost 'utf-8)
-                        "': No such file or directory\n"))
-               128)
-      (ngit-submodule-spawn
-       gitdir
-       (ngit-submodule-self-command
-        (append (list "fetch") (plist-get options :args)
-                (list "--recurse-submodules-default" (if (eq mode 'yes) "yes" "on-demand")
-                      "--submodule-prefix"
-                      (decode-coding-string
-                       (concat (plist-get options :prefix) path "/") 'utf-8))
-                tail))
-       nil (cons "GIT_DIR=." (and removed '("GIT_WORK_TREE=.")))))))
+        (let ((message (concat "fatal: cannot chdir to '" (encode-coding-string lost 'utf-8)
+                               "': No such file or directory\n")))
+          (if log (ngit-write-file log message)
+            (ngit--flush)
+            (ngit-native-write-stderr message))
+          128)
+      (let ((argv (ngit-submodule-self-command
+                   (append (list "fetch") (plist-get options :args)
+                           (list "--recurse-submodules-default" (if (eq mode 'yes) "yes" "on-demand")
+                                 "--submodule-prefix"
+                                 (decode-coding-string
+                                  (concat (plist-get options :prefix) path "/") 'utf-8))
+                           tail)))
+            (env (cons "GIT_DIR=." (and removed '("GIT_WORK_TREE=.")))))
+        (if log
+            (ngit-transport--spawn-log argv (append env (ngit--other-repo-environment t)) gitdir log)
+          (ngit-submodule-spawn gitdir argv nil env))))))
+
+(defun ngit-submodule-fetch--parallel (tasks jobs options finish)
+  "Fetch TASKS with at most JOBS children and call FINISH in task order."
+  (let ((directory (make-temp-file "ngit-submodule-fetch-" t))
+        (serial 0) active ordered)
+    (unwind-protect
+        (while (or tasks ordered)
+          (while (and tasks (< (length active) jobs))
+            (let* ((task (pop tasks))
+                   (log (expand-file-name (number-to-string serial) directory))
+                   (conn (ngit-submodule-fetch--child
+                          (aref task 2) (aref task 1) options (aref task 3)
+                          nil (aref task 6) log))
+                   (entry (vector task log (and (vectorp conn) conn)
+                                  (and (integerp conn) conn))))
+              (setq serial (1+ serial))
+              (when (vectorp conn) (push entry active))
+              (setq ordered (nconc ordered (list entry)))))
+          (dolist (entry active)
+            (let* ((conn (aref entry 2)) (raw (ngit-transport--wait conn 1)))
+              (when raw
+                (aset entry 3 (ngit-transport--status raw))
+                (setq active (delq entry active)))))
+          (while (and ordered (aref (car ordered) 3))
+            (let ((entry (pop ordered)))
+              (funcall finish (aref entry 0) (aref entry 3)
+                       (and (file-exists-p (aref entry 1)) (ngit--read-file (aref entry 1))))))
+          (when (and active (or (null tasks) (>= (length active) jobs)))
+            (ngit-native-check-interrupt nil nil 10)))
+      (dolist (entry active)
+        (ngit-transport-abort (aref entry 2)))
+      (ngit-delete-directory directory t))))
 
 (defun ngit-submodule-fetch (repo tips options)
   "Fetch the submodules of REPO after a fetch that brought TIPS.
-OPTIONS is a plist of :mode, :default, :prefix, :quiet and :args.
+OPTIONS is a plist of :mode, :default, :jobs, :prefix, :quiet and :args.
 Return the exit status of the command."
   (let* ((entries (aref (ngit-read-index repo) 0))
          (gitlinks (seq-filter (lambda (e) (= (aref e 2) ngit-mode-gitlink))
@@ -235,7 +267,12 @@ Return the exit status of the command."
   (let ((changed (and tips (ngit-submodule-fetch--changed repo tips)))
         (modules (ngit-submodule-modules repo entries))
         (prefix (plist-get options :prefix))
-        (seen nil) (errors nil) (retries nil) (status 0))
+        (jobs (or (plist-get options :jobs) 1))
+        (seen nil) (errors nil) (retries nil) (status 0) queued)
+    (when (< jobs 0) (ngit--die "fatal: submodule.fetchJobs cannot be negative"))
+    (setq jobs (cond ((ngit-windows-p) 1)
+                     ((zerop jobs) (max 1 (num-processors)))
+                     (t jobs)))
     (cl-labels
         ((announce (path suffix)
            (unless (plist-get options :quiet)
@@ -245,13 +282,19 @@ Return the exit status of the command."
          (failed (name)
            (setq status 1)
            (setq errors (append errors (list name))))
-         (run (name path gitdir mode item suffix &optional removed)
+         (finish-fetch (task result output)
+           (when output (ngit-native-write-stderr output))
+           (unless (= 0 result) (failed (aref task 0)))
+           (let ((item (aref task 4)) (gitdir (aref task 2)))
+             (when (and item (not (ngit-submodule-fetch--has-p gitdir (aref item 3))))
+               (push (list (aref task 0) (aref task 1) gitdir (aref item 3) (aref task 6)) retries))))
+         (schedule-fetch (name path gitdir mode item suffix &optional removed)
            (push name seen)
-           (announce path suffix)
-           (unless (= 0 (ngit-submodule-fetch--child gitdir path options mode nil removed))
-             (failed name))
-           (when (and item (not (ngit-submodule-fetch--has-p gitdir (aref item 3))))
-             (push (list name path gitdir (aref item 3) removed) retries))))
+           (let ((task (vector name path gitdir mode item suffix removed)))
+             (if (> jobs 1)
+                 (push task queued)
+               (announce path suffix)
+               (finish-fetch task (ngit-submodule-fetch--child gitdir path options mode nil removed) nil)))))
       (dolist (entry gitlinks)
         (let* ((path (aref entry 0))
                (module (ngit-submodule-by-path modules path))
@@ -264,7 +307,7 @@ Return the exit status of the command."
                 (let ((gitdir (ngit-submodule-fetch--gitdir repo name path))
                       (directory (ngit-submodule-fetch--top repo path)))
                   (cond
-                   (gitdir (run name path gitdir mode item ""))
+                   (gitdir (schedule-fetch name path gitdir mode item ""))
                    ((not (and (file-directory-p directory)
                               (not (file-symlink-p directory))
                               (null (directory-files directory nil
@@ -283,11 +326,18 @@ Return the exit status of the command."
                     (let ((gitdir (ngit-submodule-fetch--gitdir repo name path))
                           (short (ngit-abbrev repo commit)))
                       (if gitdir
-                          (run name path gitdir mode item (concat " at commit " short) t)
+                          (schedule-fetch name path gitdir mode item (concat " at commit " short) t)
                         (setq status 1)
                         (ngit-native-write-stderr
                          (concat "Could not access submodule '" path "' at commit "
                                  short "\n")))))))))))
+      (when queued
+        (ngit--flush)
+        (ngit-submodule-fetch--parallel
+         (nreverse queued) jobs options
+         (lambda (task result output)
+           (announce (aref task 1) (aref task 5))
+           (finish-fetch task result output))))
       ;; Ask by name for the commits that the branches did not bring.
       (pcase-dolist (`(,name ,path ,gitdir ,oids ,removed) retries)
         (let ((remote (let* ((head (ngit--read-file (concat gitdir "HEAD")))

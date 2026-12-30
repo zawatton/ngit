@@ -2354,9 +2354,11 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (ngit-submodule-fetch
                  repo (nreverse ngit-tr--fetch-tips)
                  (list :mode submodules :default submodules-default
+                       :jobs (or jobs (ngit-config-int repo "submodule.fetchJobs" configured-jobs))
                        :prefix (if submodule-prefix (ngit-refname-bytes submodule-prefix) "")
                        :quiet quiet
                        :args (append
+                              (when jobs (list (format "--jobs=%d" jobs)))
                               (when dry-run '("--dry-run"))
                               (when prune (list (if (eq prune t) "--prune" "--no-prune")))
                               (when prune-tags

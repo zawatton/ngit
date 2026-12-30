@@ -344,6 +344,14 @@ REPORT-EXEC adds a close-on-exec pipe used for exact hook diagnostics."
       (prog1 (and (= got 4) (ptr-read-u32 address 0))
         (nl-ffi-memory-release owner)))))
 
+(defun ngit-transport--spawn-log (argv env cwd log)
+  "Run ARGV in CWD with ENV and redirect both outputs to LOG."
+  (ngit-transport--spawn
+   (append (list "/bin/sh" "-c" "out=$1; shift; exec \"$@\" >\"$out\" 2>&1"
+                 "ngit-child" log)
+           argv)
+   env cwd 'inherit t))
+
 (defun ngit-transport--errno-string (number)
   (or (cdr (assq number '((2 . "No such file or directory")
                            (5 . "Input/output error")
