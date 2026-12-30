@@ -220,8 +220,7 @@
       (setq ngit-tr--depth #x7fffffff ngit-tr--depth-relative nil))
      ((equal option "--shallow-since")
       (require 'ngit-date)
-      (setq ngit-tr--shallow-since (ngit--parse-approxidate value t))
-      (unless ngit-tr--shallow-since (ngit--die "fatal: invalid shallow date %s" value)))
+      (setq ngit-tr--shallow-since (ngit--parse-approxidate value)))
      ((equal option "--shallow-exclude") (push value ngit-tr--shallow-exclude))
      (t
       (unless (and (string-match-p "\\`[0-9]+\\'" value) (> (string-to-number value) 0))
