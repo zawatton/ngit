@@ -73,9 +73,10 @@ def one(seed, case, ngit, keep):
     repos = [os.path.join(top, n) for n in ("git", "ngit")]
     command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-tag", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "push-if-asked", "push-signed", "ref-sign", "ssh-sign", "ssh-verify", "ssh-default", "x509-sign", "x509-verify"])
     push_ssh = command == "push-signed" and bool(rng.randrange(2))
+    push_x509 = command == "push-signed" and not push_ssh and bool(rng.randrange(2))
     ssh_mode = command in ("ssh-sign", "ssh-verify") or push_ssh
     ssh_default_mode = command == "ssh-default"
-    x509_mode = command in ("x509-sign", "x509-verify")
+    x509_mode = command in ("x509-sign", "x509-verify") or push_x509
     ssh_key = os.path.join(top, "ssh-key")
     ssh_allowed = os.path.join(top, "allowed-signers")
     env = dict(os.environ, HOME=os.path.join(top, "home"),
@@ -285,6 +286,9 @@ def one(seed, case, ngit, keep):
         if push_ssh:
             run(["git", "--git-dir", remote, "config", "gpg.format", "ssh"], top, env)
             run(["git", "--git-dir", remote, "config", "gpg.ssh.allowedSignersFile", ssh_allowed], top, env)
+        elif push_x509:
+            run(["git", "--git-dir", remote, "config", "gpg.format", "x509"], top, env)
+            run(["git", "--git-dir", remote, "config", "gpg.x509.program", signer], top, env)
         hook_log = os.path.join(top, "push-cert-hook.log")
         hook_path = os.path.join(remote, "hooks", "pre-receive")
         with open(hook_path, "w", encoding="utf-8") as f:
@@ -390,6 +394,9 @@ def one(seed, case, ngit, keep):
         if push_ssh:
             run(["git", "--git-dir", receiver, "config", "gpg.format", "ssh"], top, env)
             run(["git", "--git-dir", receiver, "config", "gpg.ssh.allowedSignersFile", ssh_allowed], top, env)
+        elif push_x509:
+            run(["git", "--git-dir", receiver, "config", "gpg.format", "x509"], top, env)
+            run(["git", "--git-dir", receiver, "config", "gpg.x509.program", signer], top, env)
         receiver_log = os.path.join(top, "ngit-receiver-hook.log")
         open(receiver_log, "w", encoding="utf-8").close()
         receiver_hook = os.path.join(receiver, "hooks", "pre-receive")

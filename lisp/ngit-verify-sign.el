@@ -57,7 +57,7 @@
                          (when kind
                            (let ((start (string-match (concat "^" kind " .*<\\([^>]+\\)> ") payload)))
                              (and start (match-string 1 payload)))))
-                       (and (string-match "\\npusher \\([^ ]+\\) " payload)
+                       (and (string-match "\\npusher .*<\\([^>]+\\)> " payload)
                             (match-string 1 payload))
                        (ngit-config-get repo "user.email")))
          (sigpath (make-temp-file "ngit-verify-ssh-"))
@@ -71,24 +71,53 @@
                    (and principal (list "-I" principal))
                    (list "-n" "git") (and revoked (list "-r" revoked))
                    (list "-s" sigpath)))
+         (find-principal-command
+          (and allowed
+               (append
+                (list "/bin/sh" "-c"
+                      "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
+                      "ngit-find-principal" outpath errpath program
+                      "-Y" "find-principals" "-f" allowed "-s" sigpath))))
          (env (ngit-hook--env-apply process-environment
                                     (ngit-hook--repository-env repo)))
          (status nil) (out "") (err ""))
     (unless allowed (ngit--die "error: gpg.ssh.allowedSignersFile is not configured"))
-    (unless principal (ngit--die "error: cannot determine SSH signature principal"))
     (unwind-protect
         (progn
           (ngit-write-file sigpath signature)
+          ;; Push certificates identify an SSH pusher by key fingerprint,
+          ;; rather than the email principal used by commit and tag headers.
+          ;; Ask ssh-keygen which allowed principal owns the signature.
+          (when (and (not principal) find-principal-command
+                     (zerop (ngit-transport-run-command
+                             find-principal-command env (ngit--hook-cwd repo) nil)))
+            (setq principal
+                  (car (split-string
+                        (ngit-native-read-bytes outpath 0
+                                               (ngit-native-file-size outpath))
+                        "\n" t))))
+          (unless principal (ngit--die "error: cannot determine SSH signature principal"))
+          (setq command
+                (append
+                 (list "/bin/sh" "-c"
+                       "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
+                       "ngit-verify-ssh" outpath errpath program "-Y" "verify")
+                 (and allowed (list "-f" allowed))
+                 (and principal (list "-I" principal))
+                 (list "-n" "git") (and revoked (list "-r" revoked))
+                 (list "-s" sigpath)))
           (setq status (ngit-transport-run-command
-                        command env (ngit--hook-cwd repo) payload)
-                out (ngit-native-read-bytes outpath 0 (ngit-native-file-size outpath))
+                        command env (ngit--hook-cwd repo) payload))
+          (remhash outpath ngit-native--sizes)
+          (remhash errpath ngit-native--sizes)
+          (setq out (ngit-native-read-bytes outpath 0 (ngit-native-file-size outpath))
                 err (ngit-native-read-bytes errpath 0 (ngit-native-file-size errpath)))
           (when (and (zerop status)
                      (not (ngit-sign--trust-accepted-p repo "[GNUPG:] TRUST_FULLY")))
             (setq status 1))
           (when show-errors
             (ngit-native-write-stderr (concat out err)))
-          (if details (list status out (concat out err)) status))
+          (if details (list status out (concat out err) principal) status))
       (dolist (file (list sigpath outpath errpath))
         (ngit-native-close file)
         (remhash file ngit-native--sizes)
