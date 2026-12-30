@@ -1219,6 +1219,9 @@ APPLIED tells whether the patches were applied."
            (when (or (file-exists-p temporary) (file-symlink-p temporary))
              (ngit-delete-file temporary))))))))
 
+(defvar ngit-patch--prune-cwd nil
+  "Saved process directory for empty-parent pruning in a patch series.")
+
 (defun ngit-patch--write-worktree (repo prepared)
   ;; Remove preimages before creating any result, including symlinks that
   ;; the post-patch path checks treated as removed ancestors.
@@ -1234,7 +1237,8 @@ APPLIED tells whether the patches were applied."
                      (not (equal old (plist-get one :path))))
             (let ((dir (directory-file-name (file-name-directory file)))
                   (top (directory-file-name (ngit-repo-toplevel repo)))
-                  (cwd (progn (require 'ngit-reset) (ngit--reset-original-cwd))))
+                  (cwd (or ngit-patch--prune-cwd
+                           (progn (require 'ngit-reset) (ngit--reset-original-cwd)))))
               (while (and (not (equal dir top)) (file-directory-p dir)
                           (not (equal dir cwd))
                           (null (ngit--dir-names (file-name-as-directory dir))))

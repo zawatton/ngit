@@ -603,7 +603,8 @@ QUIET drops what it has to say."
 (defun ngit-patch--am-run (repo &optional resume)
   "Apply the mails from the current one on (am_run).
 RESUME takes the current one's message, author and patch from the session."
-  (let (dirty)
+  (let ((ngit-patch--prune-cwd (ngit--reset-original-cwd))
+        dirty)
     (ngit-am--unlink repo "dirtyindex")
     ;; A copied or touched file is unmodified; only its stat data is stale.
     (ngit-patch--am-refresh-index repo)
