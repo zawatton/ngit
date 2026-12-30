@@ -11,30 +11,40 @@
 (defvar ngit-hash-name)
 (defvar ngit-sign--config-error nil)
 
-(defun ngit-sign--configured-value (repo key valid-values &optional kind)
+(defun ngit-sign--invalid-config (entry kind)
+  "Report a missing or invalid signing configuration ENTRY for KIND."
+  (let* ((key (car entry))
+         (value (cdr entry))
+         (origin (and ngit--config-entry-origins
+                      (gethash entry ngit--config-entry-origins)))
+         (location (if (consp origin) (car origin) origin))
+         (line (and (consp origin) (cdr origin))))
+    (setq ngit-sign--config-error t)
+    (ngit--die-with
+     128 "%s\n%s%s"
+     (if (eq value t)
+         (format "error: missing value for '%s'" key)
+       (format "error: invalid value for '%s': '%s'" key value))
+     (cond ((equal location "command line:")
+            (format "fatal: unable to parse '%s' from command-line config" key))
+           ((and location (string-prefix-p "file:" location))
+            (format "fatal: bad config variable '%s' in file '%s' at line %d"
+                    key (substring location 5) (or line 1)))
+           (t (format "fatal: bad config variable '%s'" key)))
+     (if (eq kind 'push) "\nfatal: the remote end hung up unexpectedly" ""))))
+
+(defun ngit-sign--configured-value (repo key valid-values &optional kind ignore-case)
   "Return REPO's KEY, checking VALID-VALUES for command KIND."
-  (let ((value (ngit-config-get repo key)))
-    (when (and value (not (member (downcase value) valid-values)))
-      (let* ((entry (assoc key (reverse (ngit-config-entries repo))))
-             (origin (and ngit--config-entry-origins
-                          (gethash entry ngit--config-entry-origins)))
-             (location (if (consp origin) (car origin) origin))
-             (line (and (consp origin) (cdr origin))))
-        (setq ngit-sign--config-error t)
-        (ngit--die-with
-         128 "error: invalid value for '%s': '%s'\nfatal: bad config variable '%s'%s%s"
-         key value key
-         (cond ((and location (string-prefix-p "file:" location))
-                (format " in file '%s' at line %d" (substring location 5) (or line 1)))
-               ((equal location "command line:") " in command line")
-               (t ""))
-         (if (eq kind 'push) "\nfatal: the remote end hung up unexpectedly" ""))))
-    (and value (downcase value))))
+  (let* ((value (ngit-config-get repo key))
+         (normalized (if (and ignore-case (stringp value)) (downcase value) value)))
+    (when (and value (not (member normalized valid-values)))
+      (ngit-sign--invalid-config (assoc key (reverse (ngit-config-entries repo))) kind))
+    normalized))
 
 (defun ngit-sign--validate-min-trust (repo &optional kind)
   "Reject an invalid `gpg.minTrustLevel' value in REPO for KIND."
   (ngit-sign--configured-value
-   repo "gpg.mintrustlevel" '("undefined" "never" "marginal" "fully" "ultimate") kind))
+   repo "gpg.mintrustlevel" '("undefined" "never" "marginal" "fully" "ultimate") kind t))
 
 (defun ngit-sign--format (repo &optional kind)
   "Return REPO's configured signing format for KIND."
