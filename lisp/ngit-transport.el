@@ -502,6 +502,7 @@ then lets a repository of another format go on."
               (list 0 (seq-filter (lambda (line) (string-prefix-p "shallow " line)) lines))))))
 
 (defun ngit-tr--short (ref)
+  (setq ref (ngit-refname-text ref))
   (cond ((string-prefix-p "refs/heads/" ref) (substring ref 11))
         ((string-prefix-p "refs/tags/" ref) (substring ref 10))
         ((string-prefix-p "refs/remotes/" ref) (substring ref 13)) (t ref)))
@@ -2192,6 +2193,10 @@ A tag that is only the source of a refspec is still followed, as in git."
           no-write (or dry-run no-write)
           ngit-tr--server-options (nreverse ngit-tr--server-options)
           ngit-tr--negotiation-tips (nreverse ngit-tr--negotiation-tips))
+    (when (and stdin-refspecs
+               (or multiple
+                   (and remote (ngit-tr--config-all repo (concat "remotes." remote)))))
+      (ngit--die "fatal: --stdin can only be used when fetching from one remote"))
     (let* ((configured-jobs (ngit-config-int repo "fetch.parallel" 1))
            (check-forced (if (eq show-forced-updates 'off) nil
                            (if show-forced-updates t
@@ -2206,6 +2211,8 @@ A tag that is only the source of a refspec is still followed, as in git."
         (ngit--die "fatal: fetch.parallel cannot be negative"))
       (when (and porcelain (memq submodules '(yes on-demand)))
         (ngit--die "fatal: options '--porcelain' and '--recurse-submodules' cannot be used together"))
+      (when (and stdin-refspecs batch)
+        (ngit--die "fatal: --stdin can only be used when fetching from one remote"))
       (setq submodules (if porcelain 'no (or submodules (ngit-tr--fetch-recurse-config repo))))
       (cond
        ;; Without a default remote there is nothing to do, which is no error.
@@ -2237,7 +2244,6 @@ A tag that is only the source of a refspec is still followed, as in git."
                      (cond (tags '("--tags")) (no-tags '("--no-tags")))
                      (cond (quiet '("-q")) (verbose (make-list (min 2 verbose) "-v")))
                      (when no-write '("--no-write-fetch-head"))
-                     (when prefetch '("--prefetch"))
                      (when porcelain '("--porcelain")))))
        (t
         (let ((status
@@ -2312,7 +2318,9 @@ A tag that is only the source of a refspec is still followed, as in git."
                                      (ngit-tr--config-all repo (concat remote-key "fetch")))
                              (when prune-tags '("refs/tags/*:refs/tags/*"))))
            (explicit (not (null specs)))
-           (specs (or specs tracking '("HEAD")))
+           (specs (or (and specs (if prefetch
+                                    (mapcar #'ngit-tr--prefetch-refspec specs) specs))
+                      tracking '("HEAD")))
            (conn nil) (updates nil) (deletions nil) (auto-tags nil)
            (promisor (and (ngit--partial-p repo)
                           (progn (require 'ngit-promisor)
@@ -2576,7 +2584,14 @@ A tag that is only the source of a refspec is still followed, as in git."
                       (if atomic (push (list dest oid old message) updates)
                         (ngit--write-ref repo dest oid old message))))
                   (when code
-                    (push (list code summary short (if dest (ngit-tr--short dest) "FETCH_HEAD") reason old oid (or dest "FETCH_HEAD")) rows)))))
+                    (push (list code summary short
+                                (if dest
+                                    (ngit-tr--short
+                                     (if (and prefetch (not explicit)
+                                              (string-prefix-p "refs/prefetch/" dest))
+                                         (concat "refs/" (substring dest 14)) dest))
+                                  "FETCH_HEAD")
+                                reason old oid (or dest "FETCH_HEAD")) rows)))))
             (setq rows (nreverse rows))
             (unless quiet
               (if porcelain

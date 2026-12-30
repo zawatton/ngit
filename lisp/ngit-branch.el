@@ -117,6 +117,7 @@
   "Point REF at NEW (hex), logging MSG with OLD as the previous value.
 UNCHECKED corresponds to a NULL old OID in Git's reference transaction."
   ;; As git, write through symrefs, logging each of them too.
+  (setq ref (ngit-refname-text ref))
   (let ((chain (if (string-prefix-p "refs/" ref) (reverse (ngit-ref-chain repo ref)) (list ref))))
     (ngit--write-direct-ref repo (car chain) new old msg unchecked)
     (when msg

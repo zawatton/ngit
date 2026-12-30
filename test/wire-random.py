@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare git:// ls-remote with Git over local loopback.
 
-Usage: wire-random.py NGIT --seeds S[,S2|A-B] --seconds N [--keep]
+Usage: wire-random.py NGIT --seeds S[,S2|A-B] --seconds N [--workers N] [--keep]
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -131,7 +131,7 @@ def object_inventory(ngit, git, repo, home):
 
 
 def listener_ready(port, process):
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         if process.poll() is not None:
             return False
@@ -388,15 +388,24 @@ def one(seed, case, ngit, git, home, keep):
             cleanup()
 
 
-def worker(worker_id, ngit, git, initial, seconds, keep):
+def worker(worker_id, worker_count, ngit, git, initial, seconds, keep):
     home = tempfile.mkdtemp(prefix="wire-home-%d-" % worker_id)
     start = time.monotonic()
     cases = 0
     failures = 0
     counts = {}
+    fixed_index = worker_id
+    extra_index = 0
     try:
-        while time.monotonic() - start < seconds:
-            seed = initial[(worker_id + cases) % len(initial)] + worker_id * 1000003 + cases // len(initial)
+        while time.monotonic() - start < seconds or fixed_index < len(initial):
+            if fixed_index < len(initial):
+                seed = initial[fixed_index]
+                fixed_index += worker_count
+            else:
+                seed = (initial[(worker_id + extra_index) % len(initial)]
+                        + (extra_index // len(initial) + 1) * 100000000
+                        + worker_id * 1000003)
+                extra_index += 1
             cases += 1
             try:
                 same, detail, command = one(seed, cases, ngit, git, home, keep)
@@ -433,7 +442,8 @@ def main():
     counts = {}
     cases = failures = 0
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
-        futures = [pool.submit(worker, i, ngit, git, initial, args.seconds, args.keep)
+        futures = [pool.submit(worker, i, args.workers, ngit, git, initial,
+                               args.seconds, args.keep)
                    for i in range(args.workers)]
         for future in as_completed(futures):
             worker_cases, worker_failures, worker_counts = future.result()
