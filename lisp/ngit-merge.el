@@ -587,7 +587,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
       (string-match-p "\\`subtree\\(?:=.*\\)?\\'" option)))
 
 (defun ngit-cmd-merge (repo args)
-  (let ((quiet nil) (messages nil) (ff 'yes) (squash nil) (no-commit nil)
+  (let ((quiet nil) (messages nil) (ff 'yes) (ff-no-ff-explicit nil)
+        (squash nil) (no-commit nil)
         (stat (ngit-config-bool repo "merge.stat" t)) (log-count (ngit--merge-log-config repo)) (alone (null (cdr args)))
         (abort nil) (continue nil) (explicit-commit nil) (snapshot nil) (names nil)
         (no-verify nil) (edit 'default) (cleanup nil) (into-name nil) (rerere nil)
@@ -643,7 +644,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                               (or (pop args) (ngit--option-missing "merge" a))
                             (substring a 12))))
          ((string= a "--ff") (setq ff 'yes))
-         ((string= a "--no-ff") (setq ff 'no))
+         ((string= a "--no-ff") (setq ff 'no ff-no-ff-explicit t))
          ((string= a "--ff-only") (setq ff 'only))
          ((string= a "--squash") (setq squash t))
          ((string= a "--no-squash") (setq squash nil))
@@ -729,7 +730,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
         (ngit--die (concat "fatal: You have not concluded your merge (MERGE_HEAD exists)."
                            (if (ngit-config-bool repo "advice.resolveConflict" t)
                                "\nPlease, commit your changes before you merge." ""))))
-      (when (and squash (eq ff 'no)) (ngit--die "fatal: options '--squash' and '--no-ff.' cannot be used together"))
+      (when (and squash ff-no-ff-explicit)
+        (ngit--die "fatal: options '--squash' and '--no-ff.' cannot be used together"))
       (when (and squash explicit-commit) (ngit--die "fatal: options '--squash' and '--commit.' cannot be used together"))
       (unless names (setq names (list (ngit--merge-upstream repo))))
       (when (equal names '("-")) (setq names '("@{-1}")))

@@ -326,6 +326,11 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
               (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
               ;; Putting saved changes back takes them out again.
               (unless snapshot (ngit-octopus--leave-written repo ours))
+              (when (cdr heads)
+                (setq ngit--out (append captured-output ngit--out))
+                (dolist (line (nreverse captured-error))
+                  (funcall write-error line))
+                (ngit--die-with 2 "Merge with strategy octopus failed."))
               (ngit--die-with 2 "Merge with strategy octopus failed."))
             (setq tree (plist-get (cdr result) :tree)
                   conflicts (plist-get (cdr result) :conflicts)
