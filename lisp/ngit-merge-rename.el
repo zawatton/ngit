@@ -17,6 +17,7 @@
 (defvar ngit-merge-in-memory)
 
 (defvar ngit-merge-recursive-order)
+(defvar ngit-merge-undo-records)
 (defvar ngit-merge-rename-selection 'config
   "Whether to detect file renames in recursive strategies.")
 
@@ -240,15 +241,27 @@ consume a source even when two different sources meet at one destination."
            (t
             (let* ((prior (gethash d original))
                    (collision (if od (aref prior 3) (aref prior 2))))
+              (when (and ngit-merge-recursive-order (zerop depth) collision (not (and od td)))
+                (dolist (record (list (gethash s original) prior))
+                  (let ((path (aref record 0)) (base (aref record 1))
+                        (ours (aref record 2)) (theirs (aref record 3)))
+                    ;; Removing both copies of a source consumes its stage one.
+                    (when (and (or (not (ngit-merge--same ours theirs))
+                                   (and base (not (or ours theirs))))
+                               (not (assoc path ngit-merge-undo-records)))
+                      (push (cons path (ngit--resolve-undo-record
+                                        path (vector nil base ours theirs)))
+                            ngit-merge-undo-records)))))
               (ngit-merge-rename--clear dest)
               (cond
                ;; The legacy strategy resolves rename/delete before
                ;; considering an unrelated addition at the destination.
                ((and collision (not (and od td))
                      (or (not ngit-merge-recursive-order) (and o th) replacement-o replacement-th))
-                (let* ((ngit-merge-marker-extra
-                        (+ ngit-merge-marker-extra (if ngit-merge-recursive-order 0 1)))
-                       (inner (ngit-merge-rename--merged repo d b o th ol tl depth t)))
+                (let* ((ngit-merge-marker-extra (1+ ngit-merge-marker-extra))
+                       (inner (if (and ngit-merge-recursive-order (not od))
+                                  (ngit-merge-rename--merged repo d b th o ol tl depth t)
+                                (ngit-merge-rename--merged repo d b o th ol tl depth t))))
                   (aset dest (if od 2 3) (ngit-merge--copy (car inner) d))
                   (aset dest (if od 3 2) collision)
                   (when (and ngit-merge-recursive-order o th

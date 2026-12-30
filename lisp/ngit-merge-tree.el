@@ -78,6 +78,9 @@ Other merge callers retain their tree-only naming policy.")
     (puthash out t names)
     out))
 
+(defvar ngit-merge-undo-records nil
+  "Resolve-undo records collected while planning a legacy merge.")
+
 (defvar ngit-merge-recursive-order nil
   "Non-nil lists path messages last path first, as merge-recursive.c
 prints them while it walks the entries backwards (git am).")
@@ -210,7 +213,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
          (names (make-hash-table :test 'equal))
          (paths nil) (records nil) (depth (if (numberp virtual) virtual (if virtual 1 0)))
          (entries nil) (worktree nil) (conflicts nil) (messages nil) (path-messages nil)
-         (directory-metadata nil) (directory-conflict nil) resolve-undo
+         (directory-metadata nil) (directory-conflict nil) ngit-merge-undo-records
          (renames (ngit-merge-renames-p repo)) (renamed nil)
          (ngit--attr-worktree-overlay nil) (ngit--attr-worktree-overlay-cache nil))
     ;; Keep a side list: enumerating hash tables is expensive in NeLisp.
@@ -322,8 +325,11 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                  (clean (nth 1 content)))
             (aset rec 4 (car content))
             (aset rec 5 (or (eq (aref rec 7) 'path-conflict) (not clean)))
-            (when (and ngit-merge-recursive-order (zerop depth) clean (not (aref rec 5)))
-              (push (ngit--resolve-undo-record path (vector nil b o th)) resolve-undo))
+            (when (and ngit-merge-recursive-order (zerop depth) clean (not (aref rec 5))
+                       (or (not (eq (aref rec 7) 'rename-add))
+                           (not (assoc path ngit-merge-undo-records))))
+              (push (cons path (ngit--resolve-undo-record path (vector nil b o th)))
+                    ngit-merge-undo-records))
             (let ((progress (nth 2 content))
                   (conflict (unless (or clean (eq (aref rec 7) 'rename-add))
                               (list (concat "CONFLICT (" (if b "content" "add/add")
@@ -427,7 +433,11 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
       (list :entries entries :worktree worktree :conflicts (nreverse conflicts)
             :conflicted (and (or conflicts directory-conflict) t)
             :messages messages :path-messages (nreverse path-messages)
-            :resolve-undo (when resolve-undo (apply #'concat resolve-undo))
+            :resolve-undo (when ngit-merge-undo-records
+                            (mapconcat #'cdr
+                                       (sort ngit-merge-undo-records
+                                             (lambda (a b) (string< (car a) (car b))))
+                                       ""))
             :tree tree :cache-tree root))))
 
 (defun ngit-merge--base (repo one two depth &optional labelled)
