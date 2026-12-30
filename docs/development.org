@@ -1080,6 +1080,10 @@ tester also compares the loopback server's request log. Set =SHOW= and
 =CHARS= to control how many mismatches and how much of each to print.
 The smart HTTP discovery tests also compare fetch with and without
 matching refs across both directions of a static remote hash mismatch.
+The credential random test varies absolute and relative static discovery
+redirects, checks their request traces, and compares helper lookups and
+approvals with =credential.useHttpPath= enabled. It also compares a
+single-branch static clone without a remote =HEAD= and its subsequent fetch.
 See [[file:http-peer-compatibility.md][the peer comparison report]] for the
 acceptance seed ranges. On Linux containers that do not reap orphaned
 children, run the test driver under a child subreaper and check the process
