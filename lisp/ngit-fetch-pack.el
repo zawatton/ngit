@@ -15,9 +15,69 @@
                     (t "localhost"))))
     (format "fetch-pack %d on %s\n" (emacs-pid) host)))
 
+(defun ngit-fetch-pack--diag-decode (url)
+  "Decode the nonzero percent escapes in URL for display."
+  (replace-regexp-in-string
+   "%[[:xdigit:]][[:xdigit:]]"
+   (lambda (escape)
+     (let ((byte (string-to-number (substring escape 1) 16)))
+       (if (zerop byte) escape (unibyte-string byte))))
+   (ngit-refname-bytes url) t t))
+
+(defun ngit-fetch-pack--diag-url (url)
+  "Print the transport components of URL without making a connection."
+  (let ((scheme (string-search "://" url)) (protocol "file") (host "") (path url) port)
+    (cond
+     (scheme
+      (setq protocol (substring url 0 scheme))
+      (unless (member protocol '("file" "git" "ssh"))
+        (ngit--die "fatal: protocol '%s' is not supported" protocol))
+      (let* ((rest (ngit-fetch-pack--diag-decode (substring url (+ scheme 3))))
+             (slash (string-search "/" rest)))
+        (unless slash
+          (ngit--die "fatal: no path specified; see 'git help pull' for valid url syntax"))
+        (setq host (substring rest 0 slash)
+              path (substring rest (if (and (not (equal protocol "file"))
+                                             (string-prefix-p "/~" (substring rest slash)))
+                                        (1+ slash) slash)))))
+     ((and (not (ngit-windows-p))
+           (string-match "\\`\\([^/]+?\\):\\(.*\\)\\'" url))
+      (let ((authority (match-string 1 url)))
+        (setq protocol "ssh" path (match-string 2 url))
+        (when (string-match "\\[[^]]*\\]" url)
+          (let* ((start (match-beginning 0))
+                 (end (match-end 0)))
+            (when (and (< start (length authority)) (< end (length url))
+                       (= (aref url end) ?:))
+              (setq authority (substring url 0 end)
+                    path (substring url (1+ end))))))
+        (setq host authority)))
+     ((string-empty-p url)
+      (ngit--die "fatal: no path specified; see 'git help pull' for valid url syntax")))
+    (when (equal protocol "ssh")
+      (let* ((at (cl-position ?@ host :from-end t))
+             (start (if at (1+ at) 0))
+             (close (and (< start (length host)) (= (aref host start) ?\[)
+                         (string-search "]" host start)))
+             (colon (if close (string-search ":" host close)
+                      (and scheme (cl-position ?: host :from-end t))))
+             (value (and colon (substring host (1+ colon)))))
+        (when (and value (string-match-p "\\`[0-9]+\\'" value)
+                   (<= (string-to-number value) 65535))
+          (setq port value))
+        (cond
+         (close (setq host (concat (substring host 0 start)
+                                   (substring host (1+ start) close))))
+         (port (setq host (substring host 0 colon))))))
+    (ngit--emit "Diag: url=" (ngit-refname-bytes url) "\nDiag: protocol=" protocol "\n"
+                (if (equal protocol "ssh") "Diag: userandhost=" "Diag: hostandport=") host "\n")
+    (when (equal protocol "ssh") (ngit--emit "Diag: port=" (or port "NONE") "\n"))
+    (ngit--emit "Diag: path=" path "\n")
+    0))
+
 (defun ngit-cmd-fetch-pack (repo args)
   "Fetch objects and print requested refs using the options in ARGS."
-  (let (remote refs all stdin quiet no-progress keep
+  (let (remote refs all stdin quiet no-progress keep diagnostic
         (ngit-tr--upload-program nil)
         (ngit-tr--transport-verbose nil)
         (ngit-tr--include-tag nil)
@@ -38,6 +98,7 @@
          ((member arg '("-h" "--help")) (ngit-fetch-pack--usage))
          ((equal arg "--all") (setq all t))
          ((equal arg "--stdin") (setq stdin t))
+         ((equal arg "--diag-url") (setq diagnostic t))
          ((member arg '("-q" "--quiet")) (setq quiet t))
          ((member arg '("-v" "--verbose")) (setq ngit-tr--transport-verbose t))
          ((member arg '("-k" "--keep")) (setq keep t))
@@ -64,38 +125,40 @@
          ((string-prefix-p "-" arg) (ngit-fetch-pack--usage))
          (t (setq remote arg)))))
     (unless remote (ngit-fetch-pack--usage))
-    (when keep (setq ngit-tr--keep-received-pack (ngit-fetch-pack--keep-message)))
-    (setq refs (mapcar #'ngit-refname-bytes
-                       (append args
-                               (when stdin
-                                 (split-string (ngit-native-read-stdin) "[\r\n]+" t))))
-          ngit-tr--server-options (nreverse ngit-tr--server-options)
-          ngit-tr--fetch-progress (if (or quiet no-progress) 'no t)
-          ngit-tr--upload-program
-          (or ngit-tr--upload-program
-              (ngit-config-get repo (concat "remote." remote ".uploadpack"))))
-    (let* ((url (ngit-tr--url repo remote))
-           (conn (ngit-tr--open-upload repo url)))
-      (unwind-protect
-          (let* ((adv (ngit-tr--advertise conn))
-                 (available (seq-filter (lambda (ref) (nth 1 ref)) (car adv)))
-                 (selected (seq-filter
-                            (lambda (ref)
-                              (and (not (string-suffix-p "^{}" (car ref)))
-                                   (or all (member (car ref) refs))))
-                            available))
-                 (missing (seq-remove (lambda (name) (assoc name available))
-                                      (sort (delete-dups refs) #'string<))))
-            (ngit-tr--receive repo conn adv (mapcar #'cadr selected))
-            (when ngit-tr--kept-pack
-              (ngit--emit "keep\t" ngit-tr--kept-pack "\n"))
-            (dolist (name missing)
-              (ngit-native-write-stderr (format "error: no such remote ref %s\n" name)))
-            (dolist (ref selected)
-              (ngit--emit (nth 1 ref) " " (car ref) "\n"))
-            (if (and selected (null missing)) 0 1))
-        (ngit-tr--finish-write conn)
-        (ngit-tr--close conn)))))
+    (if diagnostic
+        (ngit-fetch-pack--diag-url remote)
+      (when keep (setq ngit-tr--keep-received-pack (ngit-fetch-pack--keep-message)))
+      (setq refs (mapcar #'ngit-refname-bytes
+                         (append args
+                                 (when stdin
+                                   (split-string (ngit-native-read-stdin) "[\r\n]+" t))))
+            ngit-tr--server-options (nreverse ngit-tr--server-options)
+            ngit-tr--fetch-progress (if (or quiet no-progress) 'no t)
+            ngit-tr--upload-program
+            (or ngit-tr--upload-program
+                (ngit-config-get repo (concat "remote." remote ".uploadpack"))))
+      (let* ((url (ngit-tr--url repo remote))
+             (conn (ngit-tr--open-upload repo url)))
+        (unwind-protect
+            (let* ((adv (ngit-tr--advertise conn))
+                   (available (seq-filter (lambda (ref) (nth 1 ref)) (car adv)))
+                   (selected (seq-filter
+                              (lambda (ref)
+                                (and (not (string-suffix-p "^{}" (car ref)))
+                                     (or all (member (car ref) refs))))
+                              available))
+                   (missing (seq-remove (lambda (name) (assoc name available))
+                                        (sort (delete-dups refs) #'string<))))
+              (ngit-tr--receive repo conn adv (mapcar #'cadr selected))
+              (when ngit-tr--kept-pack
+                (ngit--emit "keep\t" ngit-tr--kept-pack "\n"))
+              (dolist (name missing)
+                (ngit-native-write-stderr (format "error: no such remote ref %s\n" name)))
+              (dolist (ref selected)
+                (ngit--emit (nth 1 ref) " " (car ref) "\n"))
+              (if (and selected (null missing)) 0 1))
+          (ngit-tr--finish-write conn)
+          (ngit-tr--close conn))))))
 
 (provide 'ngit-fetch-pack)
 ;;; ngit-fetch-pack.el ends here
