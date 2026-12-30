@@ -477,6 +477,22 @@ def fixture(root, name):
             git(repo, "add", "rename")
         return repo
 
+    if name == "dirty-rename-destination":
+        path = repo / "old"
+        text = b"".join(f"line {index}\n".encode() for index in range(20))
+        write(repo, "old", text)
+        git(repo, "add", "old")
+        git(repo, "commit", "-qm", "tracked source")
+        git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-qc", "side")
+        path.write_bytes(text.replace(b"line 6\n", b"theirs\n"))
+        git(repo, "commit", "-qam", "edit source")
+        git(repo, "switch", "-q", "main")
+        git(repo, "mv", "old", "new")
+        git(repo, "commit", "-qm", "move source")
+        write(repo, "new", text.replace(b"line 12\n", b"local\n"))
+        return repo
+
     if name == "am-fallback-cwd":
         lines = [f"line {i}\n".encode() for i in range(20)]
         write(repo, "original/file", b"".join(lines))
@@ -1028,6 +1044,12 @@ def cases():
                 "-Xno-renormalize", "-Xrename-threshold=60%", "base"))
     yield Case("revert-empty-status-from-subdirectory", "dirty",
                ("revert", "--no-edit", "clean"), subdirectory="sub")
+    yield Case("dirty-rename-destination-recursive", "dirty-rename-destination",
+               ("merge-recursive", "base", "--", "HEAD", "side"))
+    yield Case("dirty-rename-destination-am", "dirty-rename-destination",
+               ("am", "-3"), stdin=b"@patch:side@")
+    yield Case("dirty-rename-destination-ort", "dirty-rename-destination",
+               ("merge", "--no-edit", "side"))
     for transition in ("add", "replace", "delete"):
         fixture_name = f"checkout-attr-transition-{transition}"
         yield Case(f"{fixture_name}-ort", fixture_name, ("merge", "--no-edit", "side"))

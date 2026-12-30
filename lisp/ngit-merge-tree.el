@@ -232,6 +232,35 @@ paths use their original base, or the incoming addition without a base."
   (push (cons path (ngit--resolve-undo-record path (vector nil base ours theirs)))
         ngit-merge-undo-records))
 
+(defun ngit-merge--protect-dirty-renames (repo renames table names label)
+  "Keep a dirty recursive rename destination and put the merged file beside it."
+  (let* ((index (ngit-read-index repo))
+         (old (aref index 0))
+         (ngit-merge-unique-worktree-root (ngit-repo-toplevel repo))
+         (ngit--attr-worktree-overlay nil)
+         kept)
+    (ngit-wt-setup ngit-merge-unique-worktree-root)
+    (dolist (rename renames)
+      (let* ((path (cdr rename))
+             (record (gethash path table))
+             (result (aref record 4))
+             (previous (ngit-index-lookup old path)))
+        (when (and result previous (not (aref record 5))
+                   (not (ngit-merge--same result previous))
+                   (not (ngit--switch-worktree-clean-p repo index previous)))
+          (let ((alternate (ngit-merge--unique path label names)))
+            (push previous kept)
+            (aset record 1 nil)
+            (aset record 2 result)
+            (aset record 3 nil)
+            (aset record 4 (ngit-merge--copy result alternate))
+            (aset record 5 t)
+            (aset record 6 (append (aref record 6)
+                                   (list (concat "Refusing to lose dirty file at " path)
+                                         (concat "Adding as " alternate " instead"))))
+            (aset record 7 'dirty-rename)))))
+    kept))
+
 (defun ngit-merge--full (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
   "Merge three binary trees with file renames, returning a result plist.
@@ -250,7 +279,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
          (entries nil) (worktree nil) (conflicts nil) (messages nil) (path-messages nil)
          (directory-metadata nil) (directory-conflict nil) ngit-merge-undo-records
          ngit-merge-early-diagnostics early-messages early-records
-         (renames (ngit-merge-renames-p repo)) (renamed nil)
+         (renames (ngit-merge-renames-p repo)) (renamed nil) renamed-ours preserved-paths
          (ngit--attr-worktree-overlay nil) (ngit--attr-worktree-overlay-cache nil))
     ;; Keep a side list: enumerating hash tables is expensive in NeLisp.
     (let ((side 1))
@@ -293,6 +322,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
           (when (nth 3 move) (push (car move) paths)))
         (when aligned (setq paths (sort paths #'string<)))
         (setq renamed right)
+        (when (and ngit-merge-recursive-order (zerop depth) (not ngit-merge-in-memory))
+          (setq renamed-ours left))
         (ngit-merge-rename-reconcile repo table left right ours-label theirs-label depth)
         (let ((dirs (ngit-merge-directory-reconcile
                      repo table paths ld rd ours theirs ours-label theirs-label depth config)))
@@ -430,6 +461,10 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
           (when (car directory) (aset rec 5 t))
           (when directory (aset rec 6 (append (cdr directory) (aref rec 6)))))
         (push rec records)))
+    (when (and renamed-ours (ngit-repo-toplevel repo))
+      (let ((kept (ngit-merge--protect-dirty-renames repo renamed-ours table names ours-label)))
+        (setq preserved-paths (mapcar (lambda (entry) (aref entry 0)) kept)
+              worktree (nconc kept worktree))))
     ;; A surviving directory wins the original pathname.  Its competing file
     ;; moves to the same unique branch-labelled path merge-ort would choose.
     (setq records (sort records (lambda (a b) (string< (aref a 0) (aref b 0)))))
@@ -494,7 +529,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
     (dolist (rec records)
       (let ((path (aref rec 0)) (result (aref rec 4)))
         (when result
-          (push (if (eq (aref rec 7) 'untracked-modify-delete)
+          (push (if (memq (aref rec 7) '(untracked-modify-delete dirty-rename))
                     result
                   (ngit-merge--copy result path))
                 worktree))
@@ -522,6 +557,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                                   (or conflicts directory-conflict)))
                    (ngit-ct-update repo root worktree))))
       (list :entries entries :worktree worktree :conflicts (nreverse conflicts)
+            :preserved-paths preserved-paths
             :conflicted (and (or conflicts directory-conflict) t)
             :messages (nconc (nreverse early-messages) messages)
             :path-messages (nreverse path-messages)
@@ -661,12 +697,13 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
     ;; Recursive stages a modify/delete conflict even if its worktree image
     ;; keeps our blob. Refuse a local edit before installing any paths.
     (when ngit-merge-recursive-order
-      (dolist (path (plist-get result :conflicts))
-        (let ((entry (ngit-index-lookup old path)))
-          (when (and entry
+      (let ((preserved (plist-get result :preserved-paths)))
+        (dolist (path (plist-get result :conflicts))
+          (let ((entry (ngit-index-lookup old path)))
+            (when (and (not (member path preserved)) entry
                      (ngit-merge--same entry (ngit-index-lookup image path))
                      (not (ngit--switch-worktree-clean-p repo index entry)))
-            (push path local)))))
+              (push path local))))))
     ;; A conflicted path is written out even when it was outside the
     ;; checkout and the result keeps our version of it.  One that was
     ;; checked out there against the patterns goes away instead, as in git.
