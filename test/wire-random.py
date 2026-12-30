@@ -226,7 +226,7 @@ def remote_helper_case(seed, ngit, git, home):
     return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
 
 
-def send_pack_matching_case(root, branch, rng, ngit, git, home):
+def send_pack_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     mode = rng.choice(["matching-update", "already-current", "empty"])
     names = ("ref-remote.git", "ngit-remote.git")
@@ -239,6 +239,18 @@ def send_pack_matching_case(root, branch, rng, ngit, git, home):
                  "refs/heads/" + branch], env).check_returncode()
     options = rng.choice([[], ["--dry-run"]])
     refs = rng.choice([[], [":"], ["+:"]])
+    stdin_data = None
+    if rng.randrange(2):
+        options.append("--stdin")
+        update = (branch + ":refs/heads/from-input").encode()
+        stdin_data = rng.choice([
+            b"", b":\n", b"\n", update, update + b"\r\n", update + b"\x00ignored\n",
+            update + b"\n" + branch.encode() + b":refs/heads/second-input\n",
+            update + b"\n\n", b"no-such-source\n",
+        ])
+        if rng.randrange(3) == 0:
+            options.append(rng.choice(["--all", "--mirror"]))
+    local = rng.randrange(3) == 0
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         port = reserved.getsockname()[1]
@@ -251,9 +263,9 @@ def send_pack_matching_case(root, branch, rng, ngit, git, home):
             if not listener_ready(port, daemon):
                 raise TimeoutError("receive-only test daemon did not listen")
             for executable, name in zip((git, ngit), names):
-                url = f"git://127.0.0.1:{port}/{name}"
+                url = os.path.join(root, name) if local else f"git://127.0.0.1:{port}/{name}"
                 result = run([executable, "-C", work, "-c", "push.default=nothing",
-                              "send-pack", *options, url, *refs], env)
+                              "send-pack", *options, url, *refs], env, stdin_data=stdin_data)
                 results.append((result.returncode, result.stdout,
                                 result.stderr.replace(name.encode(), b"remote.git")))
         finally:
@@ -270,7 +282,8 @@ def send_pack_matching_case(root, branch, rng, ngit, git, home):
                          "--batch-check"], env).stdout for path in repos]
     objects_equal = object_lists[0] == object_lists[1]
     return (results[0] == results[1] and files_equal and objects_equal,
-            f"send-pack options={options + refs!r} state={mode} Git={results[0]!r} "
+            f"send-pack options={options + refs!r} state={mode} local={local} "
+            f"stdin={stdin_data!r} Git={results[0]!r} "
             f"ngit={results[1]!r} files_equal={files_equal} objects_equal={objects_equal}",
             "send-pack")
 
@@ -387,7 +400,7 @@ def one(seed, case, ngit, git, home, keep):
     daemon = None
     try:
         if seed % 29 == 0:
-            return send_pack_matching_case(root, branch, rng, ngit, git, home)
+            return send_pack_case(root, branch, rng, ngit, git, home)
         if seed % 23 == 0:
             return fetch_pack_diag_case(root, rng, ngit, git, home)
         if seed % 19 == 0:

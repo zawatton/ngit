@@ -3657,7 +3657,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
            (remote (or explicit-remote (and branch (ngit-config-get repo (concat "branch." (ngit-refname-text branch) ".pushremote")))
                        (ngit-config-get repo "remote.pushdefault") default-remote))
            (url (or ngit-tr--push-url-override (ngit-tr--url repo remote t)))
-           (specs (ngit-tr--tag-refspecs (nreverse specs) nil))
+           (specs (if ngit-tr--send-pack-mode (nreverse specs)
+                    (ngit-tr--tag-refspecs (nreverse specs) nil)))
            (mirror-option mirror)
            (mirror (or mirror-option (ngit-config-bool repo (concat "remote." remote ".mirror") nil)))
            (mode (ngit-config-get repo "push.default"))
@@ -3738,7 +3739,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                 (ngit-tr--validate-refspec refspec nil)
                                 refspec))
                             specs)))
-      (dolist (spec specs) (ngit-tr--validate-refspec spec nil))
+      (unless ngit-tr--send-pack-mode
+        (dolist (spec specs) (ngit-tr--validate-refspec spec nil)))
       (when verbose
         (ngit-native-write-stderr (concat "Pushing to " (ngit-tr--display-url url) "\n")))
       (setq local-refs (or local-refs (ngit-tr--local-refs repo))

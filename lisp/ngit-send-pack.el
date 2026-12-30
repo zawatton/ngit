@@ -36,6 +36,8 @@
     (setq operands (nreverse operands))
     (let* ((refspecs (append (cdr operands) (when stdin (ngit-tr--stdin-ref-lines t))))
            (ngit-tr--send-pack-mode t))
+      (dolist (spec refspecs)
+        (ngit-tr--validate-refspec (ngit-refname-bytes spec) nil))
       (when (or (and all mirror) (and refspecs (or all mirror)))
         (ngit-send-pack--usage t))
       (unless (or all mirror refspecs)
