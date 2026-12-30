@@ -22,56 +22,70 @@
    "usage: git merge-index [-o] [-q] <merge-program> (-a | [--] [<filename>...])\n")
   (ngit--die-with 129 ""))
 
+(defun ngit-merge-index--stage-oid (entry)
+  (if entry (ngit-hex (aref entry 1)) ""))
+
+(defun ngit-merge-index--stage-mode (entry)
+  (if entry (format "%o" (aref entry 2)) ""))
+
+(defun ngit-merge-index--try (repo program path stages quiet keep-going)
+  "Invoke PROGRAM for PATH with its STAGES, returning whether it succeeded."
+  (let* ((base (aref stages 1)) (ours (aref stages 2)) (theirs (aref stages 3))
+         (status (ngit-merge-index--run
+                  repo program
+                  (list (ngit-merge-index--stage-oid base)
+                        (ngit-merge-index--stage-oid ours)
+                        (ngit-merge-index--stage-oid theirs)
+                        path
+                        (ngit-merge-index--stage-mode base)
+                        (ngit-merge-index--stage-mode ours)
+                        (ngit-merge-index--stage-mode theirs)))))
+    (when (and (not (equal status 0)) (not keep-going))
+      (ngit-merge-index--failed quiet))
+    (equal status 0)))
+
+(defun ngit-merge-index--failed (quiet)
+  (if quiet
+      (ngit--die-with 1 "")
+    (ngit--die-with 128 "fatal: merge program failed")))
+
 (defun ngit-cmd-merge-index (repo args)
   "Run a merge program for each selected unmerged index path."
-  (let ((stop nil) (quiet nil) (program nil) (all nil) (paths nil))
-    (while (and args (not program))
-      (let ((arg (pop args)))
-        (cond
-         ((member arg '("-h" "--help")) (ngit-merge-index--usage))
-         ((member arg '("-o" "--stop-on-failure")) (setq stop t))
-         ((member arg '("-q" "--quiet")) (setq quiet t))
-         ((string-prefix-p "-" arg)
-          (ngit--die-with 129 "error: unknown option `%s'" (string-remove-prefix "-" arg)))
-         (t (setq program arg)))))
-    (unless program (ngit-merge-index--usage))
-    (cond
-     ((equal args '("-a")) (setq all t))
-     ((and args (equal (car args) "--"))
-      (setq paths (cdr args))
-      (unless paths (ngit-merge-index--usage)))
-     (args (setq paths args))
-     (t (ngit-merge-index--usage)))
-    (let ((entries (ngit-index-entries repo)) (i 0) (failed nil))
-      (unless all
-        (dolist (path paths)
-          (unless (cl-some (lambda (entry) (equal path (aref entry 0))) entries)
-            (ngit--die-with 128 "fatal: git merge-index: %s not in the cache" path))))
-      (while (and (< i (length entries)) (not (and failed stop)))
-        (let* ((group (ngit-index-group entries i))
-               (stages (cdr group))
-               (path (aref (aref entries i) 0)))
-          (when (and (> (ngit-index-stage-mask stages) 0)
-                     (or all (member path paths)))
-            (let* ((base (aref stages 1)) (ours (aref stages 2)) (theirs (aref stages 3))
-                   (status
-                    (ngit-merge-index--run
-                     repo program
-                     (list (if base (ngit-hex (aref base 1)) "")
-                           (if ours (ngit-hex (aref ours 1)) "")
-                           (if theirs (ngit-hex (aref theirs 1)) "")
-                           path
-                           (if base (format "%o" (aref base 2)) "")
-                           (if ours (format "%o" (aref ours 2)) "")
-                           (if theirs (format "%o" (aref theirs 2)) "")))))
-              (unless (and status (= status 0)) (setq failed t))))
-          (setq i (car group))))
-      (when failed
-        (if quiet
-            (ngit--die-with 1 "")
-          (ngit-native-write-stderr "fatal: merge program failed\n")
-          (ngit--die-with 128 "")))
-      0)))
+  (let (keep-going quiet literal groups failed)
+    (while (member (car args) '("-o" "-q"))
+      (if (equal (pop args) "-o") (setq keep-going t) (setq quiet t)))
+    (let ((program (pop args)))
+      (when (or (not program) (not args) (equal program "-h"))
+        (ngit-merge-index--usage))
+      (let ((entries (ngit-index-entries repo))
+            (by-path (make-hash-table :test 'equal))
+            (position 0))
+        (while (< position (length entries))
+          (let* ((group (ngit-index-group entries position))
+                 (path (aref (aref entries position) 0))
+                 (stages (cdr group)))
+            (setq position (car group))
+            (puthash path stages by-path)
+            (when (> (ngit-index-stage-mask stages) 0)
+              (push (cons path stages) groups))))
+        (setq groups (nreverse groups))
+        (dolist (arg args)
+          (cond
+           ((and (not literal) (equal arg "--")) (setq literal t))
+           ((and (not literal) (equal arg "-a"))
+            (dolist (group groups)
+              (unless (ngit-merge-index--try repo program (car group) (cdr group) quiet keep-going)
+                (setq failed t))))
+           (t
+            (let* ((path (ngit-refname-bytes arg))
+                   (stages (gethash path by-path)))
+              (unless stages
+                (ngit--die-with 128 "fatal: git merge-index: %s not in the cache" arg))
+              (when (> (ngit-index-stage-mask stages) 0)
+                (unless (ngit-merge-index--try repo program path stages quiet keep-going)
+                  (setq failed t)))))))
+        (when failed (ngit-merge-index--failed quiet))))
+    0))
 
 (provide 'ngit-merge-index)
 
