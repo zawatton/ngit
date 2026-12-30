@@ -1056,17 +1056,21 @@ NGIT_REAL_REPO=/path/to/repo sh test/compare.sh real
 bin/progress-meter.sh --ledger tools/ai/git-read-core-progress.org   # from Notes
 #+end_src
 
-The credential hand table covers the command synopses and CGI request
-entry points. It runs Git and ngit against separate copies and compares
-their exit statuses, output streams, file bytes and permissions.
+The credential hand table in =test/cred-hand.py= covers the command
+synopses and CGI request entry points. It runs Git and ngit against
+separate copies and compares their exit statuses, output streams, file
+bytes and permissions. The rows combine options with empty input, several
+objects from stdin, and matching or different stored credentials. Run the
+table once for each of =--object-format sha1= and =--object-format sha256=.
 Use =--match= to run selected rows and =--details= to see differences.
 The HTTP walker cases set =http.maxRequests=1= so background download
 completion order does not affect the verbose comparison. The HTTP peer
 tester also compares the loopback server's request log. Set =SHOW= and
 =CHARS= to control how many mismatches and how much of each to print.
 See [[file:http-peer-compatibility.md][the peer comparison report]] for the
-acceptance seed ranges. On Linux containers that do not reap orphaned children, run the test driver
-under a child subreaper and check the process count after long runs.
+acceptance seed ranges. On Linux containers that do not reap orphaned
+children, run the test driver under a child subreaper and check the process
+count after long runs.
 
 
 ** Work-tree commands where git stops

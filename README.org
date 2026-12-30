@@ -304,8 +304,10 @@ terminal prompts. HTTP normally sends URL credentials after an authentication
 challenge. Set =http.proactiveAuth= to =basic= to send Basic credentials on
 the first request. =credential-store= writes owner-only files, and
 =credential-cache= provides an expiring Unix socket cache compatible
-with Git's daemon. The helper protocol rejects line breaks and NUL bytes
-even when =credential.protectProtocol=false=. On Unix, cloning an HTTP
+with Git's daemon. If an erase request supplies a password or opaque
+credential, it removes only a matching secret. The helper protocol
+rejects line breaks and NUL bytes even when =credential.protectProtocol=false=.
+On Unix, cloning an HTTP
 URL with a password gives the new repository configuration mode 0600.
 Keep tokens out of remote URLs and shell history.
 Certificate verification is enabled; =GIT_SSL_CAINFO= or =http.sslCAInfo=
