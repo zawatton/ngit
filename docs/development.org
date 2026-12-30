@@ -973,6 +973,10 @@ python3 test/merge-hand.py bin/ngit --select untracked-modify-delete # compare t
 python3 test/merge-hand.py bin/ngit --select merge-tree-renormalize-attrs # compare the attribute stage visible to merge drivers
 python3 test/merge-hand.py bin/ngit --select rename-split-destination # compare recursive rename diagnostics and resolve-undo
 python3 test/merge-hand.py bin/ngit --select add-add # compare text conflicts and clean driver results, including resolve-undo
+python3 test/merge-hand.py bin/ngit --select merge-refusal-pair # compare repository state and strategy refusal order
+python3 test/merge-hand.py bin/ngit --select octopus-partial # compare the direct helper's intermediate checkout and porcelain rollback
+python3 test/merge-hand.py bin/ngit --select checkout-attr-transition # compare added, replaced and removed attributes in merge and am
+python3 test/merge-hand.py bin/ngit --select tree-split-rename-shares # compare overlapping rename stages and recursive merge bases
 python3 test/merge-hand.py bin/ngit --select staged-strategy-refusal # compare rejection diagnostics and reflogs for strategy fallback
 python3 test/merge-hand.py bin/ngit --select squash-fast-forward-clears-state # compare SQUASH_MSG and cleanup of prior merge state
 python3 test/merge-hand.py bin/ngit --select log-remerge-attribute-diagnostics # compare both text patch attribute contexts
