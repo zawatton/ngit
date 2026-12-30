@@ -542,6 +542,7 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
   (let* ((index (ngit-read-index repo)) (old (aref index 0))
          (image (plist-get result :worktree))
          (merged (plist-get result :entries))
+         (raw-checkout (plist-get result :raw-checkout))
          (sparse (plist-get result :sparse))
          (skipping (and (not ngit-merge--restoring-local)
                         (ngit-sparse-if-enabled repo)))
@@ -687,7 +688,9 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
                                 (let ((x (ngit-index-lookup merged (aref e 0))))
                                   (and x (= (aref x 3) 0)
                                        (ngit-sparse-withhold repo index skipping nil e))))
-                           (ngit-checkout-entry repo e t))
+                           (ngit-checkout-entry
+                            repo e t
+                            (and raw-checkout (cdr (gethash (aref e 0) raw-checkout)))))
                        fresh))
             (setq i 0)
             (while (< i (length merged))

@@ -13,6 +13,7 @@
   (let* ((ngit-octopus--written nil)
          (ngit-octopus-resolve-helper t)
          (ngit-octopus-conflict-texts nil)
+         (ngit-octopus-raw-checkout (make-hash-table :test 'equal))
          (attempt (catch 'ngit-octopus
                     (ngit-octopus--run repo head (list remote) (list remote) base-trees trees trivial))))
     (if (eq attempt 2)
@@ -26,6 +27,7 @@
                    (tree (and (= status 0) (ngit-ct-update repo (ngit-ct-new) clean))))
         (list :entries entries :worktree worktree :tree tree :conflicts conflicts
               :cache-tree (and conflicts (ngit-ct-new)) :keep-auto-merge t
+              :raw-checkout ngit-octopus-raw-checkout
               :resolve-texts ngit-octopus-conflict-texts)))))
 
 (defun ngit-merge-resolve-trivial (repo head remote base-tree quiet)

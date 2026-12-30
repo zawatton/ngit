@@ -42,7 +42,7 @@
            (entry (cadr result))
            (untouched (caddr result))
            (text (nth 3 result))
-           (fresh (and entry (not untouched) (ngit-checkout-entry repo entry))))
+           (fresh (and entry (not untouched) (ngit-checkout-entry repo entry nil text))))
       (when (and (not ok) text)
         (let ((top (ngit-repo-toplevel repo))
               (mode (if (= (string-to-number (nth 5 args) 8) #o100755) #o777 #o666)))

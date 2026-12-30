@@ -248,9 +248,10 @@ files, is not removed from the work tree."
       (setq ngit--checkout-symlinks-memo (cons ngit--config-cache value))
       value)))
 
-(defun ngit-checkout-entry (repo entry &optional overwrite-directory)
+(defun ngit-checkout-entry (repo entry &optional overwrite-directory raw-data)
   "Write ENTRY and return a refreshed entry.
-OVERWRITE-DIRECTORY allows a nonempty directory at the destination."
+OVERWRITE-DIRECTORY allows a nonempty directory at the destination.
+RAW-DATA supplies already prepared work-tree bytes for a regular file."
   (when (ngit-windows-p) (ngit-win-validate-worktree-path (aref entry 0)))
   (when ngit--checkout-leading-cache (clrhash ngit--checkout-leading-cache))
   (when (and (ngit-windows-p) (= (aref entry 2) ngit-mode-symlink))
@@ -279,8 +280,9 @@ OVERWRITE-DIRECTORY allows a nonempty directory at the destination."
      ((and (= fmt ngit-mode-symlink) symlinks)
       (make-symbolic-link (decode-coding-string (ngit--checkout-entry-data repo entry) 'utf-8) abs))
      (t
-      (let ((data (ngit--checkout-entry-data repo entry)))
-        (when (= fmt #o100000) (setq data (ngit--checkout-smudge repo path data)))
+      (let ((data (or raw-data (ngit--checkout-entry-data repo entry))))
+        (when (and (not raw-data) (= fmt #o100000))
+          (setq data (ngit--checkout-smudge repo path data)))
         (ngit--checkout-write-file
          path data (if (= mode #o100755) #o777 #o666)))))
     (let ((st (or (ngit-wt-lstat path) (error "ngit: checkout did not create %s" path))))

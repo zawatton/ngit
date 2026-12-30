@@ -39,6 +39,8 @@ In a sparse checkout git leaves them there whatever the patterns say.")
   "Non-nil when running the standalone merge-resolve strategy helper.")
 (defvar ngit-octopus-conflict-texts nil
   "Conflict marker data deferred until its work-tree path is written.")
+(defvar ngit-octopus-raw-checkout nil
+  "Per-path stored object ID and raw bytes from one-file content merges.")
 
 (declare-function ngit--in-merge-bases "ngit-branch" (repo commit reference))
 (declare-function ngit-merge-base--octopus "ngit-merge-base" (repo commits))
@@ -547,8 +549,11 @@ says that the script fails without writing the file."
                              (progn
                                (push (list path om text) ngit-octopus-conflict-texts)
                                nil)
-                           (ngit-octopus--blob-entry
-                            path om (ngit-write-object repo "blob" text)))
+                           (let ((oid (ngit-write-object
+                                       repo "blob" (ngit-convert-to-git repo path text 'write))))
+                             (when ngit-octopus-raw-checkout
+                               (puthash path (cons oid text) ngit-octopus-raw-checkout))
+                             (ngit-octopus--blob-entry path om oid)))
                        keep)))
           (if (= ret 0)
               (list t entry nil text)
@@ -649,6 +654,12 @@ TRIVIAL stops at the first file-level merge."
                          (funcall tables remote))
                        trivial)))
            (setq table (car step) unmerged (cdr step))
+           (when ngit-octopus-raw-checkout
+             (maphash (lambda (path raw)
+                        (let ((entry (gethash path table)))
+                          (unless (and (vectorp entry) (equal (aref entry 1) (car raw)))
+                            (remhash path ngit-octopus-raw-checkout))))
+                      ngit-octopus-raw-checkout))
            (when (and trivial unmerged)
              (ngit-native-write-stderr "error: Merge requires file-level merging\n")
              (throw 'ngit-octopus 2))
@@ -715,6 +726,7 @@ When CLEAN-ONLY is non-nil, leave conflicts uninstalled.
 CHECKED-HEAD is the commit whose index was already checked by the caller."
   (let* ((head-tree (ngit--switch-tree repo head))
          (staged (unless (equal checked-head head) (ngit-diff-tree-index repo head-tree)))
+         (ngit-octopus-raw-checkout (make-hash-table :test 'equal))
          ngit-octopus-conflict-texts result)
     (cond
      (staged
@@ -742,6 +754,7 @@ CHECKED-HEAD is the commit whose index was already checked by the caller."
           (ngit-merge-apply repo (list :entries entries :worktree worktree :tree tree
                                        :cache-tree cache-tree
                                        :keep-auto-merge t
+                                       :raw-checkout ngit-octopus-raw-checkout
                                        :conflicts (mapcar #'car unmerged))
                             head-tree)
           (ngit-octopus--write-conflict-texts repo ngit-octopus-conflict-texts)
