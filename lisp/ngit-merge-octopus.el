@@ -24,6 +24,8 @@ In a sparse checkout git leaves them there whatever the patterns say.")
   "Non-nil when running the standalone merge-resolve strategy helper.")
 (defvar ngit-octopus-no-conflict-object nil
   "When non-nil, leave merge-one-file conflict markers out of the object store.")
+(defvar ngit-octopus-conflict-texts nil
+  "Conflict marker data deferred until its work-tree path is written.")
 
 (declare-function ngit--in-merge-bases "ngit-branch" (repo commit reference))
 (declare-function ngit-merge-base--octopus "ngit-merge-base" (repo commits))
@@ -446,9 +448,12 @@ says that the script fails without writing the file."
                                         (if base (aref base 2) 0) om tm))
                 ret 1))
         (let ((entry (if text
-                         (and (not (and ngit-octopus-no-conflict-object (/= ret 0)))
-                              (ngit-octopus--blob-entry
-                               path om (ngit-write-object repo "blob" text)))
+                         (if (and ngit-octopus-no-conflict-object (/= ret 0))
+                             (progn
+                               (push (list path om text) ngit-octopus-conflict-texts)
+                               nil)
+                           (ngit-octopus--blob-entry
+                            path om (ngit-write-object repo "blob" text)))
                        keep)))
           (if (= ret 0)
               (list t entry nil text)
@@ -586,14 +591,25 @@ Return (STATUS . PLIST).  Nothing is changed when STATUS is 2."
                      (entries (ngit-octopus--index table unmerged))
                      (merged (ngit-octopus--index table nil))
                      (worktree (vconcat (sort (append merged image nil) #'ngit--entry-less)))
-                     (tree (ngit-ct-update repo (ngit-ct-new) worktree)))
+                     (cache-tree (and ngit-octopus-no-conflict-object
+                                      (/= status 0) (ngit-ct-new)))
+                     (tree (unless cache-tree
+                             (ngit-ct-update repo (ngit-ct-new) worktree))))
           ;; git's octopus script leaves AUTO_MERGE alone.
           (when (and ngit-octopus--written (ngit-sparse-if-enabled repo))
             (ngit-sparse-leave ngit-octopus--written))
           (ngit-merge-apply repo (list :entries entries :worktree worktree :tree tree
+                                       :cache-tree cache-tree
                                        :keep-auto-merge t
                                        :conflicts (mapcar #'car unmerged))
                             head-tree)
+          (dolist (saved ngit-octopus-conflict-texts)
+            (let* ((path (car saved)) (mode (nth 1 saved)) (text (nth 2 saved))
+                   (top (ngit-repo-toplevel repo)))
+              (ngit-wt-setup top)
+              (ngit--checkout-leading-dirs repo path)
+              (ngit-write-file (expand-file-name (decode-coding-string path 'utf-8) top)
+                               text nil nil (if (= mode #o100755) #o777 #o666))))
           (cons status (list :tree tree :conflicts (mapcar #'car unmerged)
                              :failed conflicts))))))))
 

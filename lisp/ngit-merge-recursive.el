@@ -29,6 +29,18 @@
       (let ((hex (ngit--c-hex base)))
         (ngit--emit (ngit-abbrev repo hex) " " (ngit--subject-of repo hex) "\n")))))
 
+(defun ngit-merge-recursive--refuse-dirty (repo ours-tree theirs-tree)
+  "Refuse tracked local edits that an incoming helper merge would overwrite."
+  (require 'ngit-switch)
+  (let* ((index (ngit-read-index repo))
+         (entries (aref index 0))
+         (local nil))
+    (dolist (change (ngit-diff-trees repo ours-tree theirs-tree))
+      (let ((entry (ngit-index-lookup entries (aref change 0))))
+        (when (and entry (not (ngit--switch-worktree-clean-p repo index entry)))
+          (push (aref change 0) local))))
+    (ngit-merge--refuse local nil nil 128)))
+
 (defun ngit-merge-recursive-run (repo args command &optional favor)
   "Run recursive merge helper COMMAND with optional conflict FAVOR."
   (let ((separator (cl-position "--" args :test #'equal)))
@@ -60,8 +72,9 @@
         (ngit-merge-recursive--verbose repo head-name remote-name head-hex remote-hex))
       (ngit-merge--refuse
        (mapcar (lambda (change) (aref change 0))
-               (ngit-diff-tree-index repo ours-tree))
+               (ngit-diff-tree-index repo base-tree))
        nil nil 128)
+      (ngit-merge-recursive--refuse-dirty repo ours-tree theirs-tree)
       (setq result
             (ngit-merge-trees repo base-tree ours-tree theirs-tree
                               (ngit-abbrev repo head-hex)

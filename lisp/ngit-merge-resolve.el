@@ -33,6 +33,8 @@
            (head (ngit-merge-tree-cmd--commit repo head-name))
            (remote (ngit-merge-tree-cmd--commit repo remote-name))
            (ngit-octopus-resolve-helper t)
+           (ngit-octopus-no-conflict-object t)
+           (ngit-octopus-conflict-texts nil)
            (result nil))
       (ignore checked)
       (let ((local (mapcar (lambda (change) (aref change 0))
