@@ -158,11 +158,13 @@ consume a source even when two different sources meet at one destination."
                (replacement-o (aref identity 3)) (replacement-th (aref identity 4))
                (other (car (rassoc d (if od right left)))))
           (puthash s t done)
-          (when (and ngit-merge-recursive-order (zerop depth))
+          (when (and ngit-merge-recursive-order (zerop depth)
+                     (not (and od td (not (equal od td)))))
             (let ((record (gethash s original)))
-              (when (and (aref record 1) (not (or (aref record 2) (aref record 3))))
-                ;; Both sides removed this name, consuming stage one.
-                (push (cons s (ngit--resolve-undo-record s (vector nil (aref record 1) nil nil)))
+              (when (and (aref record 1) (not (and (aref record 2) (aref record 3))))
+                ;; Reconciliation consumes the original unmerged source.
+                (push (cons s (ngit--resolve-undo-record
+                               s (vector nil (aref record 1) (aref record 2) (aref record 3))))
                       ngit-merge-undo-records))))
           (ngit-merge-rename--source src identity)
           (cond
