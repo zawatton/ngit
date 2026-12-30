@@ -90,6 +90,24 @@ def fixture(root, name):
                 raise RuntimeError(f"could not install one-file fixture stages: {stderr!r}")
         return repo
 
+    if name in ("rename-limit-unneeded", "rename-limit-needed"):
+        data = b"".join(f"line {i}\n".encode() for i in range(20))
+        write(repo, "source", data)
+        git(repo, "add", "source")
+        git(repo, "commit", "-qm", "rename limit ancestor")
+        git(repo, "switch", "-qc", "side")
+        git(repo, "mv", "source", "destination")
+        write(repo, "destination", data.replace(b"line 5\n", b"side\n"))
+        write(repo, "decoy", b"unrelated\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "edit and rename")
+        git(repo, "switch", "-q", "main")
+        if name == "rename-limit-needed":
+            write(repo, "source", data.replace(b"line 10\n", b"main\n"))
+        write(repo, "main-only", b"main\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "other head")
+        return repo
     if name == "same-rename-destination":
         lines = [f"line {i}\n".encode() for i in range(20)]
         write(repo, "source", b"".join(lines))
@@ -589,6 +607,9 @@ def cases():
                     ("config", setting, "false")))
     yield Case("merge-resolve-refuse-dirty", "dirty",
                ("merge-resolve", "base", "--", "HEAD", "side"))
+    for relevance in ("needed", "unneeded"):
+        yield Case(f"merge-rename-limit-{relevance}", f"rename-limit-{relevance}",
+                   ("-c", "merge.renameLimit=1", "merge", "--no-edit", "side"))
     for head in ("base", "side"):
         yield Case(f"one-sided-rename-limit-{head}", "one-sided-renames",
                    ("-c", "merge.renameLimit=1", "merge-tree", "--merge-base=base", head, "side"))
