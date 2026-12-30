@@ -212,6 +212,9 @@ networking disabled and image pulls disabled.
   backend uses =lisp/ngit-patch-am.el= and
   =lisp/ngit-rebase-apply-state.el=. The apply queue stops on an empty
   patch unless an equivalent patch upstream excluded it from the queue.
+  Apply backend option conflicts are checked before upstream and
+  worktree validation. The first explicit empty-commit control supplies
+  the diagnostic when both forms are given.
   The apply backend queues format-patch messages and uses the mail replay
   engine for both the initial run and continuation. That engine tries
   direct application with =-C= and whitespace options before merging.
