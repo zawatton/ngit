@@ -244,7 +244,7 @@
      (let (children)
        (dolist (entry (ngit-parse-tree (cdr object)))
          (unless (equal (car entry) "160000") (push (ngit-hex (nth 2 entry)) children)))
-       children))))
+       (nreverse children)))))
 
 (defun ngit-http-dumb-walk (repo state wants &optional verbose recover)
   "Fetch the object closure of WANTS through STATE without publishing refs."
@@ -255,9 +255,10 @@
            (seen (make-hash-table :test 'equal))
            (ngit--replace-disabled t)
            (shallow (ngit-shallow-oids repo))
-           sources)
+           sources deferred)
       (unwind-protect
-          (while wants
+          (while (or wants deferred)
+            (unless wants (setq wants (nreverse deferred) deferred nil))
             (let ((hex (pop wants)))
               (unless (gethash hex seen)
                 (unless (and hex (ngit-hex-p hex ngit-hash-hex))
@@ -283,7 +284,8 @@
                     (ngit-native-write-stderr (concat "walk " hex "\n")))
                   (when (or recover (not local) (not (eq (car object) 'commit))
                             (not (ngit-tr--known-wants-p repo (list hex))))
-                    (setq wants (nconc (ngit-http-dumb--edges object (member hex shallow)) wants)))))))
+                    (dolist (edge (ngit-http-dumb--edges object (member hex shallow)))
+                      (push edge deferred)))))))
         (dolist (source (car owned))
           (let ((other (aref source 1)))
             (unless (or (eq other state) (ngit-windows-p)) (ngit-http-wire-close (aref other 10)))))

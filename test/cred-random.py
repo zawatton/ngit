@@ -124,6 +124,8 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
                       "%(objectname) %(objecttype) %(objectsize)"),
             reference(directory, "ls-files", "--stage", "-z"),
             tracked,
+            {str(p.relative_to(directory)): (p.read_bytes(), stat.S_IMODE(p.stat().st_mode))
+             for p in (directory / ".git/objects").glob("[0-9a-f][0-9a-f]/*") if p.is_file()},
         )
 
     reference(root, "init", "-qb", "main", "--template=", "--object-format=" + fmt, "source")
@@ -131,6 +133,9 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
     (source / "日本語 file").write_bytes(rng.randbytes(24))
     reference(source, "add", ".")
     reference(source, "commit", "-qm", "fixture")
+    (source / "follow-up").write_bytes(b"second commit\n")
+    reference(source, "add", "follow-up")
+    reference(source, "commit", "-qm", "second fixture")
     oid = reference(source, "rev-parse", "HEAD").decode().strip()
     reference(root, "clone", "-q", "--bare", "--template=", "source", "repo")
     layout = rng.choice(("loose", "pack", "alternates"))
