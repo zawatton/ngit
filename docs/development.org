@@ -968,6 +968,9 @@ python3 test/merge-random.py bin/ngit --seeds 1 --cases 200 # merge, rerere, dri
 python3 test/merge-hand.py bin/ngit # compare synopsis and helper cases with Git, including the index and worktree
 python3 test/merge-hand.py bin/ngit --select legacy-raw-text # compare stored and working bytes after one-file content merges
 python3 test/merge-hand.py bin/ngit --select staged-rename-refusal # compare staged path diagnostics under diff.renames
+python3 test/merge-hand.py bin/ngit --select staged-strategy-refusal # compare rejection diagnostics and reflogs for strategy fallback
+python3 test/merge-hand.py bin/ngit --select squash-fast-forward-clears-state # compare SQUASH_MSG and cleanup of prior merge state
+python3 test/merge-hand.py bin/ngit --select log-remerge-attribute-diagnostics # compare both text patch attribute contexts
 python3 test/merge-hand.py bin/ngit --list # print the case table, including stdin
 python3 test/merge-peer-random.py bin/ngit 1000 25 4 # command sequences against Git with up to four workers
 sh test/format-patch-select.sh  # format-patch commit selection: -N and ranges across merges, date order, X^-N (also log/show/cherry-pick)
