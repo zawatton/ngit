@@ -23,6 +23,7 @@
 (defvar ngit-daemon--interpolated-path nil)
 (defvar ngit-daemon--user-path nil)
 (defvar ngit-daemon--base-path nil)
+(define-error 'ngit-daemon-packet-error "Invalid daemon packet")
 (define-error 'ngit-daemon-unreachable-path "Daemon path is unreachable")
 (defvar ngit-daemon--verbose nil)
 (defvar ngit-daemon--log-destination "stderr")
@@ -40,13 +41,24 @@
 (defun ngit-daemon--read-request (conn)
   "Read one bounded Git daemon request from CONN."
   (let ((header (ngit-transport-read conn 4)))
-    (unless (and header (ngit-hex-p header 4))
-      (error "fatal: invalid daemon request"))
-    (let ((length (string-to-number header 16)))
-      (unless (and (>= length 4) (<= length 65520))
-        (error "fatal: invalid daemon request length"))
-      (or (ngit-transport-read conn (- length 4))
-          (error "fatal: truncated daemon request")))))
+    (unless header
+      (signal 'ngit-daemon-packet-error '("the remote end hung up unexpectedly")))
+    (unless (ngit-hex-p header 4)
+      (signal 'ngit-daemon-packet-error
+              (list (format "protocol error: bad line length character: %s" header))))
+    (let* ((length (string-to-number header 16))
+           (body-size (- length 4)))
+      (cond
+       ((memq length '(0 1 2 4)) "")
+       ((or (< body-size 0) (>= body-size 65520))
+        (signal 'ngit-daemon-packet-error
+                (list (format "protocol error: bad line length %d"
+                              (if (< body-size 0) length body-size)))))
+       (t
+        (let ((body (ngit-transport-read conn body-size)))
+          (unless body
+            (signal 'ngit-daemon-packet-error '("the remote end hung up unexpectedly")))
+          (string-remove-suffix "\n" body)))))))
 
 (defun ngit-daemon--reply-error (conn message)
   (ngit-transport-write conn (ngit-tr--pkt (concat "ERR " message))))
@@ -168,6 +180,8 @@
           (if (and base (not user-path) (file-exists-p raw)
                    (not (ngit-daemon--inside-p base (file-truename raw))))
               (signal 'ngit-daemon-unreachable-path nil)
+            (when (and ngit-daemon--verbose candidate (not (file-exists-p candidate)))
+              (ngit-daemon--log (format "'%s' does not appear to be a git repository" candidate)))
             (error "access denied or repository not exported: %s" raw))))))
 
 (defun ngit-daemon--log (message)
@@ -179,6 +193,32 @@
        (when logger
          (ngit-transport-run-command (list logger "-t" "git-daemon" "--" message)
                                      process-environment nil nil))))))
+
+(defun ngit-daemon--packet-failure (message)
+  "Report a fatal request failure and return the daemon exit status."
+  (pcase ngit-daemon--log-destination
+    ("stderr" (ngit-native-write-stderr (concat "fatal: " message "\n")) 128)
+    ("syslog" (ngit-daemon--log (concat "fatal: " message)) 1)
+    (_ 128)))
+
+(defun ngit-daemon--request-protocol (metadata)
+  "Validate the host field in METADATA and return its optional Git protocol."
+  (unless (string-empty-p metadata)
+    (let* ((end (string-search "\0" metadata))
+           (host (if end (substring metadata 0 end) metadata))
+           (extra (if end (substring metadata (1+ end)) "")))
+      (unless (string-prefix-p "host=" host t)
+        (signal 'ngit-daemon-packet-error '("Invalid request")))
+      (when ngit-daemon--verbose
+        (ngit-daemon--log (format "Extended attribute \"host\": %s" (substring host 5))))
+      (unless (string-empty-p extra)
+        (unless (string-prefix-p "\0" extra)
+          (signal 'ngit-daemon-packet-error '("Invalid request")))
+        (let ((entries (split-string (substring extra 1) "\0" t)))
+          (when ngit-daemon--verbose
+            (dolist (entry entries)
+              (ngit-daemon--log (format "Extended attribute \"protocol\": %s" entry))))
+          (string-join entries ":"))))))
 
 (defun ngit-daemon--peer-name (fd)
   "Return the IPv4 address and port of the peer connected to FD."
@@ -240,39 +280,41 @@
         (progn
           (ngit-daemon--set-timeout (aref conn 3) init-timeout)
           (let* ((request (ngit-daemon--read-request conn))
-               (space (and request (string-search " " request)))
-               (nul (and request (string-search "\0" request)))
-               (version (and nul (string-match "version=\\([0-9]+\\)" request)
-                             (match-string 1 request))))
-          (unless (and space nul (> nul space)) (error "invalid daemon request"))
-          (setq request-parsed t)
-          (let* ((service (substring request 0 space))
-                 (requested (substring request (1+ space) nul))
-                 (metadata (substring request (1+ nul)))
-                 (repository
-                  (progn
-                    (when ngit-daemon--verbose
-                      (ngit-daemon--log
-                       (format "Request %s for '%s'" (string-remove-prefix "git-" service)
-                               (replace-regexp-in-string "[\r\n]" "?" requested))))
-                    (ngit-daemon--resolve-path base requested strict folders relaxed metadata)))
-                 (old-protocol (getenv "GIT_PROTOCOL"))
-                 (service-timeout (if (and (equal service "git-upload-pack")
-                                           (not (equal version "2")))
-                                      timeout 0))
-                 (ngit-transport-read-timeout (> service-timeout 0)))
-            (ngit-daemon--set-timeout (aref conn 3) service-timeout)
-            (unless (= (aref conn 2) (aref conn 3))
-              (ngit-daemon--set-timeout (aref conn 2) service-timeout))
-            (unwind-protect
-                (progn
-                  (setenv "GIT_PROTOCOL" (and version (concat "version=" version)))
-                  (ngit-daemon--stdio
-                   conn (lambda ()
-                          (ngit-daemon--serve
-                           service repository conn enabled export-all requested))))
-              (setenv "GIT_PROTOCOL" old-protocol)))
-          0))
+                 (nul (string-search "\0" request))
+                 (command (if nul (substring request 0 nul) request))
+                 (space (string-search " " command))
+                 (service (and space (substring command 0 space)))
+                 (metadata (if nul (substring request (1+ nul)) ""))
+                 (protocol (ngit-daemon--request-protocol metadata))
+                 (version (and protocol (string-match "\\(?:\\`\\|:\\)version=\\([0-9]+\\)" protocol)
+                               (match-string 1 protocol))))
+            (if (not (member service '("git-upload-pack" "git-receive-pack" "git-upload-archive")))
+                (progn (ngit-daemon--log (format "Protocol error: '%s'" command)) 255)
+              (setq request-parsed t)
+              (let* ((requested (substring command (1+ space)))
+                     (repository
+                      (progn
+                        (when ngit-daemon--verbose
+                          (ngit-daemon--log
+                           (format "Request %s for '%s'" (substring service 4)
+                                   (replace-regexp-in-string "[\r\n]" "?" requested))))
+                        (ngit-daemon--resolve-path base requested strict folders relaxed metadata)))
+                     (old-protocol (getenv "GIT_PROTOCOL"))
+                     (service-timeout (if (and (equal service "git-upload-pack")
+                                               (not (equal version "2")))
+                                          timeout 0)))
+                (ngit-daemon--set-timeout (aref conn 3) service-timeout)
+                (let ((ngit-transport-read-timeout (> service-timeout 0)))
+                  (unwind-protect
+                      (progn
+                        (setenv "GIT_PROTOCOL" (and version (concat "version=" version)))
+                        (ngit-daemon--stdio
+                         conn (lambda ()
+                                (ngit-daemon--serve
+                                 service repository conn enabled export-all requested))))
+                    (setenv "GIT_PROTOCOL" old-protocol)))
+                0))))
+      (ngit-daemon-packet-error (ngit-daemon--packet-failure (cadr err)))
       ((ngit-daemon-unreachable-path ngit-transport-read-timed-out) 1)
       (error
        (when (string-match-p "ambiguous deepen-not" (error-message-string err))
@@ -308,7 +350,7 @@
 
 (defun ngit-daemon--accept-loop (listener max-connections serve)
   "Accept connections on LISTENER, running SERVE in a child for each one."
-  (ngit-native--with-memory (poll 8)
+  (ngit-native--with-memory (poll 12)
     (let ((address (nl-ffi-memory-address poll))
           children)
       (ptr-write-u32 address 0 listener)
@@ -316,8 +358,12 @@
       (while t
         (let ((ready (syscall-direct 7 address 1 (if children 1000 -1) 0 0 0))
               pid)
-          (while (> (setq pid (syscall-direct 61 -1 0 1 0 0 0)) 0)
-            (setq children (delq pid children)))
+          (while (> (setq pid (syscall-direct 61 -1 (+ address 8) 1 0 0 0)) 0)
+            (setq children (delq pid children))
+            (when ngit-daemon--verbose
+              (ngit-daemon--log
+               (format "[%d] Disconnected%s" pid
+                       (if (zerop (ptr-read-u32 address 8)) "" " (with error)")))))
           (unless (memq ready '(0 -4))
             (when (< ready 0)
               (ngit--die "fatal: daemon poll failed (errno %d)" (- ready)))
