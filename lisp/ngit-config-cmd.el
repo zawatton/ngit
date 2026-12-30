@@ -173,6 +173,11 @@ was set, including an unset miss and a single-value write over duplicates."
         (setq value (cdr entry) seen t)))
     (cons seen value)))
 
+(defun ngit-config-cmd--value-matches-p (value pattern fixed)
+  "Return whether VALUE matches PATTERN, literally when FIXED is non-nil."
+  (or (null pattern)
+      (if fixed (string= value pattern) (string-match-p pattern value))))
+
 (defun ngit-config-cmd--file-match-count (file key)
   (let ((count 0) (key (ngit--config-normalize key)))
     (when (file-readable-p file)
@@ -188,7 +193,7 @@ was set, including an unset miss and a single-value write over duplicates."
   (ngit--config-startup repo)
   (let ((file (getenv "GIT_CONFIG")) (selection (and (getenv "GIT_CONFIG") t))
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
-        (action nil) (rest nil) (show-origin nil))
+        (action nil) (rest nil) (show-origin nil) (fixed-value nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
     (when (member (car args) '("get" "list" "set" "add" "unset"))
@@ -219,6 +224,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--includes") (setq includes t))
               ((string= arg "--no-includes") (setq includes nil))
               ((string= arg "--show-origin") (setq show-origin t))
+              ((string= arg "--fixed-value") (setq fixed-value t))
               ((string= arg "--get-all") (setq action 'get all t))
               ((string= arg "--all") (setq all t))
               ((string= arg "--get") (setq action 'get))
@@ -263,18 +269,18 @@ was set, including an unset miss and a single-value write over duplicates."
               (matched-entry nil))
          (dolist (entry entries)
            (when (and (string= key (car entry))
-                      (or (null value-pattern)
-                          (string-match-p value-pattern
-                                          (if (eq (cdr entry) t) "" (cdr entry)))))
+                      (ngit-config-cmd--value-matches-p
+                       (if (eq (cdr entry) t) "" (cdr entry))
+                       value-pattern fixed-value))
              (setq matched-entry entry)))
          (if (or (not (car found)) (null matched-entry))
              1
            (if all
                (dolist (entry entries)
                  (when (and (string= key (car entry))
-                            (or (null value-pattern)
-                                (string-match-p value-pattern
-                                                (if (eq (cdr entry) t) "" (cdr entry)))))
+                            (ngit-config-cmd--value-matches-p
+                             (if (eq (cdr entry) t) "" (cdr entry))
+                             value-pattern fixed-value))
                    (ngit-config-cmd--origin entry ngit--config-origins)
                    (ngit--emit (if (eq (cdr entry) t) "" (cdr entry)) "\n")))
              (when show-origin
