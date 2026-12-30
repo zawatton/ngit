@@ -248,8 +248,7 @@
               (ngit-http-backend--send
                (append ngit-http-backend--nocache
                        (list (concat "Content-Type: application/x-" service "-advertisement"))))
-              (unless (and (equal service "git-upload-pack")
-                           (member "version=2" (split-string (or protocol "") ":" t)))
+              (unless (member "version=2" (split-string (or protocol "") ":" t))
                 (let ((line (concat "# service=" service "\n")))
                   (ngit-transport-write ngit-http-backend--output
                                         (concat (format "%04x" (+ 4 (length line))) line "0000"))))
