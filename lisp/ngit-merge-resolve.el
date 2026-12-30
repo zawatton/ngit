@@ -12,7 +12,6 @@
   "Try a two-head resolve merge without changing the index or work tree."
   (let* ((ngit-octopus--written nil)
          (ngit-octopus-resolve-helper t)
-         (ngit-octopus-no-conflict-object t)
          (ngit-octopus-conflict-texts nil)
          (attempt (catch 'ngit-octopus
                     (ngit-octopus--run repo head (list remote) (list remote) base-trees trees trivial))))
@@ -96,7 +95,6 @@
              (head (ngit-merge-resolve--object repo head-name))
              (remote (ngit-merge-resolve--object repo remote-name))
              (ngit-octopus-resolve-helper t)
-             (ngit-octopus-no-conflict-object t)
              (ngit-octopus-conflict-texts nil))
         (car (ngit-octopus-merge repo head (list remote) (list remote-name) base-trees nil current))))))
 

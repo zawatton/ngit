@@ -20,9 +20,7 @@
             (remotes (mapcar (lambda (name) (ngit-merge-octopus-command--commit repo name))
                              (cdr heads)))
             (ngit-octopus-standalone t)
-            (ngit-octopus--written nil)
-            (ngit-octopus-no-conflict-object t)
-            (ngit-octopus-conflict-texts nil))
+            (ngit-octopus--written nil))
         (unless head
           (require 'ngit-cli-usage)
           (ngit-native-write-stderr (ngit-cli--usage-text "merge-base"))

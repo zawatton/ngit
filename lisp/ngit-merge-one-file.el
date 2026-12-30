@@ -36,7 +36,7 @@
                         found))
                 (setq n (1+ n)))
               (nreverse found)))
-           (result (let ((ngit-octopus-no-conflict-object t))
+           (result (let (ngit-octopus-conflict-texts)
                      (ngit-octopus--one-file repo path stages)))
            (ok (car result))
            (entry (cadr result))

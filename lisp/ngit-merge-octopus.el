@@ -37,8 +37,6 @@ In a sparse checkout git leaves them there whatever the patterns say.")
 
 (defvar ngit-octopus-resolve-helper nil
   "Non-nil when running the standalone merge-resolve strategy helper.")
-(defvar ngit-octopus-no-conflict-object nil
-  "When non-nil, leave merge-one-file conflict markers out of the object store.")
 (defvar ngit-octopus-conflict-texts nil
   "Conflict marker data deferred until its work-tree path is written.")
 
@@ -545,7 +543,7 @@ says that the script fails without writing the file."
                                         (if base (aref base 2) 0) om tm))
                 ret 1))
         (let ((entry (if text
-                         (if (and ngit-octopus-no-conflict-object (/= ret 0))
+                         (if (/= ret 0)
                              (progn
                                (push (list path om text) ngit-octopus-conflict-texts)
                                nil)
@@ -717,7 +715,7 @@ When CLEAN-ONLY is non-nil, leave conflicts uninstalled.
 CHECKED-HEAD is the commit whose index was already checked by the caller."
   (let* ((head-tree (ngit--switch-tree repo head))
          (staged (unless (equal checked-head head) (ngit-diff-tree-index repo head-tree)))
-         result)
+         ngit-octopus-conflict-texts result)
     (cond
      (staged
       (ngit-octopus--report-staged staged)
@@ -733,7 +731,7 @@ CHECKED-HEAD is the commit whose index was already checked by the caller."
                      (entries (ngit-octopus--index table unmerged))
                      (merged (ngit-octopus--index table nil))
                      (worktree (vconcat (sort (append merged image nil) #'ngit--entry-less)))
-                     (cache-tree (and ngit-octopus-no-conflict-object
+                     (cache-tree (and ngit-octopus-standalone
                                       (/= status 0) (ngit-ct-new)))
                      (tree (unless cache-tree
                              (ngit-ct-update repo (ngit-ct-new) worktree))))
