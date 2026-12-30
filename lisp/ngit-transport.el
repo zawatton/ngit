@@ -3099,17 +3099,39 @@ A tag that is only the source of a refspec is still followed, as in git."
 (defvar ngit-tr--send-pack-status nil
   "Optional send-pack handler for the receive-pack refs and status records.")
 
-(defun ngit-tr--push-errors (errors url)
+(declare-function ngit-remote-ext--bad-command "ngit-remote-ext" (command))
+(declare-function ngit-remote-fd--parse "ngit-remote-fd" (url))
+
+(defun ngit-tr--unconnected-helper (repo url)
+  "Check the remote helper transport for URL before local ref validation."
+  (cond
+   ((string-prefix-p "ext::" url)
+    (ngit-transport-check-allowed repo "ext")
+    'ext)
+   ((string-prefix-p "fd::" url)
+    (ngit-transport-check-allowed repo "fd")
+    (require 'ngit-remote-fd)
+    (condition-case err
+        (ngit-remote-fd--parse (substring url 4))
+      (ngit-fatal (ngit--die "%s\nfatal: remote helper 'fd' aborted session" (cadr err))))
+    'fd)))
+
+(defun ngit-tr--push-errors (errors url &optional helper)
   (when errors
     (let ((message (mapconcat #'identity (nreverse errors) "\n")))
       (if ngit-tr--send-pack-mode
           (progn
             (ngit-native-write-stderr (concat message "\n"))
             (ngit--die-with 255 ""))
-        (ngit--die-with 1 "%s\nerror: failed to push some refs to '%s'"
-                        message (ngit-tr--display-url url))))))
+        (let ((text (format "%s\nerror: failed to push some refs to '%s'"
+                            message (ngit-tr--display-url url))))
+          (unless helper (ngit--die-with 1 "%s" text))
+          (ngit-native-write-stderr (concat text "\n"))
+          (pcase helper
+            ('ext (require 'ngit-remote-ext) (ngit-remote-ext--bad-command ""))
+            ('fd (ngit--die-with 1 "fatal: Bad command: "))))))))
 
-(defun ngit-tr--push-check-sources (repo specs refs url)
+(defun ngit-tr--push-check-sources (repo specs refs url &optional helper)
   (let (errors)
     (dolist (spec specs)
       (when (ngit-tr--push-explicit-p spec)
@@ -3118,7 +3140,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                  (push (format "error: src refspec %s matches more than one" src) errors))
                 ((null match)
                  (push (format "error: src refspec %s does not match any" src) errors))))))
-    (ngit-tr--push-errors errors url)))
+    (ngit-tr--push-errors errors url helper)))
 
 (defun ngit-tr--push-map (repo refs parsed local-refs all url mirror prune follow)
   "Build updates as [SOURCE DEST NEW OLD FORCE REASON]."
@@ -3791,7 +3813,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             parsed-specs (mapcar #'ngit-tr--refspec
                                  (or (if tags (cons "refs/tags/*" specs) specs) '(":"))))
       (unless ngit-tr--send-pack-mode
-        (ngit-tr--push-check-sources repo parsed-specs local-refs url))
+        (ngit-tr--push-check-sources repo parsed-specs local-refs url
+                                     (ngit-tr--unconnected-helper repo url)))
       (let ((ngit-tr--transport-verbose verbose))
         (setq conn (or ngit-tr--send-pack-rpc
                        (ngit-tr--open-service

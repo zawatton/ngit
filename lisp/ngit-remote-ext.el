@@ -55,12 +55,17 @@
            (signal (car err) (cdr err)))))
       conn)))
 
+(defun ngit-remote-ext--bad-command (_command)
+  "Report a rejected remote-ext control command."
+  (ngit-native-write-stderr "Bad command")
+  (ngit--die-with 1 ""))
+
 (defun ngit-cmd-remote-ext (_repo args)
   (unless (= (length args) 2)
     (ngit--die-with 129 "usage: git remote-ext <remote> <url>"))
   (ngit-remote-helper--serve
    (lambda (service) (ngit-remote-ext-open (cadr args) service process-environment))
-   (lambda (_command) (ngit--die-with 1 "Bad command"))))
+   #'ngit-remote-ext--bad-command))
 
 (provide 'ngit-remote-ext)
 ;;; ngit-remote-ext.el ends here
