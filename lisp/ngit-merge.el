@@ -384,10 +384,12 @@ REMOTE is a commit or a list of commits."
     (if failed
         (progn (ngit-write-file message-file original-message) nil)
       (let* (
+         (mergetag (ngit--merge-mergetag repo name (car remotes)))
          (data (concat "tree " (ngit-hex tree)
                        (mapconcat (lambda (p) (concat "\nparent " p))
                                   (if ngit-merge--drop-head remotes (cons head remotes)) "")
-                       "\nauthor " author "\ncommitter " committer "\n\n" message))
+                       "\nauthor " author "\ncommitter " committer
+                       (or mergetag "") "\n\n" message))
              (body (if (if (eq sign-option 'no) nil
                          (or (eq sign-option 'yes)
                              (ngit-config-bool repo "commit.gpgSign" nil)))
@@ -540,6 +542,39 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                            'own 'foreign))))
           ((and hex (string-prefix-p "refs/tags/" (or (car (ngit-dwim-ref repo name)) "")))
            (cons hex nil)))))
+
+(defun ngit--merge-mergetag (repo name remote)
+  "Return the folded signed tag header for NAME when it points to REMOTE."
+  (let* ((tag (ngit--merge-tag repo name))
+         (hex (car-safe tag))
+         (object (and hex (ngit-read-object repo (ngit-unhex hex))))
+         (data (and object (eq (car object) 'tag) (cdr object))))
+    (when data
+      (require 'ngit-verify-sign)
+      (when (and (ngit-sign--tag-parts data)
+                 (equal (ngit-header (ngit-parse-commit data) "object") remote))
+        (concat "\nmergetag "
+                (replace-regexp-in-string "\n" "\n "
+                                            (string-remove-suffix "\n" data) t t))))))
+
+(defun ngit--merge-tag-comment (repo name)
+  "Return Git's signature comment for a verified signed tag NAME."
+  (let* ((tag (ngit--merge-tag repo name))
+         (object (and tag (ngit-read-object repo (ngit-unhex (car tag)))))
+         (data (and object (eq (car object) 'tag) (cdr object))))
+    (when data
+      (require 'ngit-verify-sign)
+      (let* ((parts (ngit-sign--tag-parts data))
+             (verified (and parts (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))
+             (diagnostic (and verified (zerop (car verified)) (nth 2 verified))))
+        (when diagnostic
+          (concat "\n\n"
+                  (mapconcat (lambda (line) (concat "# " line))
+                             (split-string
+                              (concat (string-trim-right (cadr parts) "\n") "\n"
+                                      (string-trim-right diagnostic "\n"))
+                              "\n" t)
+                             "\n")))))))
 
 ;;;###autoload
 (defun ngit-cmd-merge (repo args)
@@ -793,13 +828,14 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                   (ngit-detect-renames staged) " ")))
               (ngit-worktree-replay-merge-stash repo ours snapshot)
               (ngit--die-with 2 "Merge with strategy ort failed.")))
-          (let* ((message (if titled
+                 (let* ((message (concat (if titled
                               (ngit-octopus-message
                                repo (mapcar (lambda (h) (aref h 2)) titled) head
                                (mapcar (lambda (h) (aref h 1)) titled)
                                                     messages log-count cleanup edit into-name
                                                     (mapcar (lambda (h) (aref h 0)) titled))
-                            (ngit--merge-message repo title head remote messages log-count cleanup edit into-name)))
+                            (ngit--merge-message repo title head remote messages log-count cleanup edit into-name))
+                                    (or (and (not heads) (ngit--merge-tag-comment repo name)) "")))
                  (base (ngit-merge-base-tree repo head remote))
                  (ngit-merge-ancestor-label
                   (cond ((null bases) "empty tree")
