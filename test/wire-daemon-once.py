@@ -15,7 +15,7 @@ listener.listen(2)
 # Some valid comparisons (for example push.default=upstream without a
 # configured upstream) finish locally and open no connection.  Do not keep
 # the random harness waiting for a request that the command correctly skips.
-listener.settimeout(3)
+listener.settimeout(2)
 with open(ready_file, "w", encoding="ascii") as stream:
     stream.write("ready\n")
 for index in range(8):

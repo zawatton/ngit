@@ -263,13 +263,15 @@ def one(seed, case, ngit, git, home, keep):
                 fetch_mode = "group"
             if fetch_mode != "remote":
                 urls = [url, "git://127.0.0.1:%d/ref-remote.git" % port]
-                for directory, base in ((ref_dir, git), (ngit_dir, ngit)):
+                for directory in (ref_dir, ngit_dir):
                     for name, remote_url in zip(("wire-first", "wire-second"), urls):
-                        run([base, "-C", directory, "remote", "add", name, remote_url],
+                        run([git, "-C", directory, "remote", "add", name, remote_url],
                             dict(ENV, HOME=home))
-                    run([base, "-C", directory, "config", "--add",
+                    run([git, "-C", directory, "config", "remote.wire-second.tagOpt",
+                         "--no-tags"], dict(ENV, HOME=home))
+                    run([git, "-C", directory, "config", "--add",
                          "remotes.wire-group", "wire-first"], dict(ENV, HOME=home))
-                    run([base, "-C", directory, "config", "--add",
+                    run([git, "-C", directory, "config", "--add",
                          "remotes.wire-group", "wire-second"], dict(ENV, HOME=home))
             ref = run([git, "-C", ref_dir, *config, command, *options,
                        fetch_remote, *fetch_names], client_env, stdin_data=input_data)
@@ -362,8 +364,8 @@ def one(seed, case, ngit, git, home, keep):
         same = (ref.returncode == ngit_run.returncode and ref.stdout == ngit_run.stdout
                 and ref_error == ngit_run.stderr and same_state and before == after)
         detail = ("command=%s options=%r default=%s protocol=%s git=(%d,%r,%r) ngit=(%d,%r,%r)" %
-                  (command, options, push_default, protocol_version, ref.returncode, ref.stdout[:120], ref_error[:160],
-                   ngit_run.returncode, ngit_run.stdout[:120], ngit_run.stderr[:160]))
+                  (command, options, push_default, protocol_version, ref.returncode, ref.stdout[:120], ref_error[:500],
+                   ngit_run.returncode, ngit_run.stdout[:120], ngit_run.stderr[:500]))
         preserve = keep and not same
         if preserve:
             detail += " folder=" + root

@@ -2519,13 +2519,6 @@ A tag that is only the source of a refspec is still followed, as in git."
                                 (seq-filter for-merge mapping) backfill)
                       (append (seq-filter for-merge mapping)
                               (seq-remove for-merge mapping) backfill))))
-            (when (and (not check-forced)
-                       (seq-some (lambda (item)
-                                   (string-prefix-p "refs/heads/" (car item))) mapping))
-              (ngit-native-write-stderr
-               (concat "warning: fetch normally indicates which branches had a forced update,\n"
-                       "but that check has been disabled; to re-enable, use '--show-forced-updates'\n"
-                       "flag or run 'git config fetch.showForcedUpdates true'\n")))
             (dolist (item mapping)
               ;; Git does not look for more tags after a failed update.
               (unless (and (or failed atomic-error) (memq item backfill))
@@ -2593,6 +2586,13 @@ A tag that is only the source of a refspec is still followed, as in git."
                                         (or (nth 6 row) ngit-hash-null)
                                         (nth 7 row))))
                 (ngit-tr--display-fetch url rows source-width)))
+            (when (and (not check-forced)
+                       (seq-some (lambda (item)
+                                   (string-prefix-p "refs/heads/" (car item))) mapping))
+              (ngit-native-write-stderr
+               (concat "warning: fetch normally indicates which branches had a forced update,\n"
+                       "but that check has been disabled; to re-enable, use '--show-forced-updates'\n"
+                       "flag or run 'git config fetch.showForcedUpdates true'\n")))
             (setq fetch-head (nreverse fetch-head))
             (when (and atomic-error (not failed))
               (ngit-native-write-stderr atomic-error)
