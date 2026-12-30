@@ -617,7 +617,8 @@ RESOLVE-TREES can supply the current and incoming tree for a sequencer pick."
          (setq table (funcall tables remote) tips (list remote))
          (ngit-octopus--check repo index original table nil)
          (setq ngit-octopus--written nil))
-        ((member remote common) (ngit--emit "Already up to date with " name "\n"))
+        ((member (if ngit-octopus-standalone name remote) common)
+         (ngit--emit "Already up to date with " name "\n"))
         (t
          (setq ff nil)
              (if ngit-octopus-resolve-helper
