@@ -35,6 +35,14 @@
            (ngit-octopus-resolve-helper t)
            (result nil))
       (ignore checked)
+      (let ((local (mapcar (lambda (change) (aref change 0))
+                           (ngit-diff-tree-index
+                            repo (ngit-unhex (ngit--c-tree head))))))
+        (when local
+          (ngit--emit "Error: Your local changes to the following files would be overwritten by merge\n"
+                      (mapconcat (lambda (path) (concat "    " (ngit-quote-path path) "\n"))
+                                 (sort local #'string<) ""))
+          (ngit--die-with 2 "")))
       (setq result
             (ngit-octopus-merge repo (ngit--c-hex head)
                                 (list (ngit--c-hex remote)) (list remote-name)))
