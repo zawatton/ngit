@@ -545,6 +545,7 @@ when the command fails before committing; return 2."
          (message (or (plist-get opts :squash) message))
          (ngit-merge-resolve-strategy (equal strategy "resolve"))
          (ngit-merge-legacy-messages (or subtree (equal strategy "recursive")))
+         (ngit-merge-recursive-order (or subtree ngit-merge-recursive-order))
          (ngit-merge-write-conflict-tree (not subtree))
          result external-tree)
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
