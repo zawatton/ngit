@@ -312,6 +312,7 @@
         (if (member "version=2" version)
             (ngit-upload--v2 conn repo refs)
           (ngit-upload--v0 conn repo refs (if (member "version=1" version) 1 0)))
+      (ngit-transport-read-timed-out (signal (car err) (cdr err)))
       (ngit-upload-refused
        ;; The reason is on standard error already.
        (ngit-upload--send conn (concat "ERR " (cadr err)))

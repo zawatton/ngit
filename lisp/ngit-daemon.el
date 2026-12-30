@@ -53,7 +53,7 @@
 
 (defun ngit-daemon--set-timeout (fd seconds)
   "Set socket read and write timeout SECONDS on FD when it is a socket."
-  (when (and (> seconds 0) (>= fd 0))
+  (when (>= fd 0)
     (let ((owner (nl-ffi-memory-allocate 16)))
       (unwind-protect
           (let ((address (nl-ffi-memory-address owner)))
@@ -238,7 +238,7 @@
 (defun ngit-daemon--handle (conn base strict folders enabled export-all relaxed
                                 &optional init-timeout timeout)
   "Handle one request on CONN with the configured export policy."
-  (let (request-parsed)
+  (let ((ngit-transport-read-timeout (> init-timeout 0)) request-parsed)
     (when ngit-daemon--verbose
       (let ((peer (ngit-daemon--peer-name (aref conn 3))))
         (when peer (ngit-daemon--log (concat "Connection from " peer)))))
@@ -252,8 +252,6 @@
                              (match-string 1 request))))
           (unless (and space nul (> nul space)) (error "invalid daemon request"))
           (setq request-parsed t)
-          (ngit-daemon--set-timeout (aref conn 3) timeout)
-          (ngit-daemon--set-timeout (aref conn 2) timeout)
           (let* ((service (substring request 0 space))
                  (requested (substring request (1+ space) nul))
                  (metadata (substring request (1+ nul)))
@@ -264,7 +262,14 @@
                        (format "Request %s for '%s'" (string-remove-prefix "git-" service)
                                (replace-regexp-in-string "[\r\n]" "?" requested))))
                     (ngit-daemon--resolve-path base requested strict folders relaxed metadata)))
-                 (old-protocol (getenv "GIT_PROTOCOL")))
+                 (old-protocol (getenv "GIT_PROTOCOL"))
+                 (service-timeout (if (and (equal service "git-upload-pack")
+                                           (not (equal version "2")))
+                                      timeout 0))
+                 (ngit-transport-read-timeout (> service-timeout 0)))
+            (ngit-daemon--set-timeout (aref conn 3) service-timeout)
+            (unless (= (aref conn 2) (aref conn 3))
+              (ngit-daemon--set-timeout (aref conn 2) service-timeout))
             (unwind-protect
                 (progn
                   (setenv "GIT_PROTOCOL" (and version (concat "version=" version)))
@@ -274,7 +279,7 @@
                            service repository conn enabled export-all requested))))
               (setenv "GIT_PROTOCOL" old-protocol)))
           0))
-      (ngit-daemon-unreachable-path 1)
+      ((ngit-daemon-unreachable-path ngit-transport-read-timed-out) 1)
       (error
        (when (string-match-p "ambiguous deepen-not" (error-message-string err))
          (when ngit-daemon--inetd (ngit-daemon--reset-connection conn)))
@@ -376,7 +381,7 @@
         (enabled '("git-upload-pack"))
         (ngit-daemon--overrides (list "git-upload-pack" "git-receive-pack" "git-upload-archive"))
         (folders nil) (listen "0.0.0.0") (port 9418) reuse pid-file relaxed
-        (init-timeout 30) (timeout 0) (max-connections 32))
+        (init-timeout 0) (timeout 0) (max-connections 32))
     (while args
       (let ((arg (pop args)))
         (cond
@@ -408,15 +413,10 @@
               (ngit-cli-usage--exit "daemon"))
             (setq port (logand (string-to-number value) 65535))
             (when (= port 0) (setq port 9418))))
-         ((member arg '("--timeout" "--init-timeout"))
-          (let ((value (or (pop args) (ngit--option-missing "daemon" arg))))
-            (if (equal arg "--timeout")
-                (setq timeout (ngit-daemon--seconds value arg))
-              (setq init-timeout (ngit-daemon--seconds value arg)))))
          ((string-prefix-p "--timeout=" arg)
-          (setq timeout (ngit-daemon--seconds (substring arg 10) "--timeout")))
+          (setq timeout (logand (truncate (string-to-number (substring arg 10))) #xffffffff)))
          ((string-prefix-p "--init-timeout=" arg)
-          (setq init-timeout (ngit-daemon--seconds (substring arg 15) "--init-timeout")))
+          (setq init-timeout (logand (truncate (string-to-number (substring arg 15))) #xffffffff)))
          ((equal arg "--max-connections")
           (setq max-connections
                 (ngit-daemon--seconds (or (pop args) (ngit--option-missing "daemon" arg)) arg)))
@@ -449,6 +449,8 @@
          (t (push arg folders)))))
     (when (and strict (null folders))
       (ngit--die "fatal: option --strict-paths requires '<directory>' arguments"))
+    (when (= init-timeout 0)
+      (setq init-timeout timeout))
     (if (and base (or (string-empty-p base) (not (file-directory-p base))))
         (if inetd 1
           (ngit--die "fatal: base-path '%s' does not exist or is not a directory" base))

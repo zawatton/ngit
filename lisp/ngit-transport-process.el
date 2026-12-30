@@ -507,6 +507,9 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
           done)
       (nl-ffi-memory-release owner)))))
 
+(defvar ngit-transport-read-timeout nil)
+(define-error 'ngit-transport-read-timed-out "Transport read timed out")
+
 (defun ngit-transport-read (conn count)
   "Read exactly COUNT bytes from CONN, or nil at clean EOF.
 An EOF after a partial result is a truncated Git stream and signals an error."
@@ -526,6 +529,8 @@ An EOF after a partial result is a truncated Git stream and signals an error."
                   (cond ((< rc 0)
                          (cond
                           ((= rc -4) nil)
+                          ((and (= rc -11) ngit-transport-read-timeout)
+                           (signal 'ngit-transport-read-timed-out nil))
                           ((and (= rc -104) (boundp 'ngit-tr--shallow-exclude)
                                 ngit-tr--shallow-exclude)
                            (ngit-transport--fail "fatal: read error: Connection reset by peer"))
