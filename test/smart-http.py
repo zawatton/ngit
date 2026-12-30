@@ -241,6 +241,20 @@ def main(mode):
                     check("fetched binary",["-C",str(clone),"show","origin/main:next"])
                     invariant("clone full fsck",run(["git","-C",str(clone),"fsck","--full"])[0]==0)
                     if mode == "fetch":
+                        tag = "shallow-boundary"
+                        git("tag", "-a", "-m", "annotated shallow boundary", tag, cwd=source)
+                        git("push", "-q", str(remote), "refs/tags/" + tag, cwd=source)
+                        for version in ("1", "2"):
+                            options = ["-c", "protocol.version=" + version, "clone", "-q", "--depth=1", url]
+                            reference = root / ("shallow-git-" + version)
+                            actual = root / ("shallow-ngit-" + version)
+                            expected_result = run(["git", *options, str(reference)])
+                            check("shallow clone protocol " + version,
+                                  [*options, str(actual)], expected=expected_result)
+                            ref_args = ["git", "show-ref", "--verify", "refs/tags/" + tag]
+                            result = run(ref_args, reference)
+                            invariant("shallow clone follows the annotated tag in protocol " + version,
+                                      result[0] == 0 and run(ref_args, actual) == result)
                         old=git("rev-parse","origin/main",cwd=clone)
                         (source/"third").write_text("third\n")
                         git("add",".",cwd=source)

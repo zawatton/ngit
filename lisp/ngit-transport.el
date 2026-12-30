@@ -1551,7 +1551,7 @@ then lets a repository of another format go on."
                  (oid (or (nth 1 target) (nth 1 head)))
                  (head-ref (and target (string-prefix-p "refs/heads/" (car target)) (car target)))
                  (msg (concat "clone: from " (ngit-tr--display-url url)))
-                 (ngit-tr--clone t) (ngit-tr--include-tag single)
+                 (ngit-tr--clone t) (ngit-tr--include-tag (and single (not no-tags)))
                  wants packed loose-tags copied)
             (when (and head (nth 1 head) (null (nth 2 head))
                        (not (getenv "GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME"))
