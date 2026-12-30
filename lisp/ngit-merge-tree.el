@@ -347,9 +347,11 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                  (clean (nth 1 content)))
             (aset rec 4 (car content))
             (aset rec 5 (or (eq (aref rec 7) 'path-conflict) (not clean)))
-            ;; A base carried from a rename source was never staged at this path.
-            (when (and ngit-merge-recursive-order (zerop depth) clean (not (aref rec 5))
-                       (or (not b) (equal (aref b 0) path))
+            ;; Recursive records the original add/add stages even if the
+            ;; merge leaves the path unmerged. A base carried from a rename
+            ;; source was never staged at this path.
+            (when (and ngit-merge-recursive-order (zerop depth)
+                       (or (not b) (and clean (not (aref rec 5)) (equal (aref b 0) path)))
                        (or (not (eq (aref rec 7) 'rename-add))
                            (not (assoc path ngit-merge-undo-records))))
               (push (cons path (ngit--resolve-undo-record path (vector nil b o th)))
