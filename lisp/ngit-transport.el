@@ -2740,7 +2740,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                                                      (concat "branch." (ngit-refname-text branch) ".remote")))
                        (ngit-tr--branch-merge repo branch)))
            (fetch-head nil) (rows nil) (failed nil) (missing-tags nil)
-           backfill backfill-rows unreceived written atomic-error header-shown
+           backfill backfill-rows written atomic-error header-shown
            (source-width 10))
       (when new-filter
         (require 'ngit-promisor)
@@ -2886,11 +2886,6 @@ A tag that is only the source of a refspec is still followed, as in git."
                              (and oid (or ngit-tr--refetch
                                           (not (ngit-object-exists-p repo (ngit-unhex oid))))))
                            wants)))
-              (when dry-run
-                (setq unreceived
-                      (seq-remove (lambda (oid)
-                                    (or (null oid) (ngit-object-exists-p repo (ngit-unhex oid))))
-                                  wants)))
               (ngit-tr--receive repo conn adv wants nil mapping)
               (when (and (null wants) (ngit-tr--deepening-p))
                 (ngit--die-with 1 ""))
@@ -2945,13 +2940,12 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (ngit-tr--finish-write conn)
                 (unless (= 0 (ngit-tr--close conn))
                   (ngit--die-with 1 "error: remote transport failed"))))
-            ;; What is not a commit, or not here in a dry run, is not for merging.
+            ;; Classify merge candidates after the pack is available, even in a dry run.
             (setq mapping
                   (mapcar (lambda (item)
                             (if (and (nth 4 item)
                                      (or dry-run (not (string-prefix-p "refs/heads/" (car item))))
-                                     (not (and (not (member (nth 1 item) unreceived))
-                                               (ngit-object-exists-p repo (ngit-unhex (nth 1 item)))
+                                     (not (and (ngit-object-exists-p repo (ngit-unhex (nth 1 item)))
                                                (ngit-peel repo (nth 1 item) 'commit t))))
                                 (append (seq-take item 4) (list nil) (nthcdr 5 item))
                               item))
