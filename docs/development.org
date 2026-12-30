@@ -213,8 +213,10 @@ networking disabled and image pulls disabled.
   engine for both the initial run and continuation. That engine tries
   direct application with =-C= and whitespace options before merging.
   The apply backend forwards date overrides for explicit =--apply= invocations.
-  The stopped state retains the full message, original commit, and
-  autostash. The apply continuation records rewritten and skipped
+  The stopped state retains the full message, original commit,
+  autostash, and verbosity setting. An explicit =am -= operand is
+  resolved as a mailbox path from a subdirectory. The apply
+  continuation records rewritten and skipped
   commits, and the rebase finalizes the branch and restores the stash.
   Apply conflict state is compared by
   =test/rebase-peer-random.py= and =test/rebase-random.py=. The hand table
