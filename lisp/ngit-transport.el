@@ -2067,7 +2067,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                  (concat "fetch" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) "")))
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
-        all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs prefetch
+        all multiple dry-run prune-tags porcelain upstream no-write refmap refmap-empty stdin-refspecs prefetch
         atomic jobs keep update-head-ok progress negotiate-only show-forced-updates
         submodules submodules-default submodule-prefix (ngit-tr--fetch-tips nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
@@ -2161,7 +2161,9 @@ A tag that is only the source of a refspec is still followed, as in git."
                       (value (if eq-pos (substring a (1+ eq-pos)) (pop args))))
                  (unless value (ngit--option-missing "fetch" a))
                  (if (string-prefix-p "--refmap" a)
-                     (push (ngit-refname-bytes value) refmap)
+                     (if (string-empty-p value)
+                         (setq refmap-empty t refmap '(""))
+                       (push (ngit-refname-bytes value) refmap))
                    (unless (string-match-p "\\`[+-]?[0-9]+\\'" value)
                      (ngit--die-with 129 "error: option `jobs' expects a numerical value"))
                    (let ((count (string-to-number value)))
@@ -2195,6 +2197,10 @@ A tag that is only the source of a refspec is still followed, as in git."
           no-write (or dry-run no-write)
           ngit-tr--server-options (nreverse ngit-tr--server-options)
           ngit-tr--negotiation-tips (nreverse ngit-tr--negotiation-tips))
+    (when refmap-empty
+      (ngit-write-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) "")
+      (unless specs
+        (ngit--die "fatal: --refmap option is only meaningful with command-line refspec(s)")))
     (when (and stdin-refspecs
                (or multiple
                    (and remote (ngit-tr--config-all repo (concat "remotes." remote)))))
@@ -2231,6 +2237,10 @@ A tag that is only the source of a refspec is still followed, as in git."
           (ngit--die "fatal: --negotiate-only cannot be used with multiple remotes"))
         (ngit-tr--fetch-negotiate-only
          repo (or remote (ngit-tr--default-remote repo)) specs))
+       ((and specs (seq-every-p (lambda (spec) (string-prefix-p "^" spec)) specs))
+        (unless (or append no-write)
+          (ngit-write-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
+        1)
        (batch
             (when atomic
               (ngit--die "fatal: --atomic can only be used when fetching from one remote"))
