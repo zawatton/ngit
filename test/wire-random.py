@@ -409,6 +409,33 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def signed_send_pack_validation_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    remote = os.path.join(root, "empty.git")
+    init = run([git, "init", "--quiet", "--bare", remote], env)
+    if init.returncode:
+        raise RuntimeError(git_stderr(init))
+    marks = rng.choice([["--signed"], ["--signed=if-asked"], ["--signed", "--no-signed"]])
+    if rng.choice([False, True]):
+        marks.extend(["--helper-status", "--no-helper-status"])
+    refs = rng.choice([[":"], ["no-such-source"], [":", "no-such-source"]])
+    options = ["--stdin"] if rng.choice([False, True]) else []
+    stdin = ("\n".join(refs) + "\n").encode() if options else b""
+    outcomes = []
+    for executable, name in zip((git, ngit), ("ref-fetch", "ngit-fetch")):
+        result = run([executable, "send-pack", *marks, *options, "../empty.git",
+                      *([] if options else refs)],
+                     env, cwd=os.path.join(root, name), stdin_data=stdin)
+        outcomes.append((result.returncode, result.stdout, result.stderr, directory_snapshot(remote),
+                         object_inventory(ngit, git, remote, home)))
+    expected, actual = outcomes
+    return (expected == actual,
+            f"signed send-pack options={marks + options!r} refs={refs!r} "
+            f"Git={expected[:3]!r} ngit={actual[:3]!r} files_equal={expected[3] == actual[3]} "
+            f"objects_equal={expected[4] == actual[4]}",
+            "send-pack-signed-validation")
+
+
 def dry_fetch_order_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     address = (Path(root) / "repo.git").as_uri()
@@ -1515,6 +1542,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 197 == 0:
+            return signed_send_pack_validation_case(root, rng, ngit, git, home)
         if seed % 193 == 0:
             return dry_fetch_order_case(root, rng, ngit, git, home)
         if seed % 191 == 0:
