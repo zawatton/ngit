@@ -304,6 +304,38 @@ def compare(ngit, template, root, seed, case, rng):
         actual = run([ngit, *args], ngitrepo, env)
         return compare_result("untracked modify/delete", args, expected, actual,
                               gitrepo, ngitrepo)
+    if case % 23 == 6:
+        path = rng.choice(["extra text", "new note", "café note"])
+        has_base = rng.choice([False, True])
+        for repo in (gitrepo, ngitrepo):
+            git(repo, "checkout", "-qb", "attributes-base", "HEAD^")
+            attr = os.path.join(repo, ".gitattributes")
+            for driver in ("base", "left", "right"):
+                git(repo, "config", f"merge.rn-{driver}.driver",
+                    f"echo {driver} %P >&2; cp %B %A")
+            if has_base:
+                with open(attr, "wb") as f:
+                    f.write(b"* merge=rn-base\n")
+            else:
+                git(repo, "rm", "--ignore-unmatch", "--", ".gitattributes")
+            with open(os.path.join(repo, path), "wb") as f:
+                f.write(b"merge ancestor\n")
+            git(repo, "add", "--all")
+            git(repo, "commit", "-qm", "attribute base")
+            git(repo, "branch", "renormalize-start")
+            for branch, name in (("renormalize-right", "right"), ("renormalize-left", "left")):
+                git(repo, "checkout", "-qb", branch, "renormalize-start")
+                with open(attr, "w", encoding="utf-8") as f:
+                    f.write(f"* merge=rn-{name}\n")
+                with open(os.path.join(repo, path), "w", encoding="utf-8") as f:
+                    f.write(f"{name} modification\n")
+                git(repo, "add", "--all")
+                git(repo, "commit", "-qm", name)
+        args = ["-c", "merge.renormalize=true", "merge-tree", "renormalize-left", "renormalize-right"]
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("renormalized attribute stages", args, expected, actual,
+                              gitrepo, ngitrepo)
     if rng.random() < 0.025:
         topic = rng.choice(["orphan", "topic/orphan"])
         for repo in (gitrepo, ngitrepo):

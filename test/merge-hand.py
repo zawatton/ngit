@@ -90,6 +90,25 @@ def fixture(root, name):
                 raise RuntimeError(f"could not install one-file fixture stages: {stderr!r}")
         return repo
 
+    if name in ("renormalize-attributes-modified", "renormalize-attributes-added"):
+        for driver in ("base", "ours", "theirs"):
+            git(repo, "config", f"merge.{driver}.driver", f"echo {driver} %P >&2; cp %B %A")
+        if name == "renormalize-attributes-modified":
+            write(repo, ".gitattributes", b"* merge=base\n")
+        write(repo, "note", b"base\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "attribute ancestor")
+        git(repo, "switch", "-qc", "side")
+        write(repo, ".gitattributes", b"* merge=theirs\n")
+        write(repo, "note", b"theirs\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "incoming attrs")
+        git(repo, "switch", "-q", "main")
+        write(repo, ".gitattributes", b"* merge=ours\n")
+        write(repo, "note", b"ours\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "local attrs")
+        return repo
     if name == "untracked-modify-delete":
         write(repo, "shared note", b"base text\n")
         git(repo, "add", "shared note")
@@ -699,6 +718,10 @@ def cases():
         yield Case(f"staged-strategy-refusal-{first}-{second}", "dirty",
                    ("merge", "-s", first, "-s", second, "--no-edit", "side"),
                    (("add", "--", "a file"),))
+    for origin in ("modified", "added"):
+        for enabled in ("true", "false"):
+            yield Case(f"merge-tree-renormalize-attrs-{origin}-{enabled}", f"renormalize-attributes-{origin}",
+                       ("-c", f"merge.renormalize={enabled}", "merge-tree", "main", "side"))
     for name, options in (
         ("ort", ("merge", "-s", "ort", "side")),
         ("recursive", ("merge", "-s", "recursive", "side")),
