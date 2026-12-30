@@ -1926,7 +1926,7 @@ A tag that is only the source of a refspec is still followed, as in git."
    (t destination)))
 
 (defun ngit-tr--display-fetch (url rows &optional width compact)
-  (when (and rows (not ngit-tr--fetch-pack-mode))
+  (when rows
     (ngit-native-write-stderr (concat "From " (ngit-tr--display-url (if (string-suffix-p ".git" url) (substring url 0 -4) url)) "\n"))
     (let ((source-width (or width 10)) (summary-width 17))
       (dolist (row rows)
@@ -3497,11 +3497,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
 (defvar ngit-tr--push-url-override nil)
 (defvar ngit-tr--send-pack-mode nil
   "Non-nil while adapting push transport for the send-pack command.")
-(defvar ngit-tr--fetch-pack-mode nil
-  "Non-nil while adapting fetch transport for the fetch-pack command.")
 (defvar ngit-tr--transport-verbose nil)
 (defvar ngit-tr--last-push-remote nil)
-
 (defun ngit-cmd-push (repo args)
   "Push to every configured push URL for the selected remote."
   (let* ((ngit-tr--last-push-remote nil)
