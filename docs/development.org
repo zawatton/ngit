@@ -202,7 +202,9 @@ networking disabled and image pulls disabled.
   apply backend uses =lisp/ngit-patch-am.el= and
   =lisp/ngit-rebase-apply-state.el=. The apply queue stops on an empty
   patch unless an equivalent patch upstream excluded it from the queue.
-  The stopped state retains the full message and original commit.
+  The stopped state retains the full message, original commit, and
+  autostash. The apply continuation records rewritten and skipped
+  commits, and the rebase finalizes the branch and restores the stash.
   Apply conflict state is compared by
   =test/rebase-peer-random.py= and =test/rebase-random.py=.
 - =lisp/ngit-rebase-merges.el= — cold module of =rebase --rebase-merges=:

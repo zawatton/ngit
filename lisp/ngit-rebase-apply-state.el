@@ -73,6 +73,15 @@
 (defun ngit-rebase-apply-state--read-if-present (path)
   (when (file-exists-p path) (ngit--read-file path)))
 
+(defun ngit-rebase-apply-state-author (commit)
+  "Return the name, email and RFC date of COMMIT's author."
+  (let* ((author (ngit--split-ident (ngit--c-author commit)))
+         (identity (car author))
+         (open (string-search " <" identity)))
+    (vector (if open (substring identity 0 open) identity)
+            (if open (substring identity (+ open 2) -1) "")
+            (ngit-format-date (nth 1 author) (nth 2 author)))))
+
 (defun ngit-rebase-apply-state-install (repo current old-index context whitespace
                                             signoff number total ignore-space)
   "Replace sequencer state with Git's apply-backend state after CURRENT stops.
@@ -113,16 +122,11 @@ OLD-INDEX is the parsed index saved before the patch was applied."
          (if (< i (length patches)) (concat mail "\n") mail))))
     (let* ((patch-text (ngit-rebase-apply-state--patch current-mail))
            (c (ngit-seq-commit-object repo current))
-           (author (ngit--split-ident (ngit--c-author c)))
-           (author-id (car author))
-           (open (string-search " <" author-id))
-           (name (if open (substring author-id 0 open) author-id))
-           (email (if open (substring author-id (+ open 2) -1) ""))
+           (author (ngit-rebase-apply-state-author c))
            (author-script
-            (concat "GIT_AUTHOR_NAME=" (ngit-seq-sq-quote name) "\n"
-                    "GIT_AUTHOR_EMAIL=" (ngit-seq-sq-quote email) "\n"
-                    "GIT_AUTHOR_DATE="
-                    (ngit-seq-sq-quote (ngit-format-date (nth 1 author) (nth 2 author))) "\n"))
+            (concat "GIT_AUTHOR_NAME=" (ngit-seq-sq-quote (aref author 0)) "\n"
+                    "GIT_AUTHOR_EMAIL=" (ngit-seq-sq-quote (aref author 1)) "\n"
+                    "GIT_AUTHOR_DATE=" (ngit-seq-sq-quote (aref author 2)) "\n"))
            (apply-opt (if opts
                           (concat " " (mapconcat #'ngit-seq-sq-quote opts " ") "\n")
                         "")))
@@ -161,6 +165,8 @@ OLD-INDEX is the parsed index saved before the patch was applied."
                                 (expand-file-name "allow_rerere_autoupdate" apply-dir)) ""))
                      (cons "apply-opt" apply-opt)
                      (cons "author-script" author-script)
+                     (cons "autostash" (ngit-rebase-apply-state--read-if-present
+                                        (expand-file-name "autostash" merge-dir)))
                      (cons "final-commit"
                            (let ((message (ngit--c-message c)))
                              (if signoff
@@ -176,7 +182,8 @@ OLD-INDEX is the parsed index saved before the patch was applied."
                      (cons "original-commit" (concat current "\n"))
                      (cons "patch" patch-text)
                      (cons "patch-merge-index" (unless (string-empty-p patch-text) index-bytes))
-                     (cons "quiet" "f\n")
+                     (cons "quiet" (if (file-exists-p (expand-file-name "quiet" merge-dir))
+                                       "t\n" "f\n"))
                      (cons "quoted-cr" "")
                      (cons "rebasing" "")
                      (cons "rerere-autoupdate"
@@ -186,24 +193,8 @@ OLD-INDEX is the parsed index saved before the patch was applied."
                                            (expand-file-name "allow_rerere_autoupdate" apply-dir)))
                                       "--rerere-autoupdate\n")
                                "t\n" ""))
-                     (cons "rewritten"
-                           (let* ((completed
-                                   (seq-remove (lambda (hex) (equal hex current))
-                                               (delq nil
-                                                     (mapcar
-                                                      (lambda (line)
-                                                        (when (string-prefix-p "pick " line)
-                                                          (ngit-rebase-command-hex line)))
-                                                      (split-string done "\n" t)))))
-                                  (rewritten nil) (cursor head))
-                             (dolist (_ completed)
-                               (when cursor
-                                 (push cursor rewritten)
-                                 (let ((parents (ngit-commit-parents repo cursor)))
-                                   (setq cursor (car parents)))))
-                             (mapconcat (lambda (old)
-                                          (concat old " " (or (pop rewritten) "") "\n"))
-                                        completed "")))
+                     (cons "rewritten" (ngit-rebase-apply-state--read-if-present
+                                         (expand-file-name "rewritten-list" merge-dir)))
                      (cons "scissors" "")
                      (cons "sign" (if signoff "t\n" "f\n"))
                      (cons "signoff" (if signoff "--signoff\n" ""))

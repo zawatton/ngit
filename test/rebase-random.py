@@ -103,6 +103,72 @@ def make_repo(path, rng, env, mode):
             assert git(["commit", "-qm", "c%d" % commit], path, env)[0] == 0
 
 
+def compare_apply_controls(root, ngit, env, rng, action):
+    source = os.path.join(root, "source")
+    os.mkdir(source)
+
+    def write(path, name, text):
+        with open(os.path.join(path, name), "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+
+    def setup(*args):
+        result = git(list(args), source, env)
+        assert result[0] == 0, (args, result)
+
+    path = rng.choice(["tracked", "été name"])
+    base, topic, upstream, resolution = rng.sample(range(1000), 4)
+    setup("init", "-q", "-b", "main")
+    write(source, path, str(base))
+    write(source, "local", "clean")
+    setup("add", "-A")
+    setup("commit", "-qm", "base")
+    setup("switch", "-qc", "topic")
+    write(source, path, str(topic))
+    setup("commit", "-qam", "topic", "-m", "topic message body")
+    setup("commit", "--allow-empty", "-qm", "empty", "-m", "empty message body")
+    write(source, "third", str(rng.randrange(1000)))
+    setup("add", "third")
+    setup("commit", "-qm", "third")
+    setup("switch", "-q", "main")
+    write(source, path, str(upstream))
+    setup("commit", "-qam", "upstream")
+    setup("switch", "-q", "topic")
+    write(source, "local", "dirty")
+
+    repos = [(exe, os.path.join(root, label)) for exe, label in ((GIT, "git"), (ngit, "ngit"))]
+    for _, repo in repos:
+        shutil.copytree(source, repo)
+        git(["update-index", "-q", "--refresh"], repo, env)
+
+    def compare(args):
+        outcomes = []
+        for exe, repo in repos:
+            output = run([exe, *args], repo, env)
+            index = git(["ls-files", "--stage"], repo, env)
+            outcomes.append((output, tree_digest(repo), index, ref_inventory(exe, repo, env)))
+        fields = ("output", "files and reflogs", "index", "refs")
+        differences = [field for field, left, right in zip(fields, *outcomes) if left != right]
+        if differences:
+            print("apply %s: %s differ" % (" ".join(args), ", ".join(differences)), file=sys.stderr)
+            if "output" in differences:
+                print("git=%r ngit=%r" % (outcomes[0][0], outcomes[1][0]), file=sys.stderr)
+        return bool(differences)
+
+    failed = compare(["rebase", "--apply", "--autostash", "main"])
+    failed |= compare(["status", "--long"])
+    failed |= compare(["rebase", "--show-current-patch"])
+    if action == "continue":
+        for _, repo in repos:
+            write(repo, path, str(resolution))
+        failed |= compare(["add", "--", path])
+    failed |= compare(["rebase", "--" + action])
+    if action in ("continue", "skip"):
+        failed |= compare(["status", "--long"])
+        failed |= compare(["rebase", "--show-current-patch"])
+        failed |= compare(["rebase", "--skip"])
+    return failed
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("ngit")
@@ -146,6 +212,19 @@ def main():
                        GIT_EDITOR="true",
                        GIT_AUTHOR_DATE="1700000000 +0000",
                        GIT_COMMITTER_DATE="1700000000 +0000")
+            if cases % 32 == 31:
+                action = ("continue", "skip", "abort", "quit")[cases // 32 % 4]
+                failed = compare_apply_controls(root, ngit, env, rng, action)
+                if failed:
+                    differences += 1
+                    print("seed %d case %d: apply %s%s" %
+                          (seed, cases, action, " (kept %s)" % root if args.keep else ""),
+                          file=sys.stderr)
+                if not (args.keep and failed):
+                    shutil.rmtree(root)
+                cases += 1
+                seed_cases += 1
+                continue
             source = os.path.join(root, "source")
             mode = ("replay" if cases % 32 in (19, 20, 21, 22, 23, 24, 25, 26, 27) else
                     "empty" if cases % 32 in (16, 17, 18) else

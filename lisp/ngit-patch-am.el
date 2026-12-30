@@ -319,6 +319,32 @@
                                  ((string-suffix-p "\n\n" text) "") (t "\n"))
                       line "\n"))))))
 
+(defun ngit-am--save-message (repo name email date message)
+  (ngit-am--set :author (vector name email nil date))
+  (ngit-am--set :msg message)
+  (when (ngit-am--get :signoff) (ngit-am--signoff repo))
+  (ngit-patch--am-write
+   repo "author-script"
+   (concat "GIT_AUTHOR_NAME=" (ngit-seq-sq-quote name)
+           "\nGIT_AUTHOR_EMAIL=" (ngit-seq-sq-quote email)
+           "\nGIT_AUTHOR_DATE=" (ngit-seq-sq-quote date) "\n"))
+  (ngit-patch--am-write repo "final-commit" (ngit-am--get :msg))
+  t)
+
+(defun ngit-am--parse-rebase (repo mail)
+  "Read the format-patch mail in a rebase queue, using the original commit."
+  (require 'ngit-rebase-apply-state)
+  (let* ((hex (and (string-match "\\`From \\([0-9a-f]+\\) " mail)
+                   (match-string 1 mail)))
+         (commit (and hex (ngit-seq-commit-object repo hex))))
+    (unless commit (ngit--die "fatal: could not parse patch"))
+    (let ((author (ngit-rebase-apply-state-author commit)))
+      (ngit-patch--am-write repo "patch" (ngit-rebase-apply-state--patch mail))
+      (ngit-patch--am-write repo "original-commit" (concat hex "\n"))
+      (ngit--merge-write repo "REBASE_HEAD" (concat hex "\n"))
+      (ngit-am--save-message repo (aref author 0) (aref author 1) (aref author 2)
+                             (ngit--c-message commit)))))
+
 (defun ngit-am--parse (repo mail)
   "Set the state up from MAIL; return nil when it is to be skipped (parse_mail)."
   (let* ((info (ngit-patch--am-mailinfo repo mail)) (name (or (aref info 0) ""))
@@ -336,16 +362,10 @@
     (when (aref info 7) (ngit--die "fatal: could not parse patch"))
     ;; Pine keeps its own data in a mail of this name.
     (unless (string= name "Mail System Internal Data")
-      (ngit-am--set :author (vector name email nil date))
-      (ngit-am--set :msg (ngit-stripspace (concat (or (aref info 2) "") "\n\n" (aref info 4))))
-      (when (ngit-am--get :signoff) (ngit-am--signoff repo))
-      (ngit-patch--am-write
-       repo "author-script"
-       (concat "GIT_AUTHOR_NAME=" (ngit-seq-sq-quote name)
-               "\nGIT_AUTHOR_EMAIL=" (ngit-seq-sq-quote email)
-               "\nGIT_AUTHOR_DATE=" (ngit-seq-sq-quote date) "\n"))
-      (ngit-patch--am-write repo "final-commit" (ngit-am--get :msg))
-      t)))
+      (ngit-am--save-message repo name email date
+                             (ngit-stripspace
+                              (concat (or (aref info 2) "") "\n\n" (aref info 4)))))))
+
 
 (defun ngit-patch--am-date-ident (info)
   "The author ident of mail INFO, (NAME EMAIL SUBJECT DATE)."
@@ -508,6 +528,12 @@ QUIET drops what it has to say."
                         name))
       nil)))
 
+(defun ngit-am--record-rewrite (repo)
+  (let ((old (ngit-am--value repo "original-commit")))
+    (unless (string-empty-p old)
+      (ngit-write-file (ngit-am--file repo "rewritten")
+                       (concat old " " (ngit-resolve-ref repo "HEAD") "\n") nil t))))
+
 (defun ngit-am--commit (repo)
   "Commit the index with the mail's message and author (do_commit)."
   ;; When pre-applypatch runs, git-am keeps its in-memory index across the
@@ -528,6 +554,7 @@ QUIET drops what it has to say."
                                 (substring author (1+ (string-search ">" author))))))
       (ngit--finish-commit repo head (and head (list head)) tree message nil t nil
                            (ngit-index-file repo) committer author nil t nil t))
+    (when ngit-am-allow-rebase (ngit-am--record-rewrite repo))
     (ngit-hook-run repo "post-applypatch")))
 
 (defun ngit-am--reply ()
@@ -629,10 +656,14 @@ RESUME takes the current one's message, author and patch from the session."
       (let ((mail (ngit-am--read repo (format "%04d" (ngit-am--get :cur)))))
         (when mail
           (if resume (ngit-am--check-resume repo))
-          (when (or resume (ngit-am--parse repo mail)) (ngit-am--one repo))))
+          (when (or resume
+                    (if ngit-am-allow-rebase
+                        (ngit-am--parse-rebase repo mail)
+                      (ngit-am--parse repo mail)))
+            (ngit-am--one repo))))
       (ngit-am--next repo)
       (when resume (ngit-am--load repo) (setq resume nil)))
-    (ngit-am--destroy repo)
+    (unless ngit-am-allow-rebase (ngit-am--destroy repo))
     0))
 
 ;;;; Resuming
@@ -697,6 +728,7 @@ RESUME takes the current one's message, author and patch from the session."
   (let* ((head (ngit-am--head repo)) (tree (ngit-am--head-tree repo)))
     (ngit-patch--am-reset-index repo tree tree head)
     (ngit-patch--am-clear-branch-state repo)
+    (when ngit-am-allow-rebase (ngit-am--record-rewrite repo))
     (ngit-am--next repo)
     (ngit-am--load repo)
     (ngit-patch--am-run repo)))
