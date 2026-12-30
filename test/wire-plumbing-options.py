@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare fetch-pack and send-pack against the Git executables' manual options."""
+"""Compare manual wire command cases with Git."""
 import os
 from pathlib import Path
 import shutil
@@ -153,6 +153,230 @@ SEND = [
 ]
 
 
+# These rows use the same fixture and compare only paths changed by the command.
+def options_for(options, operands):
+    return [(name, [*flags, *operands]) for name, flags in options]
+
+
+LS_REMOTE = options_for([
+    ("heads", ["--heads"]), ("branches", ["--branches"]), ("heads-short", ["-h"]),
+    ("tags", ["--tags"]), ("tags-short", ["-t"]), ("heads-tags", ["--heads", "--tags"]),
+    ("ref-only", ["--refs"]), ("tags-ref-only", ["--tags", "--refs"]),
+    ("symref", ["--symref"]), ("symref-refs", ["--symref", "--refs"]),
+    ("quiet", ["-q"]), ("quiet-long", ["--quiet"]), ("exit-code", ["--exit-code"]),
+    ("get-url", ["--get-url"]), ("upload-pack", ["--upload-pack=git-upload-pack"]),
+    ("upload-pack-spaced", ["--upload-pack", "git-upload-pack"]),
+    ("alternate-service", ["--upload-pack=git upload-pack"]),
+    ("empty-service", ["--upload-pack="]), ("sort-name", ["--sort=refname"]),
+    ("sort-name-descending", ["--sort=-refname"]), ("sort-version", ["--sort=v:refname"]),
+    ("sort-version-long", ["--sort=version:refname"]),
+    ("sort-separated", ["--sort", "refname"]), ("sort-invalid", ["--sort=wrong"]),
+    ("sort-object", ["--sort=committerdate"]), ("sort-size", ["--sort=objectsize"]),
+    ("server-option", ["--server-option=wire"]), ("server-option-short", ["-o", "wire"]),
+    ("server-option-twice", ["-o", "wire", "--server-option=test"]),
+    ("head-prefix", ["--hea"]), ("branch-prefix", ["--bran"]),
+    ("ambiguous-prefix", ["--s"]), ("unknown", ["--unspecified"]),
+    ("unknown-short", ["-K"]), ("cluster", ["-qth"]), ("end-options", ["--"]),
+], ["@"]) + [
+    ("help", ["-h"]), ("default-remote", []), ("configured-remote", ["origin"]),
+    ("empty-remote", [""]), ("missing-remote", ["../missing"]),
+    ("empty-pattern", ["@", ""]), ("head-pattern", ["@", "HEAD"]),
+    ("branch-pattern", ["@", "main"]), ("glob-pattern", ["@", "refs/heads/*"]),
+    ("tag-pattern", ["@", "v1"]), ("tag-glob", ["@", "v1*"]),
+    ("peeled-pattern", ["@", "v1^{}"]), ("peeled-descending", ["--sort=-refname", "@", "v1*"]),
+    ("peeled-with-refs", ["--refs", "@", "v1^{}"]), ("no-match", ["@", "absent"]),
+    ("no-match-exit", ["--exit-code", "@", "absent"]),
+    ("multi-pattern", ["@", "main", "topic"]), ("multi-match", ["@", "main", "refs/heads/main"]),
+    ("utf8-pattern", ["@", "café"]), ("quoted-pattern", ["@", '"café"']),
+    ("pattern-dash", ["--", "@", "-name"]), ("not-a-negation", ["@", "^main"]),
+    ("file-url", ["%"]), ("get-default-url", ["--get-url"]),
+]
+
+FETCH_PORCELAIN = options_for([
+    ("plain", []), ("append", ["--append"]), ("atomic", ["--atomic"]),
+    ("force", ["-f"]), ("keep", ["-k"]), ("quiet", ["-q"]), ("verbose", ["-v"]),
+    ("dry-run", ["--dry-run"]), ("porcelain", ["--porcelain"]), ("prune", ["--prune"]),
+    ("prune-tags", ["--prune-tags"]), ("no-prune", ["--no-prune"]),
+    ("tags", ["--tags"]), ("no-tags", ["--no-tags"]),
+    ("depth-one", ["--depth=1"]), ("depth-two", ["--depth", "2"]),
+    ("depth-zero", ["--depth=0"]), ("deepen", ["--deepen=1"]),
+    ("since", ["--shallow-since=2000-01-01"]), ("exclude", ["--shallow-exclude=topic"]),
+    ("unshallow", ["--unshallow"]), ("update-shallow", ["--update-shallow"]),
+    ("no-update-shallow", ["--no-update-shallow"]), ("prefetch", ["--prefetch"]),
+    ("set-upstream", ["--set-upstream"]), ("no-write-head", ["--no-write-fetch-head"]),
+    ("no-forced-updates", ["--no-show-forced-updates"]),
+    ("forced-updates", ["--show-forced-updates"]),
+    ("negotiate", ["--negotiate-only"]), ("negotiate-head", ["--negotiate-only", "--negotiation-tip=HEAD"]),
+    ("negotiate-missing", ["--negotiation-tip=missing"]), ("refetch", ["--refetch"]),
+    ("server-option", ["-o", "wire"]), ("server-option-long", ["--server-option=wire"]),
+    ("recursive", ["--recurse-submodules=yes"]), ("on-demand", ["--recurse-submodules=on-demand"]),
+    ("no-recurse", ["--no-recurse-submodules"]), ("no-auto-gc", ["--no-auto-gc"]),
+    ("no-commit-graph", ["--no-write-commit-graph"]), ("filter", ["--filter=blob:none"]),
+    ("no-filter", ["--filter=blob:none", "--no-filter"]), ("progress", ["--progress"]),
+    ("no-progress", ["--no-progress"]), ("shallow-invalid", ["--shallow-since=invalid"]),
+    ("jobs", ["--jobs=2"]), ("jobs-default", ["-j0"]),
+    ("upload-pack", ["--upload-pack=git-upload-pack"]),
+    ("refmap-empty", ["--refmap="]), ("unknown", ["--unexpected"]),
+    ("short-prefix", ["--atom"]), ("ambiguous-prefix", ["--pr"]),
+], ["origin", "main"]) + [
+    ("help", ["-h"]), ("without-remote", []), ("missing-ref", ["origin", "absent"]),
+    ("empty-ref", ["origin", ""]), ("two-refs", ["origin", "main", "topic"]),
+    ("mirror-refs", ["origin", "+refs/heads/*:refs/heads/*"]),
+    ("utf8-ref", ["origin", "refs/heads/café"]),
+    ("stdin-two", ["--stdin", "origin"], b"main\ntopic\n"),
+    ("stdin-blank", ["--stdin", "origin"], b"\n\n"),
+    ("stdin-empty", ["--stdin", "origin"], b""),
+    ("stdin-invalid", ["--stdin", "origin"], b"HEAD\r\n"),
+    ("stdin-and-argument", ["--stdin", "origin", "main"], b"topic\n"),
+    ("all", ["--all"]), ("multiple", ["--multiple", "--jobs=2", "origin", "second"]),
+    ("group", ["team"]), ("group-quiet", ["-q", "team"]),
+    ("end-options", ["--", "origin", "main"]), ("missing-repository", ["../missing"]),
+]
+
+PUSH_PORCELAIN = options_for([
+    ("update", []), ("dry-run", ["--dry-run"]), ("porcelain", ["--porcelain"]),
+    ("quiet", ["--quiet"]), ("verbose", ["-v"]), ("force", ["--force"]),
+    ("atomic", ["--atomic"]), ("no-atomic", ["--no-atomic"]),
+    ("force-if-includes", ["--force-if-includes"]), ("no-force-if-includes", ["--no-force-if-includes"]),
+    ("lease-all", ["--force-with-lease"]), ("lease-ref", ["--force-with-lease=refs/heads/main"]),
+    ("lease-expect", ["--force-with-lease=refs/heads/main:HEAD^"]),
+    ("lease-missing", ["--force-with-lease=refs/heads/main:"]),
+    ("lease-invalid", ["--force-with-lease=refs/heads/main=bad"]),
+    ("no-lease", ["--force-with-lease", "--no-force-with-lease"]),
+    ("follow-tags", ["--follow-tags"]), ("no-follow-tags", ["--no-follow-tags"]),
+    ("set-upstream", ["--set-upstream"]), ("no-verify", ["--no-verify"]),
+    ("thin", ["--thin"]), ("no-thin", ["--no-thin"]),
+    ("progress", ["--progress"]), ("no-progress", ["--no-progress"]),
+    ("push-option", ["--push-option=wire"]), ("push-options", ["-o", "wire", "-o", "two"]),
+    ("empty-option", ["-o", ""]), ("recurse-check", ["--recurse-submodules=check"]),
+    ("recurse-on-demand", ["--recurse-submodules=on-demand"]),
+    ("recurse-only", ["--recurse-submodules=only"]), ("recurse-no", ["--recurse-submodules=no"]),
+    ("recurse-invalid", ["--recurse-submodules=bad"]),
+    ("signed", ["--signed"]), ("signed-conditional", ["--signed=if-asked"]),
+    ("signed-off", ["--no-signed"]), ("receive-pack", ["--receive-pack=git-receive-pack"]),
+    ("alternate-service", ["--exec=git receive-pack"]), ("force-prefix", ["--forc"]),
+    ("ambiguous-prefix", ["--re"]), ("unknown", ["--unexpected"]), ("ipv4", ["-4"]),
+], ["origin", "HEAD:refs/heads/main"]) + [
+    ("help", ["-h"]), ("default", []), ("empty-url", [""]), ("missing-url", ["../missing"]),
+    ("all", ["--all", "@"]), ("branches", ["--branches", "@"]),
+    ("mirror", ["--mirror", "@"]), ("all-and-mirror", ["--all", "--mirror", "@"]),
+    ("prune", ["--prune", "@", "refs/heads/*:refs/heads/*"]),
+    ("tags", ["--tags", "@"]), ("matching", ["@", ":"]),
+    ("delete", ["--delete", "@", "topic"]), ("delete-refspec", ["@", ":refs/heads/topic"]),
+    ("new-target", ["@", "HEAD:refs/heads/new"]), ("short-target", ["@", "HEAD:new"]),
+    ("two-refs", ["@", "HEAD:refs/heads/main", "topic:refs/heads/second"]),
+    ("wildcard", ["@", "refs/heads/*:refs/heads/wire/*"]),
+    ("negative", ["@", "^topic"]),
+    ("quoted-source", ["@", '"refs/heads/café"']),
+    ("utf8-source", ["@", "refs/heads/café"]),
+    ("missing-source", ["@", "absent"]), ("invalid-source", ["@", "HEAD::bad"]),
+    ("end-options", ["--", "@", "HEAD:main"]),
+]
+
+CLONE = options_for([
+    ("plain", []), ("bare", ["--bare"]), ("mirror", ["--mirror"]),
+    ("no-checkout", ["--no-checkout"]), ("quiet", ["-q"]), ("verbose", ["-v"]),
+    ("progress", ["--progress"]), ("no-progress", ["--no-progress"]),
+    ("origin-name", ["--origin=wire"]), ("origin-short", ["-o", "wire"]),
+    ("branch-main", ["--branch=main"]), ("branch-topic", ["-b", "topic"]),
+    ("branch-tag", ["--branch=v1"]), ("branch-utf8", ["--branch=café"]),
+    ("branch-missing", ["--branch=absent"]), ("single-branch", ["--single-branch"]),
+    ("all-branches", ["--no-single-branch"]), ("depth-one", ["--depth=1"]),
+    ("depth-two", ["--depth", "2"]), ("depth-zero", ["--depth=0"]),
+    ("depth-not-single", ["--depth=1", "--no-single-branch"]),
+    ("since", ["--shallow-since=2000-01-01"]), ("exclude", ["--shallow-exclude=topic"]),
+    ("reject-shallow", ["--reject-shallow"]), ("accept-shallow", ["--no-reject-shallow"]),
+    ("tags", ["--tags"]), ("no-tags", ["--no-tags"]), ("config", ["-c", "core.abbrev=10"]),
+    ("config-long", ["--config=core.abbrev=11"]),
+    ("config-twice", ["-c", "core.abbrev=10", "-c", "core.abbrev=11"]),
+    ("server-option", ["--server-option=wire"]), ("upload-pack", ["--upload-pack=git-upload-pack"]),
+    ("alternate-service", ["--upload-pack=git upload-pack"]), ("template", ["--template="]),
+    ("separate-git-dir", ["--separate-git-dir=store"]),
+    ("share", ["--shared"]), ("reference", ["--reference=upstream.git"]),
+    ("reference-if-able", ["--reference-if-able=not-there"]),
+    ("reference-missing", ["--reference=not-there"]),
+    ("dissociate", ["--reference=upstream.git", "--dissociate"]),
+    ("recurse", ["--recurse-submodules"]), ("shallow-submodules", ["--shallow-submodules"]),
+    ("remote-submodules", ["--remote-submodules"]), ("jobs", ["--jobs=2"]),
+    ("filter", ["--filter=blob:none"]), ("also-filter", ["--filter=blob:none", "--recurse-submodules",
+                                                        "--also-filter-submodules"]),
+    ("filter-submodules-alone", ["--also-filter-submodules"]),
+    ("bundle-uri", ["--bundle-uri=bootstrap.bundle"]), ("bundle-uri-missing", ["--bundle-uri=missing"]),
+    ("bundle-uri-with-depth", ["--bundle-uri=bootstrap.bundle", "--depth=1"]),
+    ("sparse", ["--sparse"]), ("prefix", ["--sing"]), ("ambiguous-prefix", ["--no-"]),
+    ("unknown", ["--unexpected"]), ("unknown-short", ["-P"]),
+], ["%", "checkout"]) + [
+    ("help", ["-h"]), ("missing-source", []), ("empty-source", ["", "checkout"]),
+    ("absent-source", ["absent", "checkout"]), ("source-only", ["@"]),
+    ("local", ["--local", "@", "checkout"]), ("no-local", ["--no-local", "@", "checkout"]),
+    ("no-hardlinks", ["--no-hardlinks", "@", "checkout"]),
+    ("nested-destination", ["@", "missing-parent/checkout"]),
+    ("empty-destination", ["@", ""]), ("existing-worktree", ["@", "work"]),
+    ("trailing-argument", ["@", "checkout", "extra"]),
+    ("marker", ["--", "@", "checkout"]), ("utf8-destination", ["@", "café"]),
+]
+
+def packet_request(command, *args):
+    def packet(line):
+        line = line.encode() + b"\n"
+        return f"{len(line) + 4:04x}".encode() + line
+    return packet("command=" + command) + b"0001" + b"".join(map(packet, args)) + b"0000"
+
+
+UPLOAD_REF_REQUEST = packet_request("ls-refs", "symrefs", "peel", "unborn")
+UPLOAD = [
+    (label + suffix, [*options, path], data)
+    for label, options, data in [
+        ("stateful", [], UPLOAD_REF_REQUEST),
+        ("stateless", ["--stateless-rpc"], UPLOAD_REF_REQUEST),
+        ("stateless-prefix", ["--stateless"], UPLOAD_REF_REQUEST),
+        ("no-stateless", ["--stateless-rpc", "--no-stateless-rpc"], UPLOAD_REF_REQUEST),
+        ("strict", ["--strict"], UPLOAD_REF_REQUEST),
+        ("strict-prefix", ["--str"], UPLOAD_REF_REQUEST),
+        ("no-strict", ["--strict", "--no-strict"], UPLOAD_REF_REQUEST),
+        ("advertise", ["--advertise-refs"], b""),
+        ("advertise-prefix", ["--adv"], b""),
+        ("advertise-stateless", ["--stateless-rpc", "--advertise-refs"], b""),
+        ("no-advertise", ["--advertise-refs", "--no-advertise-refs"], UPLOAD_REF_REQUEST),
+        ("timeout", ["--timeout=2"], UPLOAD_REF_REQUEST),
+        ("timeout-separate", ["--timeout", "2"], UPLOAD_REF_REQUEST),
+        ("timeout-prefix", ["--ti=2"], UPLOAD_REF_REQUEST),
+        ("timeout-zero", ["--timeout=0"], UPLOAD_REF_REQUEST),
+        ("timeout-off", ["--timeout=1", "--no-timeout"], UPLOAD_REF_REQUEST),
+    ]
+    for suffix, path in (("-bare", "@"), ("-worktree", "."), ("-missing", "../missing"))
+] + [
+    ("help", ["-h"]),
+    ("help-after-path", ["@", "-h"]),
+    ("missing-path", []),
+    ("empty-path", [""]),
+    ("extra-path", ["@", "second"]),
+    ("end-options", ["--", "@"], UPLOAD_REF_REQUEST),
+    ("marker-argument", ["--", "-h"]),
+    ("unknown", ["--unsupported", "@"]),
+    ("unknown-short", ["-Z", "@"]),
+    ("ambiguous", ["--s", "@"]),
+    ("timeout-missing", ["--timeout"]),
+    ("timeout-malformed", ["--timeout=no", "@"]),
+    ("strict-with-value", ["--strict=yes", "@"]),
+    ("advertise-with-value", ["--advertise-refs=yes", "@"]),
+    ("stateless-with-value", ["--stateless-rpc=yes", "@"]),
+    ("stateful-no-input", ["@"]),
+    ("stateless-no-input", ["--stateless-rpc", "@"]),
+    ("stateless-two-requests", ["--stateless-rpc", "@"], UPLOAD_REF_REQUEST * 2),
+    ("stateful-two-requests", ["@"], UPLOAD_REF_REQUEST * 2),
+    ("refs-subset", ["--stateless-rpc", "@"],
+     packet_request("ls-refs", "ref-prefix refs/heads/café", "ref-prefix refs/tags/")),
+    ("refs-empty-subset", ["--stateless-rpc", "@"],
+     packet_request("ls-refs", "ref-prefix refs/heads/missing")),
+    ("object-info-empty", ["--stateless-rpc", "@"], packet_request("object-info", "size")),
+    ("bundle-uri-empty", ["--stateless-rpc", "@"], packet_request("bundle-uri")),
+    ("malformed-length", ["--stateless-rpc", "@"], b"xxxx"),
+    ("oversized-packet", ["--stateless-rpc", "@"], b"ffff"),
+    ("truncated-packet", ["--stateless-rpc", "@"], b"0010bad"),
+]
+
+
 def run(args, cwd, env, data=None):
     result = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True, timeout=20)
     return result.returncode, result.stdout, result.stderr
@@ -189,9 +413,15 @@ def fixture(git, root, env, object_format):
             git_ok(git, ["push", "--quiet", "../upstream.git", "--tags"], work, env)
     git_ok(git, ["remote", "add", "origin", "../upstream.git"], work, env)
     git_ok(git, ["clone", "--quiet", "--bare", "work", "bare.git"], root, env)
+    git_ok(git, ["-C", "work", "bundle", "create", str(root / "bootstrap.bundle"), "--all"], root, env)
     for name in ("empty", "blank"):
         git_ok(git, ["init", "--quiet", "--initial-branch=main",
                      "--object-format=" + object_format, name], root, env)
+    for name in ("work", "blank"):
+        if name == "blank":
+            git_ok(git, ["-C", name, "remote", "add", "origin", "../upstream.git"], root, env)
+        git_ok(git, ["-C", name, "remote", "add", "second", "../upstream.git"], root, env)
+        git_ok(git, ["-C", name, "config", "remotes.team", "origin second"], root, env)
 
 
 def files(root):
@@ -214,14 +444,20 @@ def case(git, ngit, root, template, command, row, env, layout):
     for program in (git, ngit):
         folder = root / "case"
         shutil.copytree(template, folder)
-        address = "../../upstream.git" if layout == "work/dir" else "../upstream.git"
+        address = {"work/dir": "../../upstream.git", ".": "upstream.git"}.get(
+            layout, "../upstream.git")
         replace = {"@": address, "%": (folder / "upstream.git").as_uri(), "+": "../alternate.git"}
         cwd = folder / layout
         if layout == "linked":
             git_ok(git, ["-C", "work", "worktree", "add", "--quiet", "../linked", "topic"], folder, env)
+        command_env = env
+        if command == "upload-pack":
+            command_env = dict(env, GIT_PROTOCOL="version=2", GIT_USER_AGENT="ngit/2.47.3")
+            for key in ("transfer.advertiseObjectInfo", "uploadpack.advertiseBundleURIs"):
+                git_ok(git, ["-C", "upstream.git", "config", key, "true"], folder, env)
         before = files(folder)
         result = run([program, command, *(replace.get(arg, arg) for arg in args)],
-                     cwd, env, inputs[0] if inputs else b"")
+                     cwd, command_env, inputs[0] if inputs else b"")
         after = files(folder)
         changes = {path: after.get(path) for path in before.keys() | after.keys()
                    if before.get(path) != after.get(path)}
@@ -239,8 +475,12 @@ def case(git, ngit, root, template, command, row, env, layout):
 def main():
     ngit = os.path.abspath(sys.argv[1])
     commands = sys.argv[2:]
-    if any(command not in ("fetch-pack", "send-pack") for command in commands):
-        raise SystemExit("usage: wire-plumbing-options.py NGIT [fetch-pack|send-pack]")
+    suites = (("fetch-pack", FETCH, "empty"), ("send-pack", SEND, "work"),
+              ("ls-remote", LS_REMOTE, "blank"), ("fetch", FETCH_PORCELAIN, "blank"),
+              ("push", PUSH_PORCELAIN, "work"), ("clone", CLONE, "."),
+              ("upload-pack", UPLOAD, "work"))
+    if any(command not in {suite[0] for suite in suites} for command in commands):
+        raise SystemExit("usage: wire-plumbing-options.py NGIT [COMMAND...]")
     git = shutil.which("git")
     if not git:
         raise SystemExit("git is required on PATH")
@@ -264,16 +504,21 @@ def main():
         fixture(git, template, env, "sha1")
         fixture(git, sha256, env, "sha256")
         failed = 0
-        for command, rows, default in (("fetch-pack", FETCH, "empty"),
-                                        ("send-pack", SEND, "work")):
+        for command, rows, default in suites:
             if commands and command not in commands:
                 continue
             cases = [(template, row, default) for row in rows]
-            if command == "fetch-pack":
-                smoke = ("layout", ["--no-progress", "@", "HEAD"])
-            else:
-                smoke = ("layout", ["--dry-run", "@", "HEAD:refs/heads/new"])
-            cases.extend((template, smoke, layout) for layout in ("bare.git", "work/dir", "linked"))
+            smoke = {
+                "fetch-pack": ("layout", ["--no-progress", "@", "HEAD"]),
+                "send-pack": ("layout", ["--dry-run", "@", "HEAD:refs/heads/new"]),
+                "ls-remote": ("layout", ["--symref", "@"]),
+                "fetch": ("layout", ["--dry-run", "@", "HEAD"]),
+                "push": ("layout", ["--dry-run", "@", "HEAD:refs/heads/new"]),
+                "clone": ("layout", ["--no-checkout", "%", "checkout"]),
+                "upload-pack": ("layout", ["--stateless-rpc", "@"], UPLOAD_REF_REQUEST),
+            }[command]
+            if command != "clone":
+                cases.extend((template, smoke, layout) for layout in ("bare.git", "work/dir", "linked"))
             cases.append((sha256, smoke, default))
             differences = sum(not case(git, ngit, root, selected, command, row, env, layout)
                               for selected, row, layout in cases)
