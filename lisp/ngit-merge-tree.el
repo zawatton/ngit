@@ -451,8 +451,9 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
       (setq early-records (make-hash-table :test 'eq))
       (dolist (group (nreverse ngit-merge-early-diagnostics))
         (dolist (rec group)
-          (puthash rec t early-records)
-          (dolist (message (aref rec 6)) (push message early-messages)))))
+          (unless (gethash rec early-records)
+            (puthash rec t early-records)
+            (dolist (message (aref rec 6)) (push message early-messages))))))
     (dolist (rec records)
       (let ((path (aref rec 0)) (result (aref rec 4)))
         (when result

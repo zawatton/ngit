@@ -245,8 +245,14 @@ consume a source even when two different sources meet at one destination."
                       ;; The source still records the rename/rename conflict.
                       (aset rec 5 nil)
                       (aset rec 7 'rename-add)
-                      (when (ngit-merge--same (aref rec 2) (aref rec 3))
-                        (aset rec 6 (list (concat "Auto-merging " (aref rec 0)))))))
+                      (let ((path (aref rec 0))
+                            (left (aref rec 2))
+                            (right (aref rec 3)))
+                        (if (ngit-merge--same left right)
+                            (aset rec 6 (list (concat "Auto-merging " path)))
+                          (push (cons path (ngit--resolve-undo-record
+                                           path (vector nil nil left right)))
+                                ngit-merge-undo-records)))))
                   (when destinations
                     (push (cons src (nreverse destinations)) ngit-merge-early-diagnostics)))
                 (unless (aref orec 3)
