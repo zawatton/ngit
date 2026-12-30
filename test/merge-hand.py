@@ -216,6 +216,31 @@ def fixture(root, name):
                 raise RuntimeError(f"could not install one-file fixture stages: {stderr!r}")
         return repo
 
+    if name.startswith("renormalize-stage-"):
+        modes = {
+            "ours-delete": ("binary", None, "binary"),
+            "theirs-delete": ("binary", "binary", None),
+            "both-delete": ("binary", None, None),
+            "ours-add": (None, "binary", None),
+            "theirs-add": (None, None, "binary"),
+        }
+        values = modes[name.removeprefix("renormalize-stage-")]
+        contents = (b"start\nbase\nend\n", b"start\nours\nend\n", b"theirs\nbase\nend\n")
+        for branch, driver, data in zip(("base", "main", "side"), values, contents):
+            if branch == "side":
+                git(repo, "switch", "-qc", "side", "base")
+            if driver:
+                write(repo, ".gitattributes", f"* merge={driver}\n".encode())
+            else:
+                (repo / ".gitattributes").unlink(missing_ok=True)
+            write(repo, "file", data)
+            git(repo, "add", "--all")
+            git(repo, "commit", "-qm", branch)
+            if branch == "base":
+                git(repo, "branch", "base")
+        git(repo, "switch", "-q", "main")
+        return repo
+
     if name in ("renormalize-attributes-modified", "renormalize-attributes-added"):
         for driver in ("base", "ours", "theirs"):
             git(repo, "config", f"merge.{driver}.driver", f"echo {driver} %P >&2; cp %B %A")
@@ -1029,6 +1054,10 @@ def cases():
                ("merge-subtree", "base", "--", "HEAD", "side"), (("update-index", "--refresh"),))
     yield Case("merge-subtree-refuses-staged", "dirty",
                ("merge", "-s", "subtree", "--squash", "side"), (("add", "--", "a file"),))
+    for stage in ("ours-delete", "theirs-delete", "both-delete", "ours-add", "theirs-add"):
+        fixture_name = f"renormalize-stage-{stage}"
+        yield Case(f"tree-{fixture_name}", fixture_name,
+                   ("merge-tree", "-Xrenormalize", "main", "side"))
     yield Case("tree-split-rename-shares-destination", "split-rename-shares-destination",
                ("merge-tree", "--stdin", "-z"),
                stdin=b"main side\nside main\ncross-main cross-side\ncross-side cross-main\n")

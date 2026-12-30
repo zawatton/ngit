@@ -208,12 +208,14 @@ paths use their original base, or the incoming addition without a base."
                (current (aref rec 2))
                (incoming (aref rec 3))
                (entry (cond ((eq (aref rec 7) t) (aref rec 4))
-                            ((ngit-merge--same base current) incoming)
                             (renormalize
-                             (if (or (ngit-merge--same current incoming)
-                                     (ngit-merge--same base incoming))
-                                 current
-                               (or base incoming))))))
+                             ;; The preliminary index can still supply the
+                             ;; base attribute file after a removal.
+                             (cond ((ngit-merge--same base current) (or incoming base))
+                                   ((ngit-merge--same current incoming) (or current base))
+                                   ((ngit-merge--same base incoming) (and base (or current base)))
+                                   (t (or base incoming))))
+                            ((ngit-merge--same base current) incoming))))
           (cond
            ((and entry (= (logand (aref entry 2) #o170000) #o100000)
                  (or renormalize (not (ngit-merge--same entry original))))
