@@ -142,7 +142,7 @@ When RAW is non-nil, emit the machine status to stderr."
                         (if (equal format "x509") "gpgsm" "gpg")))
          (env (ngit-hook--env-apply process-environment
                                     (ngit-hook--repository-env repo)))
-         (sigpath (make-temp-file "ngit-verify-sig-"))
+         (sigpath (make-temp-file ".git_vtag_tmp"))
          (statuspath (make-temp-file "ngit-verify-status-"))
          (errorpath (make-temp-file "ngit-verify-error-"))
          (command (list "/bin/sh" "-c"
