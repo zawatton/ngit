@@ -815,15 +815,16 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                  commands reasons)
         (send "0000")))))
 
-(defun ngit-receive--nonce-hmac (seed text)
-  "Return a lowercase SHA-1 HMAC for TEXT with receive nonce SEED."
-  (let* ((key (string-as-unibyte (encode-coding-string seed 'utf-8)))
-         (key (if (> (length key) 64)
-                  (string-as-unibyte (secure-hash 'sha1 key nil nil t)) key))
+(defun ngit-receive--nonce-hmac (key text)
+  "Return a lowercase SHA-1 HMAC for TEXT with KEY."
+  (let* ((key-bytes (string-as-unibyte (encode-coding-string key 'utf-8)))
+         (key-bytes (if (> (length key-bytes) 64)
+                        (string-as-unibyte (secure-hash 'sha1 key-bytes nil nil t))
+                      key-bytes))
          (inner-pad (make-string 64 0)) (outer-pad (make-string 64 0))
          (message (string-as-unibyte (encode-coding-string text 'utf-8))))
     (dotimes (i 64)
-      (let ((byte (if (< i (length key)) (aref key i) 0)))
+      (let ((byte (if (< i (length key-bytes)) (aref key-bytes i) 0)))
         (aset inner-pad i (logxor byte #x36))
         (aset outer-pad i (logxor byte #x5c))))
     (secure-hash 'sha1
@@ -832,7 +833,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                           (secure-hash 'sha1 (concat inner-pad message) nil nil t))))))
 
 (defun ngit-receive--push-cert-nonce (seed path)
-  "Return a fresh nonce for this receive-pack session."
+  "Return Git's nonce for PATH and the current second, using SEED."
   (require 'ngit-commit)
   (let* ((date (ngit--now-date))
          (space (string-search " " date))
