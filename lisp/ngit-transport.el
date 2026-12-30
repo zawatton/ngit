@@ -231,7 +231,10 @@
     (when (and (> (length conn) 9) (eq (aref conn 9) t))
       (aset conn 9 (if header nil 'failed))
       (unless header (ngit-tr--connection-failed)))
-    (unless header (ngit--die "fatal: the remote end hung up unexpectedly"))
+    (unless header
+      (if ngit-tr--shallow-exclude
+          (ngit--die "fatal: read error: Connection reset by peer")
+        (ngit--die "fatal: the remote end hung up unexpectedly")))
     (unless (and (= (length header) 4) (ngit-hex-p header 4))
       (ngit--die "fatal: protocol error: bad line length character: %.4s" header))
     (let ((n (string-to-number header 16)))
@@ -2378,6 +2381,14 @@ A tag that is only the source of a refspec is still followed, as in git."
                                (sort (copy-sequence refs)
                                      (lambda (a b) (string< (car a) (car b))))
                              refs))
+                 (tag-first
+                  (and stdin-refspecs (= (nth 2 adv) 0)
+                       (seq-some
+                        (lambda (ref)
+                          (let ((name (ngit-refname-text (car ref))))
+                            (and (string-prefix-p "refs/tags/" name)
+                                 (/= (string-bytes name) (length name)))))
+                        refs)))
                  (mapping (ngit-tr--fetch-map refs specs (if refmap (remove "" refmap) tracking) explicit tags))
                  (ngit-tr--include-tag
                   (and (not (or tags no-tags))
@@ -2537,9 +2548,12 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (let* ((src (car item)) (oid (nth 1 item)) (dest (nth 2 item))
                        (old (and dest (ngit-resolve-ref repo dest)))
                        (mergep (or (and stdin-refspecs
-                                        (or (= (nth 2 adv) 0)
-                                            (equal src "HEAD")
-                                            (string-prefix-p "refs/heads/" src)))
+                                        (or (equal src "HEAD")
+                                            (string-prefix-p "refs/heads/" src)
+                                            (and (= (nth 2 adv) 0)
+                                                 (string-prefix-p "refs/tags/" src)
+                                                 (/= (string-bytes (ngit-refname-text src))
+                                                     (length (ngit-refname-text src))))))
                                    (and (nth 4 item) (not stdin-refspecs))
                                    (and (not explicit) (equal src merge))
                                    (and (not explicit) (equal src "HEAD"))))
@@ -2624,7 +2638,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                            (setq dest (concat "refs/" (substring dest 14))))
                          (or (string-prefix-p tracking-prefix dest)
                              (string-prefix-p "refs/tags/" (nth 7 row))))) rows)))
-              (setq rows (if (and stdin-refspecs (= (nth 2 adv) 0))
+              (setq rows (if tag-first
                              (append tag-rows tracking-rows extra-rows)
                            (append tracking-rows tag-rows extra-rows))))
             (unless quiet
@@ -2647,7 +2661,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                               (lambda (item) (string-match-p "tag '" (cdr item))) fetch-head))
                   (other-heads (seq-remove
                                 (lambda (item) (string-match-p "tag '" (cdr item))) fetch-head)))
-              (setq fetch-head (if (and stdin-refspecs (= (nth 2 adv) 0))
+              (setq fetch-head (if tag-first
                                    (append tag-heads other-heads)
                                  (append other-heads tag-heads))))
             (when (and atomic-error (not failed))
