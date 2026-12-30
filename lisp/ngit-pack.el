@@ -1169,6 +1169,13 @@ for one whose index is not needed either."
 (defvar ngit-pack--index-staged-input nil
   "Private input spool for an index-pack writing to the object store.")
 
+(defun ngit-pack--format-bytes (size)
+  (cond ((>= size 1073741824) (format "%.2f GiB" (/ size 1073741824.0)))
+        ((>= size 1048576) (format "%.2f MiB" (/ size 1048576.0)))
+        ((>= size 1024) (format "%.2f KiB" (/ size 1024.0)))
+        ((= size 1) "1 byte")
+        (t (format "%d bytes" size))))
+
 (defun ngit-pack--check-index-input-limit (position)
   (when (and ngit-pack--index-input-limit (> position ngit-pack--index-input-limit))
     (when ngit-pack--index-staged-input
@@ -1185,13 +1192,9 @@ for one whose index is not needed either."
         (unwind-protect
             (ngit-pack--copy-range input fd 0 prefix)
           (ngit-native-fd-close fd))))
-    (let ((limit ngit-pack--index-input-limit))
-      (ngit--die "fatal: pack exceeds maximum allowed size (%s)"
-                 (cond ((>= limit 1073741824) (format "%.2f GiB" (/ limit 1073741824.0)))
-                       ((>= limit 1048576) (format "%.2f MiB" (/ limit 1048576.0)))
-                       ((>= limit 1024) (format "%.2f KiB" (/ limit 1024.0)))
-                       ((= limit 1) "1 byte")
-                       (t (format "%d bytes" limit)))))))
+    (ngit--die "fatal: pack exceeds maximum allowed size (%s)"
+               (ngit-pack--format-bytes ngit-pack--index-input-limit))))
+
 
 (defun ngit-pack--inflate-index-entry (path offset size)
   (condition-case failure

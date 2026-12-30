@@ -128,11 +128,13 @@
   "Wait until FD has pack bytes available or reaches EOF."
   (ngit-receive--poll-pack-input fd -1))
 
+(define-error 'ngit-receive-oversized-pack "pack exceeds maximum allowed size")
+
 (defun ngit-receive--copy-pack (path limit)
   "Write the pack on standard input to PATH and return its size."
   (let* ((owner (nl-ffi-memory-allocate 65536))
          (address (nl-ffi-memory-address owner))
-         (fd nil) (total 0) (count -4))
+         (fd nil) (total 0) (count -4) (header ""))
     (unwind-protect
         (progn
           (setq fd (ngit-pack--open-output path))
@@ -148,9 +150,14 @@
                   (setq count -4))))
              ((< count 0) (ngit--die "fatal: cannot read received pack (errno %d)" (- count)))
              ((> count 0)
+              (when (and (> limit 0) (< total 12))
+                (setq header (concat header (ptr-read-bytes address (min count (- 12 total))))))
               (setq total (+ total count))
               (when (and (> limit 0) (> total limit))
-                (ngit--die "fatal: pack exceeds maximum allowed size"))
+                (signal 'ngit-receive-oversized-pack
+                        (list (when (and (= (length header) 12) (string-prefix-p "PACK" header))
+                                (ngit--be32 header 8))
+                              limit)))
               (ngit-pack--write-pointer fd address count)
               ;; The completeness probe scans this file while it grows.
               (puthash path total ngit-native--sizes)
@@ -513,18 +520,20 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                    objects))
                repo frontier types)
               (let ((non-fast-forwards (ngit-receive--non-fast-forwards checked commands)))
-                (if (and count (or (zerop limit) (< count limit)))
+                (if (and count (< count limit))
                     (ngit-receive--stage-loose repo checked quarantine types)
                   (ngit-native-close path)
                   (ngit-native-close idx)
                   (ngit-repo-make-directory repo (file-name-directory base))
-                  (let ((shared (ngit-repo-shared-mode repo)))
-                    (when shared
-                      (dolist (file (list path idx))
-                        (set-file-modes file (ngit-native-creation-mode #o444))
-                        (ngit--adjust-shared-permissions file shared))))
-                  (ngit-rename-file path (concat base ".pack") t)
-                  (ngit-rename-file idx (concat base ".idx") t))
+                  (let ((shared (ngit-repo-shared-mode repo))
+                        (mode (ngit-native-creation-mode #o444))
+                        (final-index (concat base ".idx")))
+                    (dolist (file (list path idx))
+                      (set-file-modes file mode)
+                      (when shared (ngit--adjust-shared-permissions file shared)))
+                    (ngit-rename-file path (concat base ".pack") t)
+                    (ngit-rename-file idx final-index t)
+                    (ngit-pack--write-reverse-index repo final-index nil mode)))
                 non-fast-forwards)))
         (ngit-native-close path)
         (ngit-native-close idx)
@@ -645,6 +654,14 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                       (setq non-fast-forwards (ngit-receive--stage repo commands quarantine rules))
                       "ok")
                   (ngit-receive-early-eof "eof before pack header was fully read")
+                  (ngit-receive-oversized-pack
+                   (let* ((count (nth 1 err))
+                          (indexed (and count (>= count (ngit-receive--unpack-limit repo)))))
+                     (ngit-receive--output
+                      (concat "fatal: pack exceeds maximum allowed size"
+                              (when indexed (format " (%s)" (ngit-pack--format-bytes (nth 2 err))))
+                              "\n"))
+                     (if indexed "index-pack abnormal exit" "unpack-objects abnormal exit")))
                   (error
                    (ngit-native-write-stderr (concat (error-message-string err) "\n"))
                    "object verification failed")))

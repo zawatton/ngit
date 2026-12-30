@@ -331,18 +331,11 @@ With ALLOW-EOF, return nil for EOF immediately before a header."
              (format "Total %d (delta %d), reused %d (delta %d), pack-reused 0 (from 0)\n"
                      total deltas reused reused-deltas))))
 
-(defun ngit-tr--push-progress-size (size)
-  (let ((value (float size)) (units '("bytes" "KiB" "MiB" "GiB" "TiB")))
-    (while (and (cdr units) (>= value 1024))
-      (setq value (/ value 1024) units (cdr units)))
-    (if (equal (car units) "bytes") (format "%d bytes" size)
-      (format "%.2f %s" value (car units)))))
-
 (defun ngit-tr--push-pack-progress (path records reused started)
   (let* ((size (ngit-native-file-size path))
          (rate (/ size (max (/ 1.0 1024) (- (float-time) started))))
-         (suffix (format ", %s | %s/s" (ngit-tr--push-progress-size size)
-                         (ngit-tr--push-progress-size (truncate rate)))))
+         (suffix (format ", %s | %s/s" (ngit-pack--format-bytes size)
+                         (ngit-pack--format-bytes (truncate rate)))))
     (ngit-tr--pack-progress path records reused #'ngit-native-write-stderr suffix)))
 
 (defun ngit-tr--remote-output-fragment (tail fragment)
