@@ -389,11 +389,9 @@ exit status and a small reproducer. Remove credentials and private data.
 :CUSTOM_ID: compatibility-limits
 :END:
 
-Dumb HTTP, interactive credential prompts, OAuth, partial fetch, packfile-uris,
-HTTP bundle URIs and bundle URI lists, IPv6 daemon sockets and exact Git daemon log formatting,
-in partial clones, =repack -a= only combines promisor packs and non-=a= repack only packs locally reachable loose objects,
-parallel submodule fetches
-(=fetch --jobs= runs them one after another), strategy-specific
+Dumb HTTP, interactive credential prompts, OAuth, IPv6 sockets for native
+=git://= and HTTP transports and daemon listeners, exact Git daemon log
+formatting, SSH-format push certificates, strategy-specific
 rename thresholds, custom merge
 drivers, the apply backend of rebase
 (=--apply=, =--whitespace=), the =renormalize= and =subtree= strategy options,
@@ -405,9 +403,16 @@ them anew only in a small repository, of up to 256 KiB of packs and 1,000
 loose objects; in a larger one they keep the deltas it has, which are
 better).
 
-Repack can choose a different delta layout from Git. Pack names depend on
-the encoded pack, so commands that read pack names on stdin require names
-from the current object store. Maintenance runs tasks synchronously.
+Partial clone and fetch support object filters. Smart HTTP(S) supports
+packfile URIs, and clone accepts local and HTTP(S) bundle URIs and bundle
+lists. Fetch can run remote and submodule fetches in parallel. In a partial
+clone, =repack -a= combines promisor packs separately and ordinary repack
+packs locally reachable loose objects.
+
+Pack generation can choose different deltas and object order from Git.
+Pack names and progress statistics reflect the encoded pack. Commands
+that read pack names on stdin require names from the current object store.
+Maintenance runs tasks synchronously.
 A split commit-graph replacement selected by reachability can carry
 forward cached tree IDs. History paths and tree formatting read the
 tree IDs from commit objects.

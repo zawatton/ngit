@@ -222,14 +222,20 @@ networking disabled and image pulls disabled.
   =ngit-remote-ext.el= and =ngit-remote-fd.el= (helper commands and transport URLs)
   share the stdio protocol and duplex copying in =ngit-remote-helper.el=.
   =ngit-transport-http.el= handles smart HTTP(S) discovery and RPCs.
-  Clone bootstraps local bundle URIs through =ngit-clone-bundle.el= and stores
-  their branch tips under =refs/bundles/=.
+  =ngit-pack-uris.el= downloads and verifies packs named in a protocol v2
+  response. Clone reads local and HTTP(S) bundles and bundle lists through
+  =ngit-clone-bundle.el= and stores their branch tips under =refs/bundles/=.
+  =ngit-transport-fetch-parallel.el= and =ngit-submodule-fetch.el= schedule
+  concurrent fetches through the same transport process interface.
   =ngit-http-wire.el= (HTTP/1.1, proxies and TLS through GnuTLS; libcurl
   only on Windows),
   =ngit-negotiate.el= (Git's default fetch negotiator),
   =ngit-pack-server.el=, =ngit-upload-pack.el=, =ngit-upload-shallow.el=
-  and =ngit-receive-pack.el= (the serving side for local and =file://=
-  remotes on Linux), =ngit-transport-inline.el= (fetching from a local
+  and =ngit-receive-pack.el= (the serving side for =git://=, local, and
+  =file://= remotes on Linux). Upload-pack handles v2 discovery and
+  single-request RPCs. Receive-pack quarantines objects before ref
+  updates and supports OpenPGP push certificates through
+  =ngit-push-certificate.el=. =ngit-transport-inline.el= (fetching from a local
   repository in the same process), =ngit-clone-local.el= (linking or
   copying objects for a path clone),
   =ngit-transport-index.el= (received-pack indexing),
@@ -887,8 +893,14 @@ python3 test/worktree-random.py [NGIT] --seeds 1,2 [--seconds 60]  # random opti
 python3 test/option-table-inspect.py [WORD]   # options of branch, tag, ls-files, blame, name-rev, status, clean, gc and apply --reject
 python3 test/inspect-random.py --seeds 1,2 [--seconds 60]  # random option mixes of the listing commands, SHA-1 and SHA-256
 python3 test/wire-random.py NGIT --seeds S --seconds N [--workers 4]  # git:// operations on loopback and ext::/fd:: helpers
+python3 test/wire-peer-random.py NGIT SEED COUNT [WORKERS]  # compare command and repository state after each step
+python3 test/wire-plumbing-options.py NGIT [COMMAND...]  # manual option tables with streams, status and changed files
+python3 test/wire-daemon-options.py NGIT  # daemon command-line compatibility
 python3 test/wire-daemon-paths.py NGIT  # daemon path rejection and timeout probes
 python3 test/wire-daemon-archive.py NGIT  # upload-archive over git://
+python3 test/wire-pack-uris.py NGIT  # packfile URI downloads from loopback HTTP
+python3 test/wire-clone-bundle.py NGIT  # HTTP bundle URI clone and fetch
+python3 test/wire-signed-push.py NGIT  # cross-client/server OpenPGP sends
 python3 test/small-random.py bin/ngit --seeds S --seconds N  # small command aliases and compatibility options over SHA-1/SHA-256, comparing output and repository state to Git
 python3 test/small-hand.py bin/ngit  # 186 explicit synopsis and option cases over SHA-1/SHA-256; reports only documented scoped differences
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories
