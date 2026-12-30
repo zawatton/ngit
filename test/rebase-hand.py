@@ -10,6 +10,9 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
+
+from rebase_test_normalize import rebase_normalizer
 
 
 @dataclass
@@ -138,6 +141,8 @@ clean topic extra
     for count in (3, 4, 5):
         yield Case("rebase", f"resolve diagnostics with {count} picks", f"resolve-list-{count}",
                    ("rebase -s resolve --rerere-autoupdate resolve-upstream",))
+    yield Case("rebase", "resolve temporary conflict labels", "resolve-list-3-conflict",
+               ("rebase -s resolve resolve-upstream", "status --short", "rebase --abort"))
     for encoding in ("utf8", "raw", "latin1"):
         for graph in ("linear", "merges"):
             options = "--rebase-merges " if graph == "merges" else ""
@@ -561,7 +566,7 @@ def setup_todo(git, repo, env, encoding):
         git_set("config", "i18n.commitEncoding", "ISO-8859-1")
 
 
-def setup_resolve_list(git, repo, env, count):
+def setup_resolve_list(git, repo, env, count, conflict=False):
     def git_set(*args):
         return git_ok(git, repo, env, *args)
 
@@ -573,8 +578,10 @@ def setup_resolve_list(git, repo, env, count):
     git_set("add", *[path.name for path in paths])
     git_set("commit", "-qm", "resolve base")
     git_set("branch", "resolve-topic")
+    upstream = original.copy()
+    upstream[1 if conflict else -1] = "upstream\n"
     for path in paths:
-        path.write_text("".join(original[:-1]) + "upstream\n")
+        path.write_text("".join(upstream))
     git_set("commit", "-qam", "resolve upstream")
     git_set("switch", "-q", "resolve-topic")
     for n in range(count):
@@ -591,7 +598,8 @@ def setup_resolve_list(git, repo, env, count):
 
 def setup(case, git, repo, env):
     if case.start.startswith("resolve-list-"):
-        setup_resolve_list(git, repo, env, int(case.start.rsplit("-", 1)[1]))
+        count = int(case.start.split("-")[2])
+        setup_resolve_list(git, repo, env, count, case.start.endswith("-conflict"))
         return
     if case.start == "apply-untracked":
         git_ok(git, repo, env, "switch", "-q", "topic")
@@ -652,10 +660,17 @@ def compare(case, git, ngit, source, env):
             else:
                 args = shlex.split(command)
             results = []
+            start = int(time.time())
             for exe, repo in zip((git, ngit), repos):
                 status, out, err = run(exe, args, repo, env, case.stdin)
                 results.append((status, normalize(out, repo), normalize(err, repo)))
             states = [snapshot(git, repo, env) for repo in repos]
+            if results[0] != results[1] or states[0] != states[1]:
+                end = int(time.time())
+                for i, repo in enumerate(repos):
+                    canonicalize = rebase_normalizer(git, repo, env, start, end)
+                    results[i] = canonicalize(results[i])
+                    states[i] = {path: canonicalize(value) for path, value in states[i].items()}
             if results[0] != results[1] or states[0] != states[1]:
                 changed = sorted(key for key in states[0].keys() | states[1].keys()
                                  if states[0].get(key) != states[1].get(key))

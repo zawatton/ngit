@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """rebasepeer.py NGIT SEED COUNT [WORKERS]: random rebase sequences, ngit against git."""
-import os, random, shutil, subprocess, sys, tempfile, collections, re, time, hashlib
-from datetime import datetime
+import os, random, shutil, subprocess, sys, tempfile, collections, time
 from concurrent.futures import ThreadPoolExecutor
+from rebase_test_normalize import rebase_normalizer
 NG=os.path.abspath(sys.argv[1]); SEED=int(sys.argv[2]); N=int(sys.argv[3]); W=int(sys.argv[4]) if len(sys.argv)>4 else 4
 SHOW=int(os.environ.get("SHOW","0")); CHARS=int(os.environ.get("CHARS","500"))
 GIT=shutil.which("git"); TOP=tempfile.mkdtemp(prefix="rebasepeer-")
@@ -83,65 +83,6 @@ def state(d,e):
             fs.append((os.path.join(rel,n),open(os.path.join(b,n),"rb").read()))
     for n,c in sorted(fs): out.append(("file "+n,c))
     return out
-def clock_normalizer(repo, env, start, end):
-    """Canonicalize changing commit names while preserving their content and ancestry."""
-    listing = subprocess.check_output(
-        [GIT, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)"],
-        cwd=repo, env=env)
-    commits = [row.split()[1] for row in listing.splitlines() if row.startswith(b"commit ")]
-    records = subprocess.check_output([GIT, "cat-file", "--batch"], input=b"\n".join(commits) + b"\n",
-                                      cwd=repo, env=env) if commits else b""
-    contents = {}
-    cursor = 0
-    for oid in commits:
-        line = records.index(b"\n", cursor)
-        size = int(records[cursor:line].split()[2])
-        contents[oid] = records[line + 1:line + 1 + size]
-        cursor = line + size + 2
-
-    names = {}
-    timestamp = re.compile(rb"(?<= )\d{10}(?= [+-]\d{4}$)")
-    def identity(oid):
-        if oid not in names:
-            header, sep, body = contents[oid].partition(b"\n\n")
-            lines = []
-            for line in header.split(b"\n"):
-                if line.startswith(b"parent "):
-                    line = b"parent " + identity(line[7:])
-                elif line.startswith((b"author ", b"committer ")):
-                    line = timestamp.sub(lambda m: b"NOW" if start <= int(m[0]) <= end else m[0], line)
-                lines.append(line)
-            normalized = b"\n".join(lines) + sep + body
-            names[oid] = (hashlib.sha256(normalized).hexdigest().encode()[:len(oid)]
-                          if normalized != contents[oid] else oid)
-        return names[oid]
-
-    # Require unambiguous prefixes even when only one of the colliding IDs changes.
-    prefixes = {}
-    for oid in commits:
-        canonical = identity(oid)
-        for length in range(7, len(oid) + 1):
-            key = oid[:length]
-            prefixes[key] = canonical[:length] if key not in prefixes else key
-
-    raw_time = re.compile(rb"(?<![0-9A-Za-z])\d{10}(?![0-9A-Za-z])")
-    display_time = re.compile(
-        rb"[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d \d{4} [+-]\d{4}")
-    def display(match):
-        date = datetime.strptime(match[0].decode(), "%a %b %d %H:%M:%S %Y %z")
-        return b"NOW " + match[0][-5:] if start <= date.timestamp() <= end else match[0]
-
-    ids = re.compile(rb"(?<![0-9a-f])[0-9a-f]{7,64}(?![0-9a-f])")
-    def normalize(value):
-        if isinstance(value, tuple):
-            return tuple(map(normalize, value))
-        if not isinstance(value, bytes):
-            return value
-        value = raw_time.sub(lambda m: b"NOW" if start <= int(m[0]) <= end else m[0], value)
-        value = display_time.sub(display, value)
-        return ids.sub(lambda m: prefixes.get(m[0], m[0]), value)
-    return normalize
-
 def one(seed):
     r=random.Random(seed); top=os.path.join(TOP,str(seed)); os.mkdir(top); e=env(top); src=os.path.join(top,"src"); build(r,src,e); L=cmds(r); res=[]
     start = int(time.time())
@@ -161,12 +102,14 @@ def one(seed):
                 c=["rebase","--continue"]
             q=run(exe,c,d,e); s=state(d,e); rr.append((c,q,s))
         res.append(rr)
-        normalizers.append(clock_normalizer(d, e, start, int(time.time())))
+        normalizers.append(rebase_normalizer(GIT, d, e, start, int(time.time())))
     for i,(a,b) in enumerate(zip(*res)):
         def fixp(x):
             if isinstance(x, tuple):
                 return tuple(map(fixp, x))
-            return x.replace(b"/n/r", b"/g/r") if isinstance(x, bytes) else x
+            if isinstance(x, bytes):
+                return x.replace(b"/n/r", b"/g/r")
+            return x
         left, right = normalizers
         qa=left(fixp(a[1])); qb=right(fixp(b[1])); what=[]
         for k,nm in enumerate(("exit","stdout","stderr")):
