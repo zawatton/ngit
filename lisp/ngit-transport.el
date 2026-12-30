@@ -653,6 +653,9 @@ then lets a repository of another format go on."
         (if (equal spec "tag")
             (let ((name (pop specs)))
               (unless name
+                (unless fetch
+                  (dolist (earlier (reverse out))
+                    (ngit-tr--validate-refspec earlier nil)))
                 (ngit--die (if fetch "fatal: you need to specify a tag name"
                              "fatal: tag shorthand without <tag>")))
               (let ((ref (concat "refs/tags/" name)))
