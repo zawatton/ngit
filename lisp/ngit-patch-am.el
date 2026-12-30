@@ -406,7 +406,7 @@
                      "")
                    "To restore the original branch and stop patching, run \"" command " --abort\"."))
        "mergeConflict"))
-  (ngit--die-with 128 "")))
+  (ngit--die-with (if ngit-am-allow-rebase 1 128) "")))
 
 (defun ngit-am--apply (repo patch options quiet)
   "Run git apply with OPTIONS on PATCH; return t when it applied.
@@ -586,7 +586,15 @@ QUIET drops what it has to say."
           ;; The merge may have found the change in our tree already.
           (setq applied (if (ngit-am--index-changes repo) t 'already)))
         (cond
-         ((eq applied 'already) (ngit-am--say "No changes -- Patch already applied.\n"))
+         ((eq applied 'already)
+          (if ngit-am-allow-rebase
+              (progn
+                (ngit--emit
+                 (concat "No changes - did you forget to use 'git add'?\n"
+                         "If there is nothing left to stage, chances are that something else\n"
+                         "already introduced the same changes; you might want to skip this patch.\n"))
+                (ngit-am--stop repo))
+            (ngit-am--say "No changes -- Patch already applied.\n")))
          (applied (ngit-am--commit repo))
          (t
           (ngit--emit (format "Patch failed at %04d " (ngit-am--get :cur)) (ngit-am--subject) "\n")
