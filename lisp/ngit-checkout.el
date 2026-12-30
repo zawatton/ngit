@@ -360,6 +360,8 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
                               (equal (ngit-hash-blob (ngit-wt-content repo path st))
                                      (aref entry 1))))))))))))
 
+(defvar ngit--invocation-directory)
+
 (defun ngit--unlink-entry (repo entry &optional warn)
   "Delete ENTRY's work-tree path and now-empty parent directories safely."
   (when ngit--checkout-leading-cache (clrhash ngit--checkout-leading-cache))
@@ -381,19 +383,20 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
                        (if (= (aref entry 2) ngit-mode-gitlink) "rmdir" "unlink") path
                         (or (nth 2 err) (error-message-string err)))))))))
       (let ((slash (let ((i (1- (length path))))
-                     (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i))) i)))
+                     (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i))) i))
+            (cwd (or ngit--invocation-directory default-directory)))
         (while (>= slash 0)
-          (let ((dir (substring path 0 slash)))
-            (condition-case nil
-                (progn
-                  (ngit-delete-directory
-                   (expand-file-name (decode-coding-string dir 'utf-8) top))
-                  (setq slash
-                        (let ((i (1- slash)))
-                          (while (and (>= i 0) (/= (aref path i) ?/))
-                            (setq i (1- i)))
-                          i)))
-              (file-error (setq slash -1)))))))))
+          (let ((dir (expand-file-name (decode-coding-string (substring path 0 slash) 'utf-8) top)))
+            (if (equal (file-name-as-directory dir) cwd)
+                (setq slash -1)
+              (condition-case nil
+                  (progn
+                    (ngit-delete-directory dir)
+                    (setq slash
+                          (let ((i (1- slash)))
+                            (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i)))
+                            i)))
+                (file-error (setq slash -1))))))))))
 
 (defun ngit--checkout-update-index-stat (index updates)
   "Patch INDEX's old entry stat blocks from (POS . STAT) UPDATES."

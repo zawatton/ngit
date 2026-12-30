@@ -976,6 +976,8 @@ def cases():
     yield Case("am-empty-patch-status", "am-empty-patch", ("status",))
     yield Case("am-empty-patch-status-without-hints", "am-empty-patch",
                ("-c", "advice.statusHints=false", "status"))
+    yield Case("revert-keeps-empty-invocation-directory", "subtree-empty-revert",
+               ("revert", "--no-edit", "--no-commit", "base"), subdirectory="dir")
     yield Case("revert-empty-shifted-subtree-commit", "subtree-empty-revert",
                ("revert", "--no-edit", "-Xsubtree", "base"))
     yield Case("revert-empty-shifted-subtree", "subtree-empty-revert",
@@ -1038,6 +1040,12 @@ def cases():
     yield Case("merge-dirty", "dirty", ("merge", "side"))
     yield Case("merge-untracked", "untracked", ("merge", "clean"))
     yield Case("merge-sha256", "sha256", ("merge", "side"))
+    yield Case("merge-tree-batch-subdirectory-paths", "normal",
+               ("merge-tree", "--stdin", "-z"), subdirectory="sub",
+               stdin=b"main side\nbase -- main side\n")
+    yield Case("merge-file-missing-path-from-subdirectory", "normal",
+               ("merge-file", "-p", "--ours", "HEAD:missing", "base:missing", "side:missing"),
+               subdirectory="sub")
     yield Case("merge-subdirectory", "normal", ("merge", "side"), subdirectory="sub")
 
 
