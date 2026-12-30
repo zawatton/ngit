@@ -110,10 +110,12 @@ OLD-INDEX is the parsed index saved before the patch was applied."
                         "")))
       (let* ((parent-tree (ngit-seq-parent-tree repo current))
              (index-tree
-              (if (member whitespace '("fix" "strip"))
-                  (ngit-rebase-whitespace-fix-tree
-                   repo parent-tree (ngit-seq-tree repo current))
-                parent-tree))
+              (cond ((member whitespace '("error" "error-all")) parent-tree)
+                    (context (ngit-seq-tree repo current))
+                    ((member whitespace '("fix" "strip"))
+                     (ngit-rebase-whitespace-fix-tree
+                      repo parent-tree (ngit-seq-tree repo current)))
+                    (t (ngit-seq-tree repo current))))
              (changed (mapcar (lambda (change) (aref change 0))
                               (ngit-diff-trees repo (ngit-seq-parent-tree repo current)
                                                (ngit-seq-tree repo current))))
@@ -130,7 +132,8 @@ OLD-INDEX is the parsed index saved before the patch was applied."
           (aset index-template 9 nil)
           (let ((index-bytes
                  (ngit-index-bytes repo index-template entries
-                                   (and (member whitespace '("fix" "strip")) root))))
+                                   (and (not (member whitespace '("error" "error-all")))
+                                        root))))
       (dolist (pair
                (list (cons "abort-safety" (concat head "\n"))
                      (cons "allow_rerere_autoupdate"
@@ -180,7 +183,6 @@ OLD-INDEX is the parsed index saved before the patch was applied."
                                  (push cursor rewritten)
                                  (let ((parents (ngit-commit-parents repo cursor)))
                                    (setq cursor (car parents)))))
-                             (setq rewritten (nreverse rewritten))
                              (mapconcat (lambda (old)
                                           (concat old " " (or (pop rewritten) "") "\n"))
                                         completed "")))

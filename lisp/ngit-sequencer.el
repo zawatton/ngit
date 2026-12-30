@@ -46,6 +46,7 @@
 
 (defconst ngit-rebase-backend-rules
   '((empty "fatal: --empty requires the merge backend")
+    (no-reapply "fatal: --no-reapply-cherry-picks requires the merge backend")
     (reapply "fatal: --reapply-cherry-picks requires the merge backend")
     (keep-empty "fatal: --keep-empty requires the merge backend")
     (exec "fatal: --exec requires the merge backend")
@@ -59,8 +60,8 @@
     (autosquash-config "fatal: apply options are incompatible with rebase.autoSquash.  Consider adding --no-autosquash")
     (reschedule "fatal: --reschedule-failed-exec requires the merge backend")
     (root "fatal: --root without --onto requires the merge backend")
-    (ignore-date "fatal: --ignore-date requires the merge backend")
-    (interactive "fatal: interactive rebase requires the merge backend"))
+    (interactive "fatal: interactive rebase requires the merge backend")
+    (ignore-date "fatal: --ignore-date requires the merge backend"))
   "Merge-backend features, in Git's incompatible-option diagnostic order.")
 
 (defun ngit-rebase-check-backend (apply-backend apply-explicit apply-option active)
@@ -72,7 +73,8 @@
         (if apply-explicit
             (ngit--die-with
              128 "%s"
-             (if (and apply-option (memq (car rule) '(strategy strategy-option)))
+             (if (or (and apply-option (memq (car rule) '(strategy strategy-option)))
+                     (eq (car rule) 'interactive))
                  "fatal: apply options and merge options cannot be used together"
                (cadr rule)))
           'merge)))))
@@ -1095,6 +1097,8 @@ when the command fails before committing; return 2."
          (value (ngit-seq-value repo (concat "rebase-merge/" name))))
     (cond
      ((and apply-state (equal name "quiet")) (and (equal value "t") t))
+     ((and apply-state (member name '("head-name" "onto" "orig-head")))
+      (ngit-seq-value repo (concat "rebase-apply/" name)))
      ((and apply-state (equal name "msgnum")) (ngit-seq-value repo "rebase-apply/next"))
      ((and apply-state (equal name "end")) (ngit-seq-value repo "rebase-apply/last"))
      ((and apply-state (equal name "signoff"))
@@ -1719,7 +1723,7 @@ TODO is the list as it was before LINE was taken from it."
           (ngit-rebase-finish repo apply-ref apply-onto apply-original)))
       0)
      ((and ngit-rebase-apply-backend
-           (member control '("--skip" "--abort" "--quit")))
+           (member control '("--skip" "--quit")))
       (require 'ngit-patch-am)
       (let* ((apply-dir (expand-file-name "rebase-apply" (ngit-repo-gitdir repo)))
              (apply-ref (ngit-seq-value repo "rebase-apply/head-name"))
@@ -1727,6 +1731,7 @@ TODO is the list as it was before LINE was taken from it."
              (apply-original (ngit-seq-value repo "rebase-apply/orig-head"))
              (ngit-am-allow-rebase t))
         (ngit-cmd-am repo (list control))
+        (when (equal control "--skip") (ngit-seq-remove repo "REBASE_HEAD"))
         (when (and (equal control "--skip") (not (file-directory-p apply-dir)))
           (ngit-rebase-finish repo apply-ref apply-onto apply-original)))
       0)
@@ -1757,12 +1762,15 @@ TODO is the list as it was before LINE was taken from it."
       (ngit-seq-clear repo) (ngit-seq-remove repo "REBASE_HEAD")
       (ngit-rebase-delete-labels repo)
       (ngit-rebase-finish-autostash repo)
+      (when ngit-rebase-apply-backend
+        (ngit-seq-remove repo "rebase-apply"))
       (ngit-seq-remove repo "rebase-merge") 0)
      (t
       (require 'ngit-rebase-todo)
       (if (equal control "--skip")
           (progn
             (ngit-rerere-clear repo)
+            (ngit-seq-remove repo "REBASE_HEAD")
             (ngit-rebase-todo-check-reset repo head "discard worktree changes")
             (ngit--switch-protect-untracked repo nil (ngit-seq-tree repo head) "rebase")
             (ngit--reset-hard repo (ngit-seq-tree repo head) head) (ngit-seq-clear repo)
@@ -2070,7 +2078,8 @@ TODO is the list as it was before LINE was taken from it."
                      (eq (ngit-rebase-default-upstream repo) 'missing)))
       (when (eq (ngit-rebase-check-backend
                apply-backend apply-explicit apply-option
-               `((reapply . ,reapply)
+               `((no-reapply . ,(and reapply-explicit (not reapply)))
+                 (reapply . ,(and reapply-explicit reapply))
                  (rebase-merges-config . ,(and (not rebase-merges-explicit)
                                                 (ngit-rebase-config-merges repo)))
                  (rebase-merges . ,rebase-merges)
@@ -2092,15 +2101,18 @@ TODO is the list as it was before LINE was taken from it."
     (unless keep-empty-explicit
       (setq keep-empty (not apply-backend)))
     (if control (ngit-rebase-control repo control)
-      (when (file-directory-p (ngit--merge-file repo "rebase-merge"))
+      (when (or (file-directory-p (ngit--merge-file repo "rebase-apply"))
+                (file-directory-p (ngit--merge-file repo "rebase-merge")))
+        (let ((state-dir (if (file-directory-p (ngit--merge-file repo "rebase-apply"))
+                             "rebase-apply" "rebase-merge")))
         (ngit--die
-         (concat "fatal: It seems that there is already a rebase-merge directory, and\n"
+         (concat "fatal: It seems that there is already a %s directory, and\n"
                  "I wonder if you are in the middle of another rebase.  If that is the\n"
                  "case, please try\n\tgit rebase (--continue | --abort | --skip)\n"
                  "If that is not the case, please\n\trm -fr \"%s\"\n"
                  "and run me again.  I am stopping in case you still have something\n"
                  "valuable there.\n")
-         (ngit-hook-path-arg repo (ngit--merge-file repo "rebase-merge"))))
+         state-dir (ngit-hook-path-arg repo (ngit--merge-file repo state-dir)))))
       (setq names (nreverse names))
       (when (if root (cdr names) (cddr names))
         (require 'ngit-cli-options)
@@ -2399,7 +2411,7 @@ TODO is the list as it was before LINE was taken from it."
                  (todo (cond ((not lines) "noop\n")
                              ;; git leaves a blank line after an update-ref.
                              ((and (not interactive) (eq update-refs t))
-                              (ngit-rebase-todo-display repo lines t))
+                              (ngit-rebase-todo-display repo lines t t))
                              (t (ngit-rebase-lines lines)))))
             (ngit-rebase-write repo "end" (format "%d\n" count))
             (ngit-rebase-write repo "git-rebase-todo" todo)
