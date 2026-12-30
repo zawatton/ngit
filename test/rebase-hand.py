@@ -109,6 +109,12 @@ clean topic extra
         yield Case("rebase", f"{backend} resolve", "topic",
                    (f"rebase {backend} main", "status --long", "+resolve", "rebase --continue"))
 
+    yield Case("rebase", "quiet apply stop and continue", "topic",
+               ("rebase --apply -q main", "status --long", "+resolve", "rebase --continue"))
+    yield Case("rebase", "apply after root replay", "topic",
+               ("rebase -v --ignore-whitespace --root -X ours", "rebase --apply main",
+                "rebase --abort"))
+
     yield from option_rows("am", "base", """
 -3
 --no-3way
