@@ -408,6 +408,30 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def ext_tag_backfill_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    bare = os.path.join(root, "repo.git")
+    work = os.path.join(root, "work")
+    paths = [os.path.join(root, name) for name in ("shallow-reference", "shallow-native")]
+    for path in paths:
+        run([git, "clone", "-q", "--depth=1", "file://" + bare, path], env).check_returncode()
+        run([git, "-C", path, "remote", "set-url", "origin", f"ext::git %s {bare}"], env).check_returncode()
+        run([git, "-C", path, "config", "protocol.ext.allow", "always"], env).check_returncode()
+    run([git, "-C", work, "tag", "-am", "middle", "between"], env).check_returncode()
+    run([git, "-C", work, "commit", "-qm", "latest", "--allow-empty"], env).check_returncode()
+    run([git, "-C", work, "push", "-q", bare, f"refs/heads/{branch}", "refs/tags/between"],
+        env).check_returncode()
+    flags = rng.choice([[], ["--depth=3"], ["--deepen=1"], ["--shallow-since=1970-01-02"]])
+    states = []
+    for executable, repo in zip((git, ngit), paths):
+        result = run([executable, "-C", repo, "fetch", *flags, "origin"], env)
+        states.append((result.returncode, result.stdout, result.stderr, directory_snapshot(repo)))
+    expected, actual = states
+    return (expected == actual,
+            f"ext tag backfill flags={flags!r} Git={expected[:3]!r} ngit={actual[:3]!r} "
+            f"files_equal={expected[3] == actual[3]}", "ext-tag-backfill")
+
+
 def fetch_prune_failure_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     address = "file://" + os.path.join(root, "repo.git")
@@ -1231,6 +1255,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 157 == 0:
+            return ext_tag_backfill_case(root, branch, rng, ngit, git, home)
         if seed % 151 == 0:
             return fetch_prune_failure_case(root, rng, ngit, git, home)
         if seed % 149 == 0:
