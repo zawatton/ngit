@@ -1277,9 +1277,9 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
                           (ngit-http--check (ngit-http--call "fclose" (car probe)) "probe close")))
                     (ngit-http--call "fclose" file)
                     (nl-ffi-memory-release owner))))
-              (when (and ngit-transport--verbose (equal (aref state 2) "git-upload-pack"))
+              (when ngit-transport--verbose
                 (ngit-native-write-stderr
-                 (format "POST git-upload-pack (%s)\n"
+                 (format "POST %s (%s)\n" (aref state 2)
                          (cond ((nth 2 payload) "chunked")
                                ((nth 3 payload) (format "gzip %d to %d bytes" (aref state 8) (nth 1 payload)))
                                (t (format "%d bytes" (aref state 8)))))))

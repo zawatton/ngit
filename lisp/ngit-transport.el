@@ -216,6 +216,7 @@
             ngit-tr--depth-relative (equal option "--deepen"))))
     args))
 (defconst ngit-tr--agent "git/ngit")
+(defconst ngit-tr--http-agent "git/2.47.3")
 (defvar ngit-tr--pull-rebase-mode nil
   "Special pull mode whose ancestry must be checked before publishing fetch.")
 
@@ -401,7 +402,7 @@ then lets a repository of another format go on."
   "Encode Git's command capabilities, without trailing newlines."
   (let* ((caps (aref conn 8)) (format (assoc "object-format" caps)))
     (concat (when (assoc "agent" caps) (ngit-tr--pkt (concat "agent=" (if (and (fboundp 'ngit-http-p) (ngit-http-p conn))
-                                                                           "git/2.47.3" ngit-tr--agent))))
+                                                                           ngit-tr--http-agent ngit-tr--agent))))
             (when fetch (ngit-tr--v2-server-options conn))
             (when (cdr format)
               (unless (member (cdr format) '("sha1" "sha256"))
@@ -760,7 +761,7 @@ then lets a repository of another format go on."
                           (when (and (not stateless) (= ngit-hash-raw 32))
                             " object-format=sha256")
                           (when (assoc "agent" caps)
-                            (concat " agent=" (if stateless "git/2.47.3" ngit-tr--agent))))))
+                            (concat " agent=" (if stateless ngit-tr--http-agent ngit-tr--agent))))))
                      "\n")) parts)
       (setq first nil))
     (when (or ngit-tr--shallow-oids (ngit-tr--deepening-p))
@@ -3295,6 +3296,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
   (let (remote specs force tags all delete upstream quiet verbose no-verify push-options
                 atomic leases lease-all repo-option mirror prune dry-run porcelain
                 signed recurse progress family receive-program
+                (ngit-transport--verbose nil)
                 (includes (ngit-config-bool repo "push.useforceifincludes" nil))
                 (follow (ngit-config-bool repo "push.followtags" nil)))
     (while args
@@ -3461,6 +3463,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                 refspec))
                             specs)))
       (dolist (spec specs) (ngit-tr--validate-refspec spec nil))
+      (setq ngit-transport--verbose verbose)
       (when verbose
         (ngit-native-write-stderr (concat "Pushing to " (ngit-tr--display-url url) "\n")))
       (setq local-refs (or local-refs (ngit-tr--local-refs repo))
@@ -3538,7 +3541,9 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                            (if (member (concat "object-format=" ngit-hash-name) caps)
                                                (concat " object-format=" ngit-hash-name) "")
                                            (if (seq-some (lambda (cap) (string-prefix-p "agent=" cap)) caps)
-                                               (concat " agent=" ngit-tr--agent) ""))
+                                               (concat " agent=" (if (and (fboundp 'ngit-http-p) (ngit-http-p conn))
+                                                                    ngit-tr--http-agent ngit-tr--agent))
+                                             ""))
                                  ""))) parts)
                 (setq first nil)
                 (unless (equal (aref update 2) ngit-hash-null) (push (aref update 2) wants))))
