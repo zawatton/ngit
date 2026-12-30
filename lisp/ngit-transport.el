@@ -253,6 +253,7 @@
                    (let ((message (string-trim-right (substring line 4))))
                      (if (string-prefix-p "fatal: git upload-pack:" message)
                          (progn
+                           (ngit-tr--close conn)
                            (ngit-native-write-stderr
                             "fatal: the remote end hung up unexpectedly\n")
                            (ngit--die ""))
