@@ -56,7 +56,7 @@
       (ngit--die "fatal: expected receive-pack flush packet"))
     (nreverse lines)))
 
-(defun ngit-receive--commands (repo conn nonce)
+(defun ngit-receive--commands (repo conn nonce path)
   (let* ((packets (ngit-receive--read-lines conn))
          (first-packet (car packets))
          (nul (and first-packet (string-search "\0" first-packet)))
@@ -95,7 +95,9 @@
                (timestamp-nonce
                 (and seed cert-stamp
                      (let ((stamp (number-to-string cert-stamp)))
-                       (concat stamp "-" (ngit-receive--nonce-hmac seed stamp)))))
+                       (concat stamp "-"
+                               (ngit-receive--nonce-hmac
+                                (concat path ":" stamp) seed)))))
                (now-date (progn (require 'ngit-commit) (ngit--now-date)))
                (now-stamp (and (string-match "\\`\\([0-9]+\\)" now-date)
                                (string-to-number (match-string 1 now-date))))
@@ -118,12 +120,16 @@
             (ngit--die "fatal: push certificate signature or nonce verification failed"))
           (let ((cert-oid (ngit-hex (ngit-write-object repo "blob" cert))))
             (setq ngit-receive--push-cert-env
-                  (list (concat "GIT_PUSH_CERT=" cert-oid)
-                        (concat "GIT_PUSH_CERT_SIGNER=" (or signer ""))
-                        (concat "GIT_PUSH_CERT_KEY=" (or key ""))
-                        "GIT_PUSH_CERT_STATUS=G"
-                        (concat "GIT_PUSH_CERT_NONCE=" cert-nonce)
-                        (concat "GIT_PUSH_CERT_NONCE_STATUS=" nonce-status)))))
+                  (append
+                   (list (concat "GIT_PUSH_CERT=" cert-oid)
+                         (concat "GIT_PUSH_CERT_SIGNER=" (or signer ""))
+                         (concat "GIT_PUSH_CERT_KEY=" (or key ""))
+                         "GIT_PUSH_CERT_STATUS=G"
+                         (concat "GIT_PUSH_CERT_NONCE=" cert-nonce)
+                         (concat "GIT_PUSH_CERT_NONCE_STATUS=" nonce-status))
+                   (when (equal nonce-status "SLOP")
+                     (list (concat "GIT_PUSH_CERT_NONCE_SLOP="
+                                   (number-to-string (abs (- now-stamp cert-stamp))))))))))
         (setq packets command-lines first t)))
     (unless push-cert (setq ngit-receive--push-cert-env nil))
     (dolist (packet packets)
@@ -825,13 +831,14 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                          (string-as-unibyte
                           (secure-hash 'sha1 (concat inner-pad message) nil nil t))))))
 
-(defun ngit-receive--push-cert-nonce (seed)
+(defun ngit-receive--push-cert-nonce (seed path)
   "Return a fresh nonce for this receive-pack session."
   (require 'ngit-commit)
   (let* ((date (ngit--now-date))
          (space (string-search " " date))
          (stamp (if space (substring date 0 space) date))
-         (nonce (concat stamp "-" (ngit-receive--nonce-hmac seed stamp))))
+         (nonce (concat stamp "-"
+                        (ngit-receive--nonce-hmac (concat path ":" stamp) seed))))
     nonce))
 
 (defun ngit-receive-pack (args)
@@ -842,7 +849,7 @@ Verify incoming objects before publishing reference transactions."
   (unless (= (length args) 1) (ngit--die "usage: ngit receive-pack <repository>"))
   (let* ((repo (ngit-pack-server-repo (car args)))
          (nonce-seed (ngit-config-get repo "receive.certNonceSeed"))
-         (nonce (and nonce-seed (ngit-receive--push-cert-nonce nonce-seed)))
+         (nonce (and nonce-seed (ngit-receive--push-cert-nonce nonce-seed (car args))))
          (rules (reverse (delq nil (mapcar (lambda (entry)
                                            (and (member (car entry)
                                                         '("transfer.hiderefs" "receive.hiderefs"))
@@ -864,7 +871,8 @@ Verify incoming objects before publishing reference transactions."
         (ngit-receive--advertise conn repo rules capabilities)
       (error (if (ngit-pack-server-hangup-p err) (kill-emacs 141)
                (signal (car err) (cdr err)))))
-    (pcase-let ((`(,caps . ,commands) (ngit-receive--commands repo conn nonce)))
+    (pcase-let ((`(,caps . ,commands)
+                 (ngit-receive--commands repo conn nonce (car args))))
       (when commands
         (when (and (member "atomic" caps) (not (member "atomic" capabilities)))
           (ngit--die "fatal: atomic push was not advertised"))
