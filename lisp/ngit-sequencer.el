@@ -459,7 +459,7 @@ COMMITTER is nil unless it takes the author's date."
         (throw 'ngit-seq-commit-result 1)))
     (if (and continued (equal tree (ngit-seq-tree repo head)))
         (progn
-          (ngit-cmd-status repo '("--long"))
+          (ngit-seq-status repo)
           (when (equal action "cherry-pick")
             (ngit-native-write-stderr
              (concat ngit-seq-empty-advice "cherry-pick --skip'\n")))
@@ -709,7 +709,7 @@ when the command fails before committing; return 2."
           (ngit--merge-write repo "COMMIT_EDITMSG" message)
           (if rebase
               (ngit-rebase-stop-empty repo)
-            (ngit-cmd-status repo '("--long"))
+            (ngit-seq-status repo)
             (when revert (ngit-seq-remove repo "REVERT_HEAD"))
             (unless revert
               (ngit-native-write-stderr (concat ngit-seq-empty-advice "cherry-pick --skip'\n"))))
@@ -729,13 +729,19 @@ when the command fails before committing; return 2."
 (defconst ngit-seq-empty-advice
   "The previous cherry-pick is now empty, possibly due to conflict resolution.\nIf you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\nOtherwise, please use 'git ")
 
+(defun ngit-seq-status (repo)
+  "Print the status for a stopped replay from the root of REPO."
+  (let* ((default-directory (file-name-as-directory (ngit-repo-toplevel repo)))
+         (ngit--invocation-directory default-directory))
+    (ngit-cmd-status repo '("--long"))))
+
 (defun ngit-rebase-stop-empty (repo)
   "Report a pick which `rebase --empty=stop' halts on, all on stderr."
   (ngit-native-write-stderr (concat ngit-seq-empty-advice "rebase --skip'\n"))
   (ngit--flush)
   (ngit-native-write-stderr
    (ngit-refname-bytes
-    (ngit--collect-output (lambda () (ngit-cmd-status repo '("--long")))
+    (ngit--collect-output (lambda () (ngit-seq-status repo))
                           (lambda (parts) (apply #'concat parts))))))
 
 (defun ngit-seq-refresh (repo)
