@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+ngit=${1:?usage: config-value-pattern.sh NGIT}
+ngit=$(cd "$(dirname "$ngit")" && pwd)/$(basename "$ngit")
+cd "$(mktemp -d)" || exit 1
+root=$PWD
+export HOME=$root/home GIT_CONFIG_GLOBAL=/dev/null
+mkdir "$HOME" "$root/repo"
+cd "$root/repo" || exit 1
+git init -q
+git config --add demo.value alpha
+git config --add demo.value beta
+git config --add demo.empty ''
+cp -a . "$root/ngit-repo"
+cd "$root/ngit-repo" || exit 1
+for args in '--get demo.value alpha' '--get demo.value beta' '--get demo.value z' '--get demo.value a.*' '--get-all demo.value a.*' '--get demo.empty ^$'; do
+  set +e
+  git config $args >"$root/git.out" 2>"$root/git.err"; gs=$?
+  "$ngit" config $args >"$root/ngit.out" 2>"$root/ngit.err"; ns=$?
+  set -e
+  if [ "$gs" -ne "$ns" ] || ! cmp -s "$root/git.out" "$root/ngit.out" || ! cmp -s "$root/git.err" "$root/ngit.err"; then
+    printf 'FAIL %s (git=%s ngit=%s)\n' "$args" "$gs" "$ns" >&2
+    diff -u "$root/git.out" "$root/ngit.out" >&2 || :
+    diff -u "$root/git.err" "$root/ngit.err" >&2 || :
+    exit 1
+  fi
+done
+printf 'PASS config value patterns: 6 cases\n'

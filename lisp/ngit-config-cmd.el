@@ -252,26 +252,35 @@ was set, including an unset miss and a single-value write over duplicates."
          (ngit-config-cmd--entries repo file includes explicit-file t))
        0)
       ('get
-       (unless (= (length rest) 1)
+       (unless (memq (length rest) '(1 2))
          (ngit--die-with 129 "error: wrong number of arguments"))
+       (let ((value-pattern (cadr rest)))
        (when all (let ((ngit--config-early t)) (ngit--config-load repo t)))
        (let* ((ngit--config-origins (and show-origin (make-hash-table :test 'eq)))
               (entries (ngit-config-cmd--entries repo file includes explicit-file))
-              (found (ngit-config-cmd--get entries (car rest))))
-         (if (not (car found))
+              (key (ngit--config-normalize (car rest)))
+              (found (ngit-config-cmd--get entries (car rest)))
+              (matched-entry nil))
+         (dolist (entry entries)
+           (when (and (string= key (car entry))
+                      (or (null value-pattern)
+                          (string-match-p value-pattern
+                                          (if (eq (cdr entry) t) "" (cdr entry)))))
+             (setq matched-entry entry)))
+         (if (or (not (car found)) (null matched-entry))
              1
            (if all
-               (let ((key (ngit--config-normalize (car rest))))
-                 (dolist (entry entries)
-                   (when (string= key (car entry))
-                     (ngit-config-cmd--origin entry ngit--config-origins)
-                     (ngit--emit (if (eq (cdr entry) t) "" (cdr entry)) "\n"))))
+               (dolist (entry entries)
+                 (when (and (string= key (car entry))
+                            (or (null value-pattern)
+                                (string-match-p value-pattern
+                                                (if (eq (cdr entry) t) "" (cdr entry)))))
+                   (ngit-config-cmd--origin entry ngit--config-origins)
+                   (ngit--emit (if (eq (cdr entry) t) "" (cdr entry)) "\n")))
              (when show-origin
-               (let ((key (ngit--config-normalize (car rest))) (last nil))
-                 (dolist (entry entries) (when (string= key (car entry)) (setq last entry)))
-                 (ngit-config-cmd--origin last ngit--config-origins)))
-             (ngit--emit (if (eq (cdr found) t) "" (cdr found)) "\n"))
-           0)))
+               (ngit-config-cmd--origin matched-entry ngit--config-origins))
+             (ngit--emit (if (eq (cdr matched-entry) t) "" (cdr matched-entry)) "\n"))
+           0))))
       (_
        (let ((file (or file (ngit-config-cmd--local-file repo))))
          (pcase action
