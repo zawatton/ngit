@@ -621,7 +621,7 @@ TRIVIAL stops at the first file-level merge."
          (failed nil) (unmerged nil) (image nil) (conflicts nil)
          (sparse (ngit-sparse-if-enabled repo)))
     (cl-loop
-     for remote in remotes for name in names do
+     for remaining on remotes for remote = (car remaining) for name in names do
      (when failed
        (ngit--emit "Automated merge did not work.\nShould not be doing an octopus.\n")
        (throw 'ngit-octopus 2))
@@ -698,6 +698,10 @@ TRIVIAL stops at the first file-level merge."
                (when unmerged
                  (ngit-native-write-stderr "fatal: merge program failed\n")
                  (setq failed t)))))
+         ;; Later heads are merged against an accepted tree. Preserve that
+         ;; object even if a later round leaves an unmerged index.
+         (when (and (cdr remaining) (not failed))
+           (ngit-ct-update repo (ngit-ct-new) (ngit-octopus--index table nil)))
          (setq tips (append tips (list remote)))))))
     (list (if failed 1 0) table unmerged image (nreverse conflicts))))
 
@@ -748,11 +752,9 @@ CHECKED-HEAD is the commit whose index was already checked by the caller."
                      (entries (ngit-octopus--index table unmerged))
                      (merged (ngit-octopus--index table nil))
                      (worktree (vconcat (sort (append merged image nil) #'ngit--entry-less)))
-                     (cache-tree (and (/= status 0)
-                                      (or ngit-octopus-standalone ngit-octopus-resolve-helper)
-                                      (ngit-ct-new)))
-                     (tree (unless cache-tree
-                             (ngit-ct-update repo (ngit-ct-new) worktree))))
+                     (cache-tree (ngit-ct-new))
+                     (tree (when (= status 0)
+                             (ngit-ct-update repo cache-tree merged))))
           ;; git's octopus script leaves AUTO_MERGE alone.
           (when (and ngit-octopus--written (ngit-sparse-if-enabled repo))
             (ngit-sparse-leave ngit-octopus--written))
