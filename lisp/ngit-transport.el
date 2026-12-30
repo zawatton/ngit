@@ -3828,7 +3828,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         (dolist (entry (ngit-config-entries repo))
           (when (string-match "\\`remote\\.\\(.+\\)\\.[^.]+\\'" (car entry))
             (cl-pushnew (match-string 1 (car entry)) names :test #'equal)))
-        (if (and names (null (cdr names))) (car names) "origin"))))
+        (when names (if (cdr names) "origin" (car names))))))
 
 (defun ngit-tr--push-configured-src (repo refs spec configured upstream-mode)
   "Apply configured destinations to an explicit source-only SPEC."
@@ -3987,7 +3987,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                              (ngit-tr--push-default-remote repo branch)))
            (explicit-remote (or remote repo-option))
            (remote (or explicit-remote (and branch (ngit-config-get repo (concat "branch." (ngit-refname-text branch) ".pushremote")))
-                       (ngit-config-get repo "remote.pushdefault") default-remote))
+                       (ngit-config-get repo "remote.pushdefault") default-remote "origin"))
            (url (if ngit-tr--send-pack-mode remote
                   (or ngit-tr--push-url-override (ngit-tr--url repo remote t))))
            (tracking-remote (if ngit-tr--send-pack-mode ngit-tr--send-pack-remote remote))
@@ -4057,7 +4057,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
           (unless branch
             (ngit--die "fatal: You are not currently on a branch.\nTo push the history leading to the current (detached HEAD)\nstate now, use\n\n    git push %s HEAD:<name-of-remote-branch>\n" remote))
           (let* ((merge (ngit-tr--branch-merge repo branch))
-                 (same (equal remote default-remote))
+                 (same (or (not default-remote) (equal remote default-remote)))
                  (upstream-mode (member mode '("upstream" "tracking")))
                  (head (concat "refs/heads/" branch)))
             (when (and upstream-mode (not same))
