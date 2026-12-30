@@ -355,6 +355,34 @@ def rejected_push_pack_case(root, branch, tag, rng, ngit, git, home):
             "push-rejected-pack")
 
 
+def push_negotiation_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    source = os.path.join(root, "work")
+    remote = os.path.join(root, "push.git")
+    version = rng.choice(["0", "1", "2"])
+    mode = rng.choice(["update", "dry-run", "up-to-date", "deletion", "missing-source"])
+    command = rng.choice(["send-pack", "push"])
+    flags = ["--dry-run"] if mode == "dry-run" else []
+    target = "refs/heads/" + branch
+    refspec = {"deletion": ":" + target, "up-to-date": "HEAD^:" + target,
+               "missing-source": "missing:" + target}.get(mode, "HEAD:" + target)
+    args = ["-c", "push.negotiate=true", "-c", "protocol.version=" + version,
+            command, *flags, "../push.git", refspec]
+    states = []
+    for executable in (git, ngit):
+        shutil.copytree(os.path.join(root, "repo.git"), remote)
+        result = run([executable, *args], env, cwd=source)
+        inventory = run([git, "cat-file", "--batch-all-objects", "--batch-check"], env, cwd=remote)
+        inventory.check_returncode()
+        states.append(((result.returncode, result.stdout, result.stderr),
+                       inventory.stdout, directory_snapshot(remote)))
+        shutil.rmtree(remote)
+    expected, actual = states
+    return (expected == actual, f"push negotiation version={version} mode={mode} command={command} "
+            f"Git={expected[0]!r} ngit={actual[0]!r} objects_equal={expected[1] == actual[1]} "
+            f"files_equal={expected[2] == actual[2]}", "push-negotiation")
+
+
 def remote_fetch_jobs_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home, WIRE_GIT=git)
     helper = os.path.join(root, "worker")
@@ -981,6 +1009,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 103 == 0:
+            return push_negotiation_case(root, branch, rng, ngit, git, home)
         if seed % 97 == 0:
             return remote_fetch_jobs_case(root, rng, ngit, git, home)
         if seed % 89 == 0:
