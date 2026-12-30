@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare ngit's rebase options with Git on reproducible repositories."""
-import argparse, hashlib, os, random, shutil, subprocess, sys, time
+import argparse, hashlib, os, random, shlex, shutil, subprocess, sys, time
 
 
 def run(argv, cwd, env):
@@ -78,6 +78,48 @@ def make_subtree_repo(path, rng, env, conflict):
     assert git(["add", "-A"], path, env)[0] == 0
     assert git(["commit", "-qm", "addition"], path, env)[0] == 0
     return prefix
+
+
+def make_strategy_merge_repo(path, rng, env, ngit):
+    """Make a history whose installed strategy handles both picks and a merge."""
+    os.mkdir(path)
+    def git_step(*args):
+        status, out, err = git(list(args), path, env)
+        assert status == 0, (args, err)
+        return out.strip().decode()
+    git_step("init", "-q", "-b", "main")
+    git_step("commit", "--allow-empty", "-qm", "base")
+    git_step("branch", "topic")
+    git_step("branch", "side")
+    content = {}
+    tips = {}
+    for branch in ("main", "topic", "side"):
+        git_step("switch", "-q", branch)
+        content[branch] = "%s %d\n" % (branch, rng.randrange(1000))
+        name = branch + "-file"
+        with open(os.path.join(path, name), "w") as f:
+            f.write(content[branch])
+        git_step("add", name)
+        git_step("commit", "-qm", branch)
+        tips[branch] = git_step("rev-parse", "HEAD")
+    git_step("switch", "-q", "topic")
+    git_step("merge", "-q", "--no-ff", "-m", "topic and side", "side")
+    helper_dir = os.path.join(os.path.dirname(path), "strategy-bin")
+    os.mkdir(helper_dir)
+    helper = os.path.join(helper_dir, "git-merge-test-recreate")
+    with open(helper, "w") as f:
+        f.write("#!/bin/sh\nset -eu\nprintf 'strategy input: <%s>\\n' \"$@\"\n"
+                "mode=\nfor arg; do\n  [ \"$arg\" != HEAD ] || mode=both\n"
+                "  last=$arg\ndone\n"
+                'if [ -z "$mode" ]; then\n'
+                f'  case "$last" in\n    {tips["topic"]}) mode=topic;;\n'
+                f'    {tips["side"]}) mode=side;;\n    *) exit 2;;\n  esac\nfi\n')
+        for branch, opposite in (("topic", "side"), ("side", "topic")):
+            f.write(f'if [ "$mode" != {opposite} ]; then\n'
+                    f'  printf %s {shlex.quote(content[branch])} >{branch}-file\n'
+                    f'  {shlex.quote(ngit)} add -- {branch}-file\nfi\n')
+    os.chmod(helper, 0o755)
+    env["PATH"] = helper_dir + os.pathsep + env["PATH"]
 
 
 def make_repo(path, rng, env, mode):
@@ -305,8 +347,11 @@ def main():
                     "conflict" if cases % 32 in (28, 29) else
                     "replay" if cases % 2 == 0 else "noop")
             if mode == "subtree":
-                subtree_variant = cases // 32 % 6
-                prefix = make_subtree_repo(source, rng, env, subtree_variant == 5)
+                subtree_variant = cases // 32 % 8
+                if subtree_variant >= 6:
+                    make_strategy_merge_repo(source, rng, env, ngit)
+                else:
+                    prefix = make_subtree_repo(source, rng, env, subtree_variant == 5)
             else:
                 make_repo(source, rng, env, mode)
             gd, nd = os.path.join(root, "git"), os.path.join(root, "ngit")
@@ -316,9 +361,14 @@ def main():
                     ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"],
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
             if mode == "subtree":
-                opts = (["--strategy=subtree"] if subtree_variant >= 4 else
-                        [("-Xsubtree", "-Xsubtree=")[subtree_variant - 2]] if subtree_variant >= 2 else
-                        ["-Xsubtree=" + (prefix if subtree_variant == 0 else "missing")])
+                if subtree_variant >= 6:
+                    opts = ["--rebase-merges", "--strategy=test-recreate"]
+                    if subtree_variant == 7:
+                        opts.append("-Xflag")
+                else:
+                    opts = (["--strategy=subtree"] if subtree_variant >= 4 else
+                            [("-Xsubtree", "-Xsubtree=")[subtree_variant - 2]] if subtree_variant >= 2 else
+                            ["-Xsubtree=" + (prefix if subtree_variant == 0 else "missing")])
             elif mode == "renormalize":
                 variant = cases // 32 % 3
                 if variant:
