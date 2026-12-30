@@ -41,6 +41,14 @@ cmp ngit-no.out git-no.out || exit 1
 cmp ngit-no.err git-no.err || exit 1
 test "$ngit_status" -eq "$git_status" || exit 1
 test "$ngit_status" -eq 1 || exit 1
+"$NGIT" difftool --no-index --no-prompt --tool=probe -- missing.txt old.txt >ngit-missing.out 2>ngit-missing.err
+ngit_status=$?
+"$GIT" difftool --no-index --no-prompt --tool=probe -- missing.txt old.txt >git-missing.out 2>git-missing.err
+git_status=$?
+cmp ngit-missing.out git-missing.out || exit 1
+cmp ngit-missing.err git-missing.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 1 || exit 1
 "$GIT" config difftool.probe.cmd 'printf "tool\n"; exit 2'
 "$NGIT" difftool --no-prompt --no-index --trust-exit-code --tool=probe old.txt new.txt >ngit-trust.out 2>ngit-trust.err
 ngit_status=$?

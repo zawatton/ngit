@@ -282,8 +282,14 @@ SYMLINKS links the destination to the helper's temporary side when possible."
         (unless command
           (ngit--die "No difftool configured. Set diff.tool or difftool.<tool>.cmd."))
         (if no-index
-            (let ((local-data (ngit-difftool--file-bytes local))
-                  (remote-data (ngit-difftool--file-bytes remote)))
+            (if (or (not (file-exists-p local)) (not (file-exists-p remote)))
+                (progn
+                  (ngit-native-write-stderr
+                   (format "error: Could not access '%s'\n"
+                           (if (not (file-exists-p local)) (car files) (cadr files))))
+                  1)
+              (let ((local-data (ngit-difftool--file-bytes local))
+                    (remote-data (ngit-difftool--file-bytes remote)))
               (if (string= local-data remote-data)
                   0
                 (let ((answer (if prompt
@@ -304,7 +310,7 @@ SYMLINKS links the destination to the helper's temporary side when possible."
                     (unless (string= (cdr result) "") (princ (cdr result)))
                     (when (and trust (not (eq (car result) 0)))
                       (ngit--die "fatal: external diff died, stopping at %s" (car files)))
-                    1)))))
+                    1))))))
           (unless _repo (ngit--die "fatal: not a git repository (or any parent up to mount point /)"))
           (let ((ngit-diff--difftool
                  (list command trust prompt (or extcmd name) dir-diff symlinks)))
