@@ -9,6 +9,7 @@
 ;;; Code:
 
 (require 'ngit-config-edit)
+(require 'ngit-ere)
 ;; The core modules are preloaded at run time; the compiler needs their
 ;; special variables and functions (it used to get them through ngit-branch).
 (eval-when-compile (require 'ngit-log))
@@ -176,7 +177,11 @@ was set, including an unset miss and a single-value write over duplicates."
 (defun ngit-config-cmd--value-matches-p (value pattern fixed)
   "Return whether VALUE matches PATTERN, literally when FIXED is non-nil."
   (or (null pattern)
-      (if fixed (string= value pattern) (string-match-p pattern value))))
+      (if fixed (string= value pattern)
+        (condition-case nil
+            (ngit-ere-search (ngit-ere-compile pattern t)
+                             (encode-coding-string value 'utf-8))
+          (ngit-ere-error (ngit--die-with 6 "error: invalid pattern: %s" pattern))))))
 
 (defun ngit-config-cmd--file-match-count (file key)
   (let ((count 0) (key (ngit--config-normalize key)))
@@ -228,6 +233,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--get-all") (setq action 'get all t))
               ((string= arg "--all") (setq all t))
               ((string= arg "--get") (setq action 'get))
+              ((string= arg "--get-regexp") (setq action 'get-regexp))
               ((member arg '("--list" "-l")) (setq action 'list))
               ((string= arg "--unset") (setq action 'unset))
               ((string= arg "--add") (setq action 'add))
@@ -260,6 +266,8 @@ was set, including an unset miss and a single-value write over duplicates."
       ('get
        (unless (memq (length rest) '(1 2))
          (ngit--die-with 129 "error: wrong number of arguments"))
+       (when (and fixed-value (null (cadr rest)))
+         (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
        (let ((value-pattern (cadr rest)))
        (when all (let ((ngit--config-early t)) (ngit--config-load repo t)))
        (let* ((ngit--config-origins (and show-origin (make-hash-table :test 'eq)))
@@ -287,6 +295,37 @@ was set, including an unset miss and a single-value write over duplicates."
                (ngit-config-cmd--origin matched-entry ngit--config-origins))
              (ngit--emit (if (eq (cdr matched-entry) t) "" (cdr matched-entry)) "\n"))
            0))))
+      ('get-regexp
+       (unless (memq (length rest) '(1 2))
+         (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
+       (when (and fixed-value (null (cadr rest)))
+         (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
+       (let ((key-pattern (car rest)) (value-pattern (cadr rest))
+             (key-re nil) (matched nil))
+         (setq key-re
+               (condition-case nil (ngit-ere-compile key-pattern t)
+                 (ngit-ere-error
+                  (ngit--die-with 6 "error: invalid key pattern: %s" key-pattern))))
+         (let* ((entries (ngit-config-cmd--entries repo file includes explicit-file))
+                (value-re (and value-pattern (not fixed-value)
+                               (condition-case nil (ngit-ere-compile value-pattern t)
+                                 (ngit-ere-error
+                                  (ngit--die-with 6 "error: invalid pattern: %s"
+                                                  value-pattern)))))
+                (ngit--config-origins (and show-origin (make-hash-table :test 'eq))))
+           (dolist (entry entries)
+             (let ((value (if (eq (cdr entry) t) "" (cdr entry))))
+               (when (and (ngit-ere-search key-re
+                                           (encode-coding-string (car entry) 'utf-8))
+                          (or (null value-pattern)
+                              (if fixed-value (string= value value-pattern)
+                                (ngit-ere-search value-re
+                                                 (encode-coding-string value 'utf-8)))))
+                 (setq matched t)
+                 (ngit-config-cmd--origin entry ngit--config-origins)
+                 (ngit--emit (car entry)
+                             (if (eq (cdr entry) t) "\n" (concat " " value "\n")))))))
+         (if matched 0 1)))
       (_
        (let ((file (or file (ngit-config-cmd--local-file repo))))
          (pcase action
