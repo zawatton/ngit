@@ -786,6 +786,9 @@ numbers of the blank lines git flags at the end of the new file
   (let ((ngit--attr-worktree-overlay-cache (aref ngit-diff--side-attribute-caches side)))
     (ngit--diff-attr repo path)))
 
+(defvar ngit-diff--worktree-blob-reader nil
+  "Optional reader for an unchanged worktree copy of a patch blob.")
+
 (defun ngit--emit-patch-part (repo path-a path-b old-mode old-bin old-data new-mode new-bin
                                   new-data dirty rename ctx &optional reverse rewrite-score)
   "Emit one file pair; a nil BIN means that side is absent."
@@ -815,11 +818,16 @@ numbers of the blank lines git flags at the end of the new file
                     (concat (if reverse "a/" "b/") (ngit-diff--display path-b)))))
          (lbl-a (if old-bin a-name "/dev/null"))
          (lbl-b (if (or new-bin new-data) b-name "/dev/null"))
-         (raw-old (or old-data (ngit--diff-blob repo old-mode old-bin)))
+         (raw-old (or old-data
+                      (and ngit-diff--worktree-blob-reader
+                           (funcall ngit-diff--worktree-blob-reader repo path-a old-mode old-bin))
+                      (ngit--diff-blob repo old-mode old-bin)))
          (raw-new (cond ((and new-bin (= new-mode ngit-mode-gitlink))
                      (concat "Subproject commit " (ngit-hex new-bin) (if dirty "-dirty" "") "\n"))
                     (new-data new-data)
-                    (t (ngit--diff-blob repo new-mode new-bin))))
+                    (t (or (and ngit-diff--worktree-blob-reader
+                                (funcall ngit-diff--worktree-blob-reader repo path-b new-mode new-bin))
+                           (ngit--diff-blob repo new-mode new-bin)))))
          (conversion-a (and (or old-bin old-data) (ngit-diff--conversion repo path-a old-mode)))
          (conversion-b (and (or new-bin new-data) (ngit-diff--conversion repo path-b new-mode)))
          (old (if conversion-a

@@ -561,8 +561,13 @@ def fixture(root, name):
         write(repo, "attrs/new", b"new file\n")
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", "invalid(main)")
-        stamp = int(time.time()) + 3600 if name == "rebase-attribute-warnings" else 1700000000
-        os.utime(repo / "retained", (stamp, stamp))
+        if name == "rebase-attribute-warnings":
+            stamp = int(time.time()) + 3600
+            os.utime(repo / "retained", (stamp, stamp))
+        else:
+            for path in repo.rglob("*"):
+                if ".git" not in path.relative_to(repo).parts and path.is_file():
+                    os.utime(path, (1700000000, 1700000000))
         return repo
 
     if name == "conflicted-checkout-attrs":

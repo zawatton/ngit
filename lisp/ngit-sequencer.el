@@ -1206,6 +1206,24 @@ TODO is the list as it was before LINE was taken from it."
 (defvar ngit-rebase-reflog-prefix nil
   "What the last `pick' or `reset' logged; git commits a merge under it.")
 
+(defun ngit-rebase--patch-worktree-blob (repo path mode blob)
+  "Use the worktree copy only if it already contains BLOB's stored bytes."
+  (when (and blob (ngit--regular-mode-p mode))
+    (let* ((ngit--attr-worktree-overlay-cache ngit-merge--capture-stat-attrs)
+           (ngit--attr-skip-index nil)
+           (conversion (ngit--conversion-path-attrs #'ngit-attr-stack repo path t)))
+      ;; A path with conversion may have different bytes in the worktree.
+      (unless conversion
+        (let ((entry (ngit-index-lookup (ngit-index-entries repo) path)))
+          (when (and entry (= (aref entry 3) 0) (= (aref entry 2) mode)
+                     (equal (aref entry 1) blob))
+            (condition-case nil
+                (let ((stat (ngit-wt-lstat path)))
+                  (when (and stat (= (ngit-wt-mode stat) mode))
+                    (let ((data (ngit-wt-read path (aref stat 2))))
+                      (when (equal (ngit-hash-blob data) blob) data))))
+              (error nil))))))))
+
 (defun ngit-rebase-run (repo lines &optional force)
   "Run the todo LINES of the rebase in progress."
   (let ((pick (ngit-rebase-pick-options repo))
@@ -1222,7 +1240,8 @@ TODO is the list as it was before LINE was taken from it."
                (not (ngit-rebase-value repo "quiet")))
       (ngit-native-write-stderr (concat "Rebasing (1/1)" (if verbose "\n" "\r"))))
     (while (and lines (eql status 0))
-      (let* ((line (pop lines))
+      (let* ((ngit-merge--capture-stat-attrs t)
+             (line (pop lines))
              (todo (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
              (line (if (string-match-p "\\`[a-z-]+ \\(?:-[cC] \\)?[0-9a-f]\\{4,39\\}\\(?: \\|\\'\\)" line)
                        ;; Typed by hand and left in the list.
@@ -1285,6 +1304,9 @@ TODO is the list as it was before LINE was taken from it."
                 (ngit-rebase-write repo "message" (ngit-seq-read repo "MERGE_MSG"))
                 (let ((ngit--out nil)
                       (ngit--attr-skip-index t)
+                      (ngit-diff--worktree-blob-reader
+                       (and (hash-table-p ngit-merge--capture-stat-attrs)
+                            #'ngit-rebase--patch-worktree-blob))
                       (ngit-diff--side-attribute-caches
                        (vector (make-hash-table :test 'equal) (make-hash-table :test 'equal))))
                   (dolist (change (and (ngit-commit-parents repo hex) (ngit-diff-trees repo

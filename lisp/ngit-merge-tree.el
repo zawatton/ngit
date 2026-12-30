@@ -655,6 +655,9 @@ With LABELLED, return (TREE . ANCESTOR-LABEL) for an internal content merge."
 
 (defvar ngit-merge--restoring-local) ; ngit-index.el
 
+(defvar ngit-merge--capture-stat-attrs nil
+  "When requested by rebase, retain the attribute cache used to verify index stats.")
+
 (defun ngit-merge-apply (repo result ours-tree &optional quiet refusal-status)
   "Safely install RESULT relative to OURS-TREE and return RESULT.
 Refuse dirty and untracked paths before changing any work-tree path or the
@@ -838,6 +841,9 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
                 (when (or (seq-some attributes-p writes) (seq-some attributes-p deletes))
                   (aset repo 7 nil))))
             (ngit-commit-lock lock (ngit-index-bytes repo index final root checked))
+            (when ngit-merge--capture-stat-attrs
+              (setq ngit-merge--capture-stat-attrs
+                    (or (aref repo 7) (make-hash-table :test 'equal))))
             (setq lock nil)
             (aset repo 6 nil) (aset repo 7 nil))
         (when lock (ngit-unlock lock))))
