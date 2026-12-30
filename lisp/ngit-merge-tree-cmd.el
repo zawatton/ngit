@@ -7,6 +7,7 @@
 (require 'ngit-rev)
 (require 'ngit-xdiff)
 (declare-function ngit-cli--usage-text "ngit-cli-usage")
+(autoload 'ngit--parse-rename-score "ngit-diff")
 
 (defun ngit-merge-tree-cmd--usage ()
   (require 'ngit-cli-usage)
@@ -57,7 +58,9 @@
     (if (equal ours theirs)
         (list :tree ours)
       (let ((ngit-merge-ancestor-label (cdr ancestor)))
-        (ngit-merge-trees repo (car ancestor) ours theirs ours-name theirs-name)))))
+        (condition-case nil
+            (ngit-merge-trees repo (car ancestor) ours theirs ours-name theirs-name)
+          (ngit-merge-driver-failed (ngit--die "fatal: failure to merge")))))))
 
 (defun ngit-merge-tree-cmd--message (path message zero)
   "Emit one merge diagnostic for PATH."
@@ -199,7 +202,12 @@
       (unless (equal old new)
         (let ((patch (ngit-xdiff-unified old new 3)))
           ;; The legacy display prints each xdiff line as a C string.
-          (ngit--emit (replace-regexp-in-string "\0[^\n]*\n?" "" patch)))))))
+          (setq patch (replace-regexp-in-string "\0[^\n]*\n?" "" patch))
+          (setq patch
+                (replace-regexp-in-string
+                 "^\\(@@ [-0-9,]+ [-+0-9,]+ @@\\).*\\(\n\\)"
+                 "\\1\\2" patch t))
+          (ngit--emit patch))))))
 
 (defun ngit-merge-tree-cmd--legacy (repo operands)
   (let ((table (make-hash-table :test 'equal))
@@ -246,6 +254,8 @@
   (let ((mode nil) (zero nil) (stdin nil) (names nil) (messages nil)
         (base nil) (unrelated nil) (strategy nil) (other-option nil)
         (ngit-merge-favor nil)
+        (ngit-merge-renormalize nil)
+        (ngit-merge-rename-minimum nil)
         (ngit-xdiff-algorithm ngit-xdiff-algorithm)
         (ngit-xdiff--whitespace-options nil))
     (while (and (car args) (string-prefix-p "-" (car args)) (not (equal (car args) "-")))
@@ -292,6 +302,9 @@
       (when (and stdin base)
         (ngit--die "fatal: options '--merge-base' and '--stdin' cannot be used together"))
       (dolist (option (nreverse strategy))
+        (when (string-match "\\`\\(?:find-renames\\|rename-threshold\\)=\\(.+\\)\\'" option)
+          (setq ngit-merge-rename-minimum
+                (ngit--parse-rename-score (match-string 1 option))))
         (pcase option
           ("ours" (setq ngit-merge-favor 'ours))
           ("theirs" (setq ngit-merge-favor 'theirs))
@@ -303,7 +316,13 @@
           ((or "ignore-space-change" "ignore-all-space"
                "ignore-space-at-eol" "ignore-cr-at-eol")
            (push (intern option) ngit-xdiff--whitespace-options))
+          ("renormalize" (setq ngit-merge-renormalize t))
+          ("no-renormalize" (setq ngit-merge-renormalize nil))
           ((or "no-renames" "find-renames" "rename-threshold") nil)
+          ((pred (lambda (value)
+                   (string-match-p "\\`\\(?:find-renames\\|rename-threshold\\)=.+\\'" value))) nil)
+          ((pred (lambda (value)
+                   (string-match-p "\\`subtree\\(?:=.*\\)?\\'" value))) nil)
           (_ (ngit--die "fatal: unknown strategy option: -X%s" option))))
       (if stdin (ngit-merge-tree-cmd--batch repo names messages unrelated)
         (ngit-merge-tree-cmd--output
