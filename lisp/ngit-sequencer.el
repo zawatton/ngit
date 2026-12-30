@@ -45,7 +45,8 @@
            "    git branch --set-upstream-to=<remote>/<branch> " branch "\n\n")))
 
 (defconst ngit-rebase-backend-rules
-  '((empty "fatal: --empty requires the merge backend")
+  '((interactive "fatal: interactive rebase requires the merge backend")
+    (empty "fatal: --empty requires the merge backend")
     (no-reapply "fatal: --no-reapply-cherry-picks requires the merge backend")
     (reapply "fatal: --reapply-cherry-picks requires the merge backend")
     (keep-empty "fatal: --keep-empty requires the merge backend")
@@ -54,13 +55,12 @@
     (strategy-option "fatal: -X requires the merge backend")
     (root "fatal: --root without --onto requires the merge backend")
     (rebase-merges-config "fatal: apply options are incompatible with rebase.rebaseMerges.  Consider adding --no-rebase-merges")
+    (update-refs-config "fatal: apply options are incompatible with rebase.updateRefs.  Consider adding --no-update-refs")
     (rebase-merges "fatal: --rebase-merges requires the merge backend")
     (update-refs-option "fatal: --update-refs requires the merge backend")
-    (update-refs-config "fatal: apply options are incompatible with rebase.updateRefs.  Consider adding --no-update-refs")
     (autosquash-option "fatal: --autosquash requires the merge backend")
     (autosquash-config "fatal: apply options are incompatible with rebase.autoSquash.  Consider adding --no-autosquash")
     (reschedule "fatal: --reschedule-failed-exec requires the merge backend")
-    (interactive "fatal: interactive rebase requires the merge backend")
     (ignore-date "fatal: --ignore-date requires the merge backend"))
   "Merge-backend features, in Git's incompatible-option diagnostic order.")
 
@@ -1907,7 +1907,7 @@ TODO is the list as it was before LINE was taken from it."
         (force nil) (force-rebase-option nil) (signoff nil) (cdate nil) (idate nil) (keep-base nil)
         (verbose nil) (stat (ngit-config-bool repo "rebase.stat" nil))
         (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil)
-        (apply-context nil)
+        (apply-context nil) (empty-invalid nil)
         (execs nil) (empty nil) (allow-empty-message nil) (keep-empty t)
         (reapply 'unset) (reapply-explicit nil) (root nil)
         (interactive nil) (fork-point nil) (fork-point-explicit nil)
@@ -1983,11 +1983,10 @@ TODO is the list as it was before LINE was taken from it."
                    (ngit-native-write-stderr
                     "warning: --empty=ask is deprecated; use '--empty=stop' instead.\n")
                    (setq value "stop"))
-                 (setq empty (cdr (assoc value '(("drop" . drop) ("keep" . keep) ("stop" . stop)))))
+                 (setq empty (cdr (assoc value '(("drop" . drop) ("keep" . keep) ("stop" . stop))))
+                       empty-invalid (and (null empty) value))
                  (setq empty-explicit t)
-                 (unless empty
-                   (ngit--die "fatal: unrecognized empty type '%s'; valid values are \"drop\", \"keep\", and \"stop\"."
-                              value))))
+                 ))
               ((equal arg "--allow-empty-message") (setq allow-empty-message t))
               ((equal arg "--keep-empty") (setq keep-empty t keep-empty-explicit t))
               ((equal arg "--no-keep-empty") (setq keep-empty nil keep-empty-explicit t))
@@ -2048,7 +2047,7 @@ TODO is the list as it was before LINE was taken from it."
         (ngit--die-with 1 "error: exec commands cannot contain newlines"))
       (when (string-match-p "\\`[ \t\r\f\v]*\\'" command)
         (ngit--die-with 1 "error: empty exec command")))
-    (when (and apply-requested reschedule (not (or execs interactive)))
+    (when (and apply-requested reschedule (not empty-invalid) (not (or execs interactive)))
       (ngit--die-with 128 "fatal: --reschedule-failed-exec requires --exec or --interactive"))
     (unless empty (setq empty (cond (interactive 'stop) (execs 'keep) (t 'drop))))
     (when (eq reapply 'unset) (setq reapply keep-base))
@@ -2064,6 +2063,9 @@ TODO is the list as it was before LINE was taken from it."
     (when (or (and apply-requested merge-requested)
               (and merge-requested apply-option))
       (ngit--die-with 128 "fatal: apply options and merge options cannot be used together"))
+    (when (and empty-invalid (not (and apply-backend interactive)))
+      (ngit--die "fatal: unrecognized empty type '%s'; valid values are \"drop\", \"keep\", and \"stop\"."
+                 empty-invalid))
     ;; --keep-base implies reapplying skipped commits, but Git reports a
     ;; dirty work tree before that implied backend restriction.
     (unless (or (and (not control) keep-base (not reapply-explicit)
@@ -2090,7 +2092,7 @@ TODO is the list as it was before LINE was taken from it."
                  (autosquash-option . ,(and autosquash-explicit autosquash))
                  (autosquash-config . ,(and (not autosquash-explicit) (eq autosquash t)))
                  (reschedule . ,reschedule)
-                 (empty . ,empty-explicit)
+                 (empty . ,(and empty-explicit (not empty-invalid)))
                  (keep-empty . ,keep-empty-explicit)
                  (exec . ,execs)
                  (root . ,(and root (not onto-name)))
@@ -2104,6 +2106,9 @@ TODO is the list as it was before LINE was taken from it."
       (setq keep-empty (not apply-backend)))
     (when (and apply-backend force-rebase-option)
       (setq keep-empty t empty 'stop))
+    (when empty-invalid
+      (ngit--die "fatal: unrecognized empty type '%s'; valid values are \"drop\", \"keep\", and \"stop\"."
+                 empty-invalid))
     (if control (ngit-rebase-control repo control)
       (when (or (file-directory-p (ngit--merge-file repo "rebase-apply"))
                 (file-directory-p (ngit--merge-file repo "rebase-merge")))
