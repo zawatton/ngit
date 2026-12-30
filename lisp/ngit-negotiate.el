@@ -87,6 +87,8 @@
           (push (list revision oid) tips))))
     (vconcat (nreverse tips))))
 
+(defvar ngit-neg--trace-complete nil)
+
 (defun ngit-neg-init (repo refs &optional selected-tips)
   "Mark complete local history and advertised common refs, then seed tips."
   (let ((state (vector repo (ngit--pq-new t) 0))
@@ -107,6 +109,7 @@
     (while (and (> cutoff 0) (> (aref complete 1) 0)
                 (>= (ngit--c-date (cdr (aref (aref complete 0) 0))) cutoff))
       (setq c (ngit--pq-get complete))
+      (when ngit-neg--trace-complete (funcall ngit-neg--trace-complete (ngit--c-hex c)))
       (dolist (p (ngit--c-parents c))
         (unless (ngit--has p ngit-neg--complete)
           (ngit-parse-commit-object repo p)

@@ -112,6 +112,37 @@
     (ngit--emit "Diag: path=" path "\n")
     0))
 
+(defun ngit-fetch-pack--trace-caps (adv)
+  (unless (= (nth 2 adv) 2)
+    (let* ((caps (ngit-tr--capabilities (nth 1 adv)))
+           (agent (cdr (assoc "agent" caps))))
+      (when agent
+        (ngit-native-write-stderr (format "Server version is %s\n" agent)))
+      (dolist (cap (list "shallow" "multi_ack_detailed" "multi_ack"
+                         "side-band-64k" "side-band" "thin-pack" "no-progress"
+                         "include-tag" "ofs-delta" "deepen-since" "deepen-not"
+                         "deepen-relative" "filter"))
+        (when (and (assoc cap caps)
+                   (not (and (equal cap "multi_ack") (assoc "multi_ack_detailed" caps)))
+                   (not (and (equal cap "side-band") (assoc "side-band-64k" caps))))
+          (ngit-native-write-stderr (format "Server supports %s\n" cap)))))))
+
+(defun ngit-fetch-pack--trace (refs event &rest args)
+  (pcase event
+    ('complete (ngit-native-write-stderr (format "Marking %s as complete\n" (car args))))
+    ('wants
+     (dolist (ref refs)
+       (ngit-native-write-stderr
+        (format "%s %s (%s)\n" (if (member (cadr ref) (car args)) "want" "already have")
+                (cadr ref) (car ref)))))
+    ('have (ngit-native-write-stderr (format "have %s\n" (car args))))
+    ('done (ngit-native-write-stderr "done\n"))
+    ('ack
+     (ngit-native-write-stderr
+      (format "got ack (%d) %s\n" (cdr (assq (car args) '((ack . 1) (continue . 2)
+                                                          (common . 3) (ready . 4))))
+              (cadr args))))))
+
 (defun ngit-cmd-fetch-pack (repo args)
   "Fetch objects and print requested refs using the options in ARGS."
   (let (remote refs all stdin no-progress keep diagnostic
@@ -214,7 +245,11 @@
                   (push (list name (downcase name)) requested-oids))
                  (t (push (cons name t) missing))))
               (setq selected (append selected (nreverse requested-oids)))
-              (ngit-tr--receive repo conn adv (mapcar #'cadr selected))
+              (let ((ngit-tr--fetch-pack-trace
+                     (when ngit-tr--transport-verbose
+                       (ngit-fetch-pack--trace-caps adv)
+                       (apply-partially #'ngit-fetch-pack--trace selected))))
+                (ngit-tr--receive repo conn adv (mapcar #'cadr selected)))
               (when (and rpc (/= (nth 2 adv) 2)) (ngit-transport-write conn "0000"))
               (unless (and rpc (= (nth 2 adv) 2))
                 (when ngit-tr--kept-pack

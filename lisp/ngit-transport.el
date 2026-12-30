@@ -123,6 +123,7 @@
 (defvar ngit-tr--clone nil)
 (defvar ngit-tr--fetch-progress nil)
 (defvar ngit-tr--fetch-pack-rpc nil)
+(defvar ngit-tr--fetch-pack-trace nil)
 (defvar ngit-tr--thin-pack t)
 (defvar ngit-tr--keep-received-pack nil)
 (defvar ngit-tr--uri-protocols nil)
@@ -1022,10 +1023,13 @@ then lets a repository of another format go on."
      ((equal line "NAK") '(nak))
      ((and line (string-prefix-p "ACK " line) (>= (length line) (+ 4 ngit-hash-hex))
            (ngit-hex-p (substring line 4 (+ 4 ngit-hash-hex)) ngit-hash-hex))
-      (cons (cond ((string-suffix-p " common" line) 'common)
-                  ((string-suffix-p " ready" line) 'ready)
-                  ((string-suffix-p " continue" line) 'continue)
-                  (t 'ack)) (substring line 4 (+ 4 ngit-hash-hex))))
+      (let ((kind (cond ((string-suffix-p " common" line) 'common)
+                        ((string-suffix-p " ready" line) 'ready)
+                        ((string-suffix-p " continue" line) 'continue)
+                        (t 'ack)))
+            (oid (substring line 4 (+ 4 ngit-hash-hex))))
+        (when ngit-tr--fetch-pack-trace (funcall ngit-tr--fetch-pack-trace 'ack kind oid))
+        (cons kind oid)))
      (t (ngit--die "fatal: git fetch-pack: expected ACK/NAK, got '%s'" (or line ""))))))
 
 (defun ngit-tr--negotiate-v0 (conn state adv header stateless)
@@ -1048,6 +1052,7 @@ then lets a repository of another format go on."
           (unless (eq packet 'flush) (ngit--die "fatal: invalid shallow response")))))
     (catch 'negotiated
       (while (setq oid (ngit-neg-next state))
+        (when ngit-tr--fetch-pack-trace (funcall ngit-tr--fetch-pack-trace 'have oid))
         (setq request (concat request (ngit-tr--pkt (concat "have " oid "\n")))
               count (1+ count) in-vain (1+ in-vain))
         (when (>= count flush-at)
@@ -1075,6 +1080,7 @@ then lets a repository of another format go on."
             (when (or got-ready (and got-continue (> in-vain ngit-neg--max-in-vain)))
               (throw 'negotiated t)))))))
     (unless (and got-ready no-done)
+      (when ngit-tr--fetch-pack-trace (funcall ngit-tr--fetch-pack-trace 'done))
       (funcall send conn (concat request (ngit-tr--pkt "done\n")))
       (when ngit-tr--fetch-pack-rpc (ngit-transport-write conn "0000")))
     (unless got-ack (setq multi 0 flushes (1+ flushes)))
@@ -1181,10 +1187,14 @@ then lets a repository of another format go on."
 
 (defun ngit-tr--receive-wire (repo conn adv wants &optional check sought)
   "Negotiate WANTS and feed the resulting sideband pack to the installer."
-  (let* ((ngit--commit-table (make-hash-table :test 'equal))
+  (let* ((ngit-neg--trace-complete
+          (and ngit-tr--fetch-pack-trace
+               (lambda (oid) (funcall ngit-tr--fetch-pack-trace 'complete oid))))
+         (ngit--commit-table (make-hash-table :test 'equal))
          (before (ngit-shallow-oids repo))
          (state (unless (or (null wants)
                             (and (not ngit-tr--clone) (not before) (not ngit-tr--refetch)
+                                 (not ngit-tr--fetch-pack-trace)
                                  (not (ngit-tr--deepening-p)) (ngit-tr--known-wants-p repo wants)))
                   ;; A refetch offers no haves, so the server sends everything.
                   (if ngit-tr--refetch (vector repo (ngit--pq-new t) 0)
@@ -1196,6 +1206,7 @@ then lets a repository of another format go on."
                  (or ngit-tr--refetch
                      (ngit-tr--deepening-p) (not (ngit-neg-complete-p oid))))
         (puthash oid t seen) (push oid needed)))
+    (when ngit-tr--fetch-pack-trace (funcall ngit-tr--fetch-pack-trace 'wants needed))
     (if (null needed)
         (progn
           (when (and (/= (nth 2 adv) 2)
