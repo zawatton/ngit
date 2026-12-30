@@ -3587,6 +3587,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                (setq receive-program (or (pop args) (ngit--option-missing "push" a))))
               ((string-prefix-p "--receive-pack=" a) (setq receive-program (substring a 15)))
               ((string-prefix-p "--exec=" a) (setq receive-program (substring a 7)))
+              ((member a '("--no-receive-pack" "--no-exec")) (setq receive-program nil))
               ((equal a "--no-force") (setq force nil))
               ((equal a "--atomic") (setq atomic t))
               ((equal a "--no-atomic") (setq atomic nil))

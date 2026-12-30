@@ -4330,6 +4330,8 @@
         (ngit-native-write-stderr usage)))
     (ngit--die-with 129 "")))
 
+(defvar ngit-send-pack--long-options)
+
 (defun ngit-cli--completion-option-names (command)
   "Return Git's static long-option completion names for COMMAND."
   (setq command (or (cdr (assoc command '(("init-db" . "init")
@@ -4340,6 +4342,8 @@
               (delete "--git-completion-helper-all"
                       (copy-sequence (cdr (assoc command ngit-cli--completion-options))))
             (cdr (assoc command ngit-cli--completion-options)))
+          (when (and (equal command "send-pack") (boundp 'ngit-send-pack--long-options))
+            (mapcar (lambda (name) (concat "--no-" name)) ngit-send-pack--long-options))
           (when (member command '("log" "show" "stash list"))
             ngit-cli--log-option-names)
           ;; rev-parse deliberately has no parse-options completion helper:
@@ -4361,19 +4365,23 @@
               "--shared-index-path" "--local-env-vars" "--path-format="
               "--prefix=" "--output-object-format="))))
 
+(defvar ngit-send-pack--usage-text)
+
 (defun ngit-cli--option-error-usage (command)
   "Return the usage text Git appends to an unknown-option error."
   (if (equal command "annotate")
       (replace-regexp-in-string "^usage: git blame" "usage: git annotate"
                                 (ngit-cli--option-error-usage "blame") t t)
     (let ((entry (assoc command ngit-cli--option-error-usages)))
-    (if entry (apply #'concat (cdr entry))
-      (ngit-cli--usage-text command)))))
+      (cond (entry (apply #'concat (cdr entry)))
+            ((and (equal command "send-pack") (boundp 'ngit-send-pack--usage-text))
+             ngit-send-pack--usage-text)
+            (t (ngit-cli--usage-text command))))))
 
 (defun ngit-cli--option-catalogue-text (command)
   "Return static option synopsis text used to recognize Git-known options."
-  (if (equal command "annotate")
-      (ngit-cli--option-error-usage "annotate")
+  (if (member command '("annotate" "send-pack"))
+      (ngit-cli--option-error-usage command)
     (if (equal command "stash list")
       (ngit-cli--usage-text "log")
     (let ((entry (assoc command ngit-cli--option-error-usages)))
