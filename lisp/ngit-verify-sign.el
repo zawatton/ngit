@@ -121,7 +121,7 @@
                      (principals (and (zerop (car found))
                                       (split-string (nth 1 found) "\n" t)))
                      (find-error (nth 2 found)))
-                (when (and revoked (not (file-exists-p (expand-file-name revoked cwd))))
+                (when (and principals revoked (not (file-exists-p (expand-file-name revoked cwd))))
                   (ngit-native-write-stderr
                    (format "warning: ssh signing revocation file configured but not found: %s\n"
                            revoked))
