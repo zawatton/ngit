@@ -3337,11 +3337,16 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                (setq progress (if (equal a "--progress") t 'off)))
               ((member a '("--ipv4" "-4" "--ipv6" "-6")) (setq family a))
               ((member a '("--no-ipv4" "--no-ipv6")) (setq family nil))
-              ((member a '("--signed" "--signed=yes" "--signed=true")) (setq signed t))
-              ((equal a "--signed=if-asked") (setq signed 'if-asked))
-              ((member a '("--no-signed" "--signed=no" "--signed=false")) (setq signed 'off))
+              ((equal a "--signed") (setq signed t))
+              ((equal a "--no-signed") (setq signed 'off))
               ((string-prefix-p "--signed=" a)
-               (ngit--die-with 128 "fatal: bad signed argument: %s" (substring a 9)))
+               (let ((value (substring a 9)))
+                 (setq signed
+                       (if (equal (downcase value) "if-asked") 'if-asked
+                         (condition-case nil
+                             (if (ngit--config-boolean-value value "signed") t 'off)
+                           (ngit-fatal
+                            (ngit--die-with 128 "fatal: bad signed argument: %s" value)))))))
               ((equal a "--recurse-submodules")
                (unless args (ngit--option-missing "push" a))
                (setq recurse (pop args)))
@@ -3406,8 +3411,10 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         (ngit--die "fatal: No configured push destination.\nEither specify the URL from the command-line or configure a remote repository using\n\n    git remote add <name> <url>\n\nand then push using the remote name\n\n    git push <name>\n"))
       (when (and specs (or all mirror))
         (ngit--die "fatal: %s can't be combined with refspecs" (if all "--all" "--mirror")))
-      (when (and (not signed) (equal (ngit-config-get repo "push.gpgsign") "if-asked"))
-        (setq signed 'if-asked))
+      (unless signed
+        (let ((configured (ngit-config-get repo "push.gpgsign")))
+          (when (and (stringp configured) (equal (downcase configured) "if-asked"))
+            (setq signed 'if-asked))))
       (when (and (not signed) (ngit-config-bool repo "push.gpgsign" nil))
         (setq signed t))
       (setq recurse (and (or recurse (ngit-config-get repo "push.recursesubmodules")
