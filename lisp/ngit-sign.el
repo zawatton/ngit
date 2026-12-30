@@ -113,7 +113,7 @@ Return nil when the program could not be launched."
       (if (not executable)
           (progn
             (ngit-native-write-stderr
-             (format "fatal: cannot exec '%s': No such file or directory\n" program))
+             (format "error: cannot run %s: No such file or directory\n" program))
             nil)
         (unwind-protect
             (progn
@@ -123,8 +123,9 @@ Return nil when the program could not be launched."
                     (ngit--die "fatal: cannot open '%s': %s"
                                path (ngit-transport--errno-string (- fd))))
                   (push fd fds)))
-              (ngit-transport-run-command (cons executable (cdr argv)) env cwd input nil nil
-                                          (list (cadr fds) (car fds) program)))
+              (let ((command (cons executable (cdr argv))))
+                (ngit-transport-run-command command env cwd input (cons "/bin/sh" command) nil
+                                            (list (cadr fds) (car fds) program))))
           (dolist (fd fds) (ngit-native-fd-close fd)))))))
 
 (defun ngit-sign--program (repo format)
