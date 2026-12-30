@@ -82,6 +82,11 @@ CASES = [
     ("show", ["--name-only", "--format=oneline", "topic"]),
     ("tag", ["--"]),
     ("log", ["--", "-dash"]),
+    ("push", ["--signed=false", "origin", "master"]),
+    ("push", ["--signed=if-asked", "origin", "master"]),
+    ("push", ["--signed=true", "origin", "master"]),
+    ("push", ["--signed", "--porcelain", "origin", "master"]),
+    ("push", ["origin", "master"]),
 ]
 
 
@@ -181,8 +186,19 @@ printf '%s\\n' '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2
             shutil.copytree(base, repo, copy_function=shutil.copy2)
         args = [x.replace("$TREE", run(["git", "-C", repos[0], "write-tree"], root, env)[1].decode().strip())
                 for x in template]
-        expected = run(["git", "-C", repos[0], command] + args, root, env)
-        actual = run([ngit, "-C", repos[1], command] + args, root, dict(env, NGIT_NO_IMAGE="1"))
+        if command == "push":
+            remote = os.path.join(root, "remote-%d.git" % number)
+            run(["git", "init", "--bare", "-q", remote], root, env)
+            run(["git", "--git-dir", remote, "config", "receive.certNonceSeed", "hand-test-seed"], root, env)
+            run(["git", "--git-dir", remote, "config", "gpg.program", signer], root, env)
+            for repo in repos:
+                run(["git", "-C", repo, "remote", "add", "origin", remote], root, env)
+            expected = run(["git", "-C", repos[0], "push"] + args, root, env)
+            run(["git", "--git-dir", remote, "update-ref", "-d", "refs/heads/master"], root, env)
+            actual = run([ngit, "-C", repos[1], "push"] + args, root, dict(env, NGIT_NO_IMAGE="1"))
+        else:
+            expected = run(["git", "-C", repos[0], command] + args, root, env)
+            actual = run([ngit, "-C", repos[1], command] + args, root, dict(env, NGIT_NO_IMAGE="1"))
         left, right = snapshot(repos[0]), snapshot(repos[1])
         if expected != actual or left != right:
             failures += 1
