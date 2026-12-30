@@ -21,7 +21,7 @@ def result(command, env, data):
     return value.returncode, value.stdout, value.stderr
 
 
-def query(exe, git, env, port, options, directory):
+def query(exe, git, env, port, options, directory, client=("ls-remote",), trailing=()):
     command = [exe, "daemon", "--listen=127.0.0.1", f"--port={port}",
                "--reuseaddr", *options]
     with subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
@@ -38,7 +38,8 @@ def query(exe, git, env, port, options, directory):
                     time.sleep(0.02)
             else:
                 raise TimeoutError("daemon did not listen")
-            response = result([git, "ls-remote", f"git://127.0.0.1:{port}/{directory}"], env, b"")
+            response = result([git, *client, f"git://127.0.0.1:{port}/{directory}", *trailing],
+                              env, b"")
             return tuple(part.replace(str(port).encode(), b"PORT") if isinstance(part, bytes)
                          else part for part in response)
         finally:
@@ -74,6 +75,13 @@ def fixture(git, env):
     Path("base/worktree-git-marker/.git/git-daemon-export-ok").touch()
     shutil.copytree("base/repo.git", "base/marked.git")
     Path("base/marked.git/git-daemon-export-ok").touch()
+    for name, key, value in (("upload-off", "uploadpack", "false"),
+                             ("upload-on", "uploadpack", "true"),
+                             ("receive-off", "receivepack", "false"),
+                             ("receive-on", "receivepack", "true")):
+        repo = Path("base") / (name + ".git")
+        shutil.copytree("base/repo.git", repo)
+        run([git, "-C", str(repo), "config", "daemon." + key, value], env, b"").check_returncode()
 
 
 def main():
@@ -105,6 +113,13 @@ def main():
         ("base-argument-omitted", ["--base-path"]),
         ("base-split", ["--base-path", "base"]),
         ("base-prefix", ["--base-p=base"]),
+        ("enable-short-name", ["--enable=receivepack"]),
+        ("enable-prefixed-name", ["--enable=git-upload-pack"]),
+        ("disable-short-name", ["--disable=uploadpack"]),
+        ("enable-empty", ["--enable="]),
+        ("enable-split", ["--enable", "receive-pack"]),
+        ("override-short-name", ["--allow-override=receivepack"]),
+        ("override-prefixed-name", ["--forbid-override=git-upload-archive"]),
     ]
     hand = [
         ("base-relative", ["--base-path=base"], "repo.git"),
@@ -131,6 +146,25 @@ def main():
         ("worktree-git-marker/.git/", base + "/worktree-git-marker/.git/"),
     ]
 
+    service_options = [
+        ("upload enabled", ["--enable=upload-pack"], "repo.git", False),
+        ("upload disabled", ["--disable=upload-pack"], "repo.git", False),
+        ("upload default off in repo", [], "upload-off.git", False),
+        ("repo overrides enable", ["--enable=upload-pack"], "upload-off.git", False),
+        ("repo overrides disable", ["--disable=upload-pack"], "upload-on.git", False),
+        ("forbid override", ["--disable=upload-pack", "--forbid-override=upload-pack"], "upload-on.git", False),
+        ("allow override again", ["--disable=upload-pack", "--forbid-override=upload-pack",
+                                  "--allow-override=upload-pack"], "upload-on.git", False),
+        ("receive default", [], "repo.git", True),
+        ("receive enabled", ["--enable=receive-pack"], "repo.git", True),
+        ("receive disabled", ["--enable=receive-pack", "--disable=receive-pack"], "repo.git", True),
+        ("receive config true", [], "receive-on.git", True),
+        ("receive config false", ["--enable=receive-pack"], "receive-off.git", True),
+        ("receive forbid override", ["--forbid-override=receive-pack"], "receive-on.git", True),
+        ("receive allow override again", ["--forbid-override=receive-pack",
+                                          "--allow-override=receive-pack"], "receive-on.git", True),
+    ]
+
     failures = 0
 
     def compare(name, values):
@@ -144,13 +178,15 @@ def main():
         compare(name, [result([exe, "daemon", "--inetd", *options], env, b"")
                        for exe in (git, ngit)])
 
-    def compare_query(name, options, directory, export_all=True):
+    def compare_query(name, options, directory, export_all=True, receive=False):
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
         # Keep -- before the directory list when exercising the end of options.
         options = (["--export-all"] if export_all else []) + options
-        compare(name, [query(exe, git, env, port, options, directory)
+        client = ("-C", "source", "push", "--dry-run") if receive else ("ls-remote",)
+        trailing = ("main",) if receive else ()
+        compare(name, [query(exe, git, env, port, options, directory, client, trailing)
                        for exe in (git, ngit)])
 
     for name, options, directory in hand:
@@ -164,12 +200,20 @@ def main():
             compare_query(f"export-all={export_all} {directory}", ["--base-path=base"],
                           directory, export_all)
 
+    for name, options, directory, receive in service_options:
+        compare_query(name, ["--base-path=base", *options], directory, receive=receive)
+
     for seed in range(args.seed, args.seed + args.count):
         rng = random.Random(seed)
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        scenario = rng.randrange(4)
+        scenario = rng.randrange(5)
+        if scenario == 4:
+            name, service_flags, directory, receive = rng.choice(service_options)
+            compare_query(f"seed={seed} case={name}", options + service_flags,
+                          directory, receive=receive)
+            continue
         if scenario == 3:
             directory, folder = rng.choice(strict_paths)
             compare_query(f"seed={seed} case=strict-paths",
@@ -186,7 +230,8 @@ def main():
             compare_query(f"seed={seed} case=base-path", options,
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
-    print(f"wire-daemon-options: {len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports)} hand cases, "
+    hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options)
+    print(f"wire-daemon-options: {hand_count} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
 
