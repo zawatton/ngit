@@ -250,6 +250,12 @@ def send_pack_case(root, branch, rng, ngit, git, home):
         ])
         if rng.randrange(3) == 0:
             options.append(rng.choice(["--all", "--mirror"]))
+    helper_status = rng.choice([[], ["--helper-status"],
+                                ["--helper-status", "--no-helper-status"]])
+    options += helper_status
+    if helper_status == ["--helper-status"] and stdin_data is None and rng.randrange(3) == 0:
+        refs = rng.choice([[":refs/heads/" + branch], [":refs/heads/missing"],
+                           [branch + ":refs/heads/new"]])
     local = rng.randrange(3) == 0
     remote_mode = rng.choice([None, None, "configured", "split", "mismatched", "unknown",
                               "negated", "rewritten"])
