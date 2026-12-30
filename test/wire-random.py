@@ -408,6 +408,35 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def noop_negotiator_case(root, branch, rng, ngit, git, home):
+    protocol = rng.choice(["0", "1", "2"])
+    algorithm = rng.choice(["noop", "NoOp", "", "unknown"])
+    negotiate = protocol == "2" and rng.choice([True, False])
+    env = dict(ENV, HOME=home)
+    server = os.path.join(root, "repo.git")
+    address = "file://" + server
+    work = os.path.join(root, "work")
+    clients = [os.path.join(root, name) for name in ("old-reference", "old-native")]
+    for repo in clients:
+        run([git, "clone", "-q", address, repo], env).check_returncode()
+    run([git, "-C", work, "push", "-q", server, f"refs/heads/{branch}"], env).check_returncode()
+    mode = ["--negotiate-only", "--negotiation-tip=HEAD"] if negotiate else []
+    args = ["-c", f"protocol.version={protocol}", "-c", f"fetch.negotiationAlgorithm={algorithm}",
+            "fetch", "--upload-pack=git-upload-pack", *mode, "origin"]
+    states = []
+    for executable, repo in zip((git, ngit), clients):
+        trace = repo + ".trace"
+        result = run([executable, "-C", repo, *args], dict(env, GIT_TRACE_PACKET=trace))
+        wire = open(trace, "rb").read() if os.path.exists(trace) else b""
+        haves = re.findall(rb"upload-pack< have ([0-9a-f]+)", wire)
+        states.append((result.returncode, result.stdout, result.stderr, haves, directory_snapshot(repo)))
+    expected, actual = states
+    return (expected == actual,
+            f"noop fetch protocol={protocol} algorithm={algorithm!r} mode={mode!r} "
+            f"Git={expected[:4]!r} ngit={actual[:4]!r} files_equal={expected[4] == actual[4]}",
+            "fetch-noop-negotiator")
+
+
 def upload_archive_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     server = os.path.join(root, "repo.git")
@@ -1357,6 +1386,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 179 == 0:
+            return noop_negotiator_case(root, branch, rng, ngit, git, home)
         if seed % 173 == 0:
             return upload_archive_case(root, branch, rng, ngit, git, home)
         if seed % 167 == 0:
