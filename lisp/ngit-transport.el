@@ -1095,7 +1095,7 @@ then lets a repository of another format go on."
               (when (file-exists-p tmp) (ngit-delete-file tmp)))))))))
 
 (defun ngit-cmd-ls-remote (repo args)
-  (let (heads tags symrefs refs-only quiet exit-code names remote sort-key literal
+  (let (heads tags symrefs refs-only quiet exit-code names remote sort-key literal sort-descending
         (ngit-tr--upload-program nil)
         (ngit-tr--any-format t)
         (ngit-tr--server-options nil))
@@ -1115,7 +1115,10 @@ then lets a repository of another format go on."
                (setq ngit-tr--upload-program (or (pop args) (ngit--option-missing "ls-remote" a))))
               ((string-prefix-p "--upload-pack=" a)
                (setq ngit-tr--upload-program (substring a 14)))
-              ((string-prefix-p "--sort=" a) nil)
+              ((string-prefix-p "--sort=" a)
+               (let ((key (substring a 7)))
+                 (setq sort-descending (string-prefix-p "-" key)
+                       sort-key (string-remove-prefix "-" key))))
               ((or (member a '("-o" "--server-option" "--no-server-option"))
                    (string-prefix-p "--server-option=" a) (string-prefix-p "-o" a))
                (setq args (ngit-tr--parse-server-option a args)))
@@ -1136,6 +1139,13 @@ then lets a repository of another format go on."
                            conn nil (append (and tags '("refs/tags/"))
                                             (and heads '("refs/heads/")))))
                      (refs (car adv)))
+                (when (and sort-key (not (eq sort-key 'url)))
+                  (setq refs
+                        (sort refs
+                              (lambda (left right)
+                                (if sort-descending
+                                    (string> (car left) (car right))
+                                  (string< (car left) (car right)))))))
                 (unless (ngit-tr--inline-p conn) (ngit-transport-write conn "0000"))
                 (when (and implicit (not quiet)) (ngit-native-write-stderr (concat "From " (ngit-tr--display-url url) "\n")))
                 (dolist (ref refs)
@@ -2335,7 +2345,8 @@ A tag that is only the source of a refspec is still followed, as in git."
     (repo remote specs prune prune-tags tags no-tags quiet force append verbose
           dry-run porcelain upstream no-write refmap atomic update-head-ok progress prefetch
           check-forced stdin-refspecs)
-    (let* ((remote-key (concat "remote." remote "."))
+    (let* ((ngit-tr--transport-verbose verbose)
+           (remote-key (concat "remote." remote "."))
            (url (let (first)
                   (dolist (value (ngit-config-get-all repo (concat remote-key "url")))
                     (if (equal value "") (setq first nil)
