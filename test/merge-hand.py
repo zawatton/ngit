@@ -66,6 +66,30 @@ def fixture(root, name):
     git(repo, "add", "--all")
     git(repo, "commit", "-qm", "ancestor")
     git(repo, "branch", "base")
+    if name in ("legacy-merge-eol", "legacy-one-file-eol"):
+        data = b"one\ntwo\nthree\nfour\nfive\nsix\n"
+        write(repo, ".gitattributes", b"notes text eol=crlf\n")
+        write(repo, "notes", data)
+        git(repo, "-c", "core.safecrlf=false", "add", ".gitattributes", "notes")
+        git(repo, "commit", "-qm", "text base")
+        git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-qc", "side")
+        write(repo, "notes", data.replace(b"two", b"their second").replace(b"\n", b"\r\n"))
+        git(repo, "commit", "-qam", "side text")
+        git(repo, "switch", "-q", "main")
+        write(repo, "notes", data.replace(b"five", b"our fifth").replace(b"\n", b"\r\n"))
+        git(repo, "commit", "-qam", "main text")
+        if name == "legacy-one-file-eol":
+            git(repo, "update-index", "--force-remove", "notes")
+            records = [
+                b"100644 %s %d\tnotes\n" % (git(repo, "rev-parse", f"{ref}:notes").strip(), stage)
+                for stage, ref in enumerate(("base", "main", "side"), 1)
+            ]
+            status, _, stderr = run(["git", "update-index", "--index-info"], repo, b"".join(records))
+            if status:
+                raise RuntimeError(f"could not install one-file fixture stages: {stderr!r}")
+        return repo
+
     if name == "same-rename-destination":
         lines = [f"line {i}\n".encode() for i in range(20)]
         write(repo, "source", b"".join(lines))
@@ -637,6 +661,12 @@ def cases():
                ("merge", "-s", "subtree", "--squash", "side"), (("add", "--", "a file"),))
     yield Case("two-renames-share-destination", "two-source-renames",
                ("merge", "--no-edit", "side"))
+    for strategy in ("octopus", "resolve"):
+        yield Case(f"legacy-raw-text-{strategy}", "legacy-merge-eol",
+                   ("merge", "-s", strategy, "--no-edit", "side"))
+    yield Case("legacy-raw-text-one-file", "legacy-one-file-eol",
+               ("merge-one-file", "@object:base:notes", "@object:main:notes",
+                "@object:side:notes", "notes", "100644", "100644", "100644"))
     yield Case("recursive-rename-undo-source", "recursive-renamed-preimage",
                ("merge", "-s", "recursive", "--no-edit", "side"))
     for renames in ("true", "false"):
