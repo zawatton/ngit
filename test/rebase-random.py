@@ -474,7 +474,7 @@ def main():
                         27: ["--exec", "true", "--exec", "true"]}[cases % 32]
             elif cases % 32 == 30:
                 combos = (
-                    ["--apply", "--no-keep-empty", "--keep-empty"],
+                    ["--whitespace=bogus", "--root", "--keep-base"],
                     ["--apply", "--keep-empty", "--no-keep-empty", "--empty=drop"],
                     ["--apply", "--keep-empty", "--keep-base"],
                     ["--whitespace=fix"],
@@ -486,9 +486,12 @@ def main():
                     ["--apply", "--merge", "--empty=ask"],
                     ["--apply", "-i", "--empty=ask"],
                     ["--whitespace=fix", "--ignore-whitespace", "--empty=bogus"],
+                    ["--apply", "--no-keep-empty", "--keep-empty"],
                 )
                 variant = cases // 32 % len(combos)
                 opts = combos[variant]
+                if variant == 0:
+                    upstream = ""
                 if variant == 2:
                     for repo in (gd, nd):
                         with open(os.path.join(repo, "base"), "a") as dirty:

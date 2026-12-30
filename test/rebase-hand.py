@@ -34,6 +34,7 @@ def hand_cases():
 --apply clean
 --merge clean
 -i clean
+--interactive clean
 --quiet clean
 --verbose clean
 --stat clean
@@ -111,6 +112,13 @@ clean topic extra
     yield Case("rebase", "backend precedence for conflicting empty controls", "topic",
                ("rebase --apply --no-keep-empty --keep-empty clean",
                 "rebase --apply --keep-empty --no-keep-empty --empty=drop clean"))
+    yield Case("rebase", "revision validation before whitespace", "topic",
+               ("rebase --whitespace=bogus --root --keep-base",
+                "rebase --whitespace=bogus --root --fork-point",
+                "rebase --whitespace=bogus --onto=clean --keep-base"))
+    yield Case("rebase", "whitespace validation before backend conflict", "topic",
+               ("rebase --whitespace=bogus --merge clean",
+                "rebase --apply --merge --whitespace=bogus clean"))
     for backend in ("apply", "merge"):
         yield Case("rebase", f"exec rescheduling with {backend} backend", "topic",
                    (f"-c rebase.backend={backend} rebase --reschedule-failed-exec clean",))
@@ -334,6 +342,7 @@ HEAD...topic
 --short -- missing
 --porcelain -- ''
 --porcelain -z -- one
+--porcelain --null -- one
 --short --no-ahead-behind
 --branch --ahead-behind --short
 --untracked-files=no --short
