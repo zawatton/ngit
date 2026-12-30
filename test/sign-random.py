@@ -221,7 +221,8 @@ def one(seed, case, ngit, keep):
                 with open(patch_file, "wb") as f:
                     f.write(patch_bytes)
             run(["git", "-C", repo, "checkout", "-q", "master"], top, env)
-        args = ["am"] + ([merge_option] if merge_option else []) + [patch_file]
+        operand = "" if rng.randrange(8) == 0 else patch_file
+        args = ["am"] + ([merge_option] if merge_option else []) + [operand]
     elif command == "rebase-sign":
         merge_option = rng.choice(["-S", "-STESTKEY", "--gpg-sign", "--gpg-sign=TESTKEY", "--no-gpg-sign", None])
         for repo in repos:
@@ -261,6 +262,9 @@ def one(seed, case, ngit, keep):
             run(["git", "-C", repo, "config", "pull.rebase", "false"], top, env)
             if command == "pull-sign":
                 run(["git", "-C", repo, "config", "merge.verifySignatures", "false"], top, env)
+        if merge_option and rng.randrange(3) == 0:
+            merge_option = merge_option.replace("--gpg-sign", "--gpg-si").replace("--verify-signatures", "--verify-sig")
+            merge_option = merge_option.replace("--no-gpg-sign", "--no-gpg-si").replace("--no-verify-signatures", "--no-verify-sig")
         args = ["pull", "--no-rebase", "--no-edit"] + ([merge_option] if merge_option else []) + ["origin", "topic"]
     elif command == "push-if-asked":
         config_if_asked = rng.randrange(2)
@@ -276,12 +280,14 @@ def one(seed, case, ngit, keep):
             run(["git", "-C", repo, "remote", "add", "origin", remote], top, env)
             if config_if_asked:
                 run(["git", "-C", repo, "config", "push.gpgsign", "if-asked"], top, env)
-        push_option = rng.choice([None, "--signed=if-asked", "--signed=false", "--signed=true"])
+        push_option = rng.choice([None, "--signed=if-asked", "--signed=false", "--signed=true",
+                                  "--signed=", "--signed=0", "--signed=OFF", "--signed=ON",
+                                  "--signed=1", "--signed=If-Asked"])
         args = ["push"] + ([push_option] if push_option else []) + ["--dry-run", "origin", "master"]
     elif command == "push-signed":
         env["SIGN_FAIL"] = "0"
-        push_mode = rng.choice(["--signed", "--signed=true", "--signed=if-asked",
-                                "config-true", "config-if-asked"])
+        push_mode = rng.choice(["--signed", "--signed=true", "--signed=if-asked", "--signed=ON",
+                                "--signed=1", "--signed=If-Asked", "config-true", "config-if-asked"])
         remote = os.path.join(top, "signed-remote.git")
         init_remote = ["git", "init", "--bare", "-q"]
         if object_format == "sha256":
@@ -326,6 +332,8 @@ def one(seed, case, ngit, keep):
         args = ["commit", "-q", option, "-m", message]
         if not message:
             args.insert(2, "--allow-empty-message")
+        if rng.randrange(8) == 0:
+            args[-2:] = ["-F", "missing-message"]
     elif command == "tag":
         tag_opts = ["-s", "--sign", "-uTESTKEY", "--local-user=TESTKEY", "--no-sign", "-a"]
         tag_opt = rng.choice(tag_opts)
@@ -335,7 +343,12 @@ def one(seed, case, ngit, keep):
         args = ["tag", tag_opt]
         if tag_opt == "-uTESTKEY":
             args = ["tag", "-u", "TESTKEY"]
-        args += ["-m", message, "v1"]
+        if tag_opt in ("-s", "--sign") and rng.randrange(3) == 0:
+            args += ["--no-sig", "-m", message, "v1"]
+        elif rng.randrange(4) == 0:
+            args += ["-F", "-", "v1"]
+        else:
+            args += ["-m", message, "v1"]
     elif command in ("verify-commit", "verify-tag", "tag-verify", "ssh-verify", "x509-verify"):
         env["SIGN_FAIL"] = "0"
         trust_level = rng.choice(["undefined", "never", "marginal", "fully", "ultimate"])
@@ -783,10 +796,22 @@ def cross_signature_cases(ngit):
                     if expected != actual or expected[0]:
                         failures += 1
                         print("%s signed by %s: Git %r, ngit %r" % (algorithm, producer, expected, actual))
+            git("-C", "ssh", "config", "gpg.ssh.revocationFile", "missing-revocations")
+            refs = ["-C", "ssh", "for-each-ref", "--format=%(signature:grade) %(signature:signer)"]
+            for known_principal in (True, False):
+                if not known_principal:
+                    with open(allowed, "w", encoding="utf-8"):
+                        pass
+                expected = run(["git", *refs], top, env)
+                actual = run([ngit, *refs], top, env)
+                if expected != actual or expected[0]:
+                    failures += 1
+                    print("SSH revocation with known principal %s: Git %r, ngit %r" %
+                          (known_principal, expected, actual))
         finally:
             subprocess.run(["gpgconf", "--homedir", gpg_home, "--kill", "all"],
                            cwd=top, env=env, check=True, capture_output=True)
-    return 4, failures
+    return 6, failures
 
 
 def main():
