@@ -63,10 +63,9 @@
   (ngit-archive-remote--exchange-conn
    (ngit-transport--spawn argv (ngit-transport--env 0) default-directory) args write))
 
-(defun ngit-upload-archive (path conn)
-  "Serve one upload-archive request for repository PATH on CONN."
+(defun ngit-upload-archive (repo conn)
+  "Serve one upload-archive request for repository REPO on CONN."
   (require 'ngit-archive)
-  (require 'ngit-pack-server)
   (let (args packet)
     (condition-case err
         (progn
@@ -75,8 +74,7 @@
               (error "fatal: invalid upload-archive argument"))
             (push (string-trim-right (substring packet 9) "\n") args))
           (unless (eq packet 'flush) (error "fatal: missing upload-archive flush"))
-          (let* ((repo (ngit-pack-server-repo path))
-                 (options (ngit-archive--options (nreverse args))))
+          (let ((options (ngit-archive--options (nreverse args))))
             (ngit-transport-write conn (ngit-tr--pkt "ACK\n"))
             (ngit-transport-write conn "0000")
             (condition-case err

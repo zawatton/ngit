@@ -257,6 +257,8 @@ def one(seed, case, ngit, git, home, keep):
                     "--base-path=" + root, "--listen=127.0.0.1", "--port=" + str(port)]
             if export_all:
                 argv.append("--export-all")
+            if not strict and seed % 7 == 0:
+                argv.append("--interpolated-path=" + root + "%D")
             if strict:
                 argv.extend(["--strict-paths", os.path.join(root, "repo.git"),
                              os.path.join(root, "ref-remote.git"),

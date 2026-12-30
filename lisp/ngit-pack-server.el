@@ -12,7 +12,13 @@
   (string-search "transport write failed (errno 32)"
                  (if (stringp (cadr err)) (cadr err) (error-message-string err))))
 
-(defun ngit-pack-server--gitfile (file display)
+(defun ngit-pack-server--check-root (root path)
+  "Refuse repository directories outside ROOT when it is configured."
+  (when (and root
+             (not (string-prefix-p root (file-name-as-directory (file-truename path)))))
+    (error "repository path leaves daemon base")))
+
+(defun ngit-pack-server--gitfile (file display root)
   (let ((line (ngit--trim-eol (ngit--read-file file))))
     (unless (string-prefix-p "gitdir: " line)
       (ngit--die "fatal: invalid gitfile format: %s" display))
@@ -21,14 +27,17 @@
     (let* ((target (substring line 8))
            (parent (file-name-directory file))
            (gitdir (file-name-as-directory (expand-file-name target parent))))
+      (when root
+        (ngit-pack-server--check-root root gitdir)
+        (ngit-pack-server--check-root root (ngit--common-directory gitdir parent)))
       (unless (ngit--git-directory-p gitdir parent)
         (ngit--die "fatal: not a git repository: %s"
                    (if (file-name-absolute-p target) target
                      (concat (file-name-directory display) target))))
       gitdir)))
 
-(defun ngit-pack-server-repo (path)
-  "Open PATH as a repository, retaining repository ownership checks."
+(defun ngit-pack-server-repo (path &optional root)
+  "Open PATH as a repository, optionally limiting discovery to ROOT."
   (when (and (getenv "GIT_NAMESPACE") (not (equal (getenv "GIT_NAMESPACE") "")))
     (error "fatal: pack services do not support GIT_NAMESPACE"))
   (let* ((process-environment (copy-sequence process-environment))
@@ -43,12 +52,16 @@
                    (directory (file-name-as-directory entry))
                    (worktree (and (string-suffix-p "/.git" suffix)
                                   (file-name-directory entry))))
+              (when root
+                (ngit-pack-server--check-root root entry)
+                (when (file-directory-p directory)
+                  (ngit-pack-server--check-root root (ngit--common-directory directory directory))))
               (cond
                ((ngit--git-directory-p directory directory)
                 (throw 'repo
                        (ngit--discovered-repo directory directory worktree)))
                ((file-regular-p entry)
-                (let ((gitdir (ngit-pack-server--gitfile entry display))
+                (let ((gitdir (ngit-pack-server--gitfile entry display root))
                       (parent (file-name-directory entry)))
                   (throw 'repo
                          (ngit--discovered-repo gitdir parent worktree entry))))))))

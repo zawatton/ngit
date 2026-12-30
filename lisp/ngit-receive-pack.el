@@ -784,8 +784,11 @@ Verify incoming objects before publishing reference transactions."
   (require 'ngit-pack-server)
   (when (equal (car args) "--") (setq args (cdr args)))
   (unless (= (length args) 1) (ngit--die "usage: ngit receive-pack <repository>"))
-  (let* ((repo (ngit-pack-server-repo (car args)))
-         (rules (reverse (delq nil (mapcar (lambda (entry)
+  (ngit-receive-pack--serve (ngit-pack-server-repo (car args))))
+
+(defun ngit-receive-pack--serve (repo)
+  "Serve receive-pack for the already opened REPO on standard descriptors."
+  (let* ((rules (reverse (delq nil (mapcar (lambda (entry)
                                            (and (member (car entry)
                                                         '("transfer.hiderefs" "receive.hiderefs"))
                                                 (let ((value (cdr entry)))

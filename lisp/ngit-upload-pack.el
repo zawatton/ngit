@@ -301,8 +301,11 @@
   (setenv "GIT_NO_LAZY_FETCH" "1")
   (when (equal (car args) "--") (pop args))
   (unless (= (length args) 1) (ngit--die "usage: ngit upload-pack <directory>"))
-  (let* ((repo (ngit-pack-server-repo (car args)))
-         (refs (ngit-upload--refs repo))
+  (ngit-upload-pack--serve (ngit-pack-server-repo (car args))))
+
+(defun ngit-upload-pack--serve (repo)
+  "Serve upload-pack for the already opened REPO on standard descriptors."
+  (let* ((refs (ngit-upload--refs repo))
          (version (split-string (or (getenv "GIT_PROTOCOL") "") ":" t))
          (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
     (condition-case err

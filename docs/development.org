@@ -215,7 +215,9 @@ networking disabled and image pulls disabled.
 - =lisp/ngit-remote.el= (init, remotes), =lisp/ngit-transport.el= (smart
   protocol client, fetch/pull/push and clone) with
   =lisp/ngit-transport-git.el= (git:// client sockets) and
-  =lisp/ngit-daemon.el= (git daemon inetd mode and a worker per accepted connection),
+  =lisp/ngit-daemon.el= (git daemon inetd mode and a worker per accepted connection).
+  Daemon repository discovery enforces the configured base even with a relaxed
+  fallback and the worker hands the opened repository to the chosen service.
   =ngit-transport-process.el= (local and SSH subprocesses),
   =ngit-remote-ext.el= and =ngit-remote-fd.el= (helper commands and transport URLs)
   share the stdio protocol and duplex copying in =ngit-remote-helper.el=.

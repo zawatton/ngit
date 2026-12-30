@@ -20,6 +20,10 @@
 
 (defvar ngit-daemon--inetd nil)
 (defvar ngit-daemon--overrides nil)
+(defvar ngit-daemon--interpolated-path nil)
+(defvar ngit-daemon--user-path nil)
+(defvar ngit-daemon--verbose nil)
+(defvar ngit-daemon--log-destination "stderr")
 
 (defun ngit-daemon--reset-connection (conn)
   "Reset the socket in CONN when it is closed."
@@ -67,61 +71,148 @@
   (or (equal base path)
       (string-prefix-p (file-name-as-directory base) (file-name-as-directory path))))
 
-(defun ngit-daemon--resolve-path (base request strict folders relaxed)
-  "Resolve REQUEST under BASE and enforce STRICT and FOLDERS."
+(defun ngit-daemon--lookup (database value)
+  "Read one local system directory entry for VALUE."
+  (let ((program (executable-find "getent")))
+    (when program
+      (let ((conn (ngit-transport--spawn (list program database value) process-environment))
+            bytes byte)
+        (unwind-protect
+            (while (and (setq byte (ngit-transport-read conn 1)) (not (equal byte "\n")))
+              (push byte bytes))
+          (ngit-transport-close conn))
+        (and bytes (apply #'concat (nreverse bytes)))))))
+
+(defun ngit-daemon--interpolate (format path metadata)
+  "Expand the daemon path FORMAT for PATH and the request's METADATA."
+  (let* ((hostfield (and (string-match "\\`host=\\([^\0]*\\)" metadata)
+                         (match-string 1 metadata)))
+         (host (car (split-string (or hostfield "") ":")))
+         (port (cadr (split-string (or hostfield "") ":")))
+         (host (and host (string-match-p "\\`[A-Za-z0-9.][A-Za-z0-9._-]*\\'" host)
+                    (downcase host)))
+         directory-entry address canonical)
+    (unless host (error "access denied or repository not exported: %s" path))
+    (when (string-match-p "%\\(?:IP\\|CH\\)" format)
+      (setq directory-entry (split-string (or (ngit-daemon--lookup "ahostsv4" host) "") nil t)
+            address (car directory-entry)
+            canonical (nth 2 directory-entry)))
+    (replace-regexp-in-string
+     "%\\(?:CH\\|IP\\|[HPD%]\\)"
+     (lambda (code)
+       (pcase code
+         ("%H" host)
+         ("%CH" (or canonical host))
+         ("%IP" (or address ""))
+         ("%P" (if (and port (string-match-p "\\`[0-9]+\\'" port)) port ""))
+         ("%D" path)
+         (_ "%")))
+     format t t)))
+
+(defun ngit-daemon--user-directory (request)
+  "Resolve REQUEST through --user-path."
+  (when (and ngit-daemon--user-path
+             (string-match "\\`/?~\\([A-Za-z0-9_][A-Za-z0-9_.-]*\\)\\(/.*\\)?\\'" request))
+    (let* ((user (match-string 1 request))
+           (suffix (match-string 2 request))
+           (fields (split-string (or (ngit-daemon--lookup "passwd" user) "") ":"))
+           (directory (nth 5 fields)))
+      (when (and directory (file-name-absolute-p directory))
+        (expand-file-name (if suffix (substring suffix 1) "")
+                          (expand-file-name ngit-daemon--user-path directory))))))
+
+(defun ngit-daemon--authorized-path (candidate base strict folders)
+  "Return CANDIDATE if it is a directory within the configured roots."
+  (let ((resolved (condition-case nil
+                      (directory-file-name (file-truename candidate))
+                    (file-error nil))))
+    (when (and resolved (or (null base) (ngit-daemon--inside-p base resolved))
+               (file-directory-p resolved)
+               (or (null folders)
+                   (seq-some
+                    (lambda (folder)
+                      (let ((root (directory-file-name (file-truename folder))))
+                        (if strict (equal root resolved)
+                          (ngit-daemon--inside-p root resolved))))
+                    folders)))
+      resolved)))
+
+(defun ngit-daemon--resolve-path (base request strict folders relaxed metadata)
+  "Resolve REQUEST with the daemon's base, interpolation and whitelist rules."
   (let* ((raw (decode-coding-string request 'utf-8))
-         (_absolute (when (and (string-prefix-p "/" raw) (file-exists-p raw)
-                       (not (ngit-daemon--inside-p base (file-truename raw))))
-              (error "absolute path denied")))
-         (_bad (when (or (string-empty-p raw) (string-prefix-p "//" raw)
-                         (not (string-prefix-p "/" raw))
-                      (member ".." (split-string raw "/")))
-              (error "access denied or repository not exported: %s" raw)))
-         (relative (if (string-prefix-p "/" raw) (substring raw 1) raw))
-         (candidate (expand-file-name relative base))
-         (resolved (condition-case nil (file-truename candidate)
-                     (file-error (error "access denied or repository not exported: %s" raw))))
-         (allowed (or (null folders)
-                      (seq-some (lambda (folder)
-                                  (let ((root (directory-file-name
-                                               (file-truename (expand-file-name folder base)))))
-                                    (if strict (equal root (directory-file-name resolved))
-                                      (ngit-daemon--inside-p root resolved))))
-                                folders))))
-    (unless (and (ngit-daemon--inside-p base resolved)
-                 (file-directory-p resolved)
-                 allowed)
+         (user-path (or (string-prefix-p "/~" raw) (string-prefix-p "~" raw))))
+    (when (or (string-empty-p raw) (string-prefix-p "//" raw)
+              (not (or (string-prefix-p "/" raw) user-path))
+              (member ".." (split-string raw "/")))
       (error "access denied or repository not exported: %s" raw))
-    resolved))
+    (let ((candidate
+           (cond (user-path (ngit-daemon--user-directory raw))
+                 (ngit-daemon--interpolated-path
+                  (ngit-daemon--interpolate ngit-daemon--interpolated-path raw metadata))
+                 (base (expand-file-name (substring raw 1) base))
+                 (t raw))))
+      (or (and candidate (ngit-daemon--authorized-path candidate base strict folders))
+          (and candidate (not strict)
+               (ngit-daemon--authorized-path (concat candidate ".git") base nil folders))
+          (and relaxed base (not user-path)
+               (ngit-daemon--authorized-path raw base strict folders))
+          (if (and base (not user-path) (file-exists-p raw)
+                   (not (ngit-daemon--inside-p base (file-truename raw))))
+              (error "absolute path denied")
+            (error "access denied or repository not exported: %s" raw))))))
+
+(defun ngit-daemon--log (message)
+  "Log MESSAGE to the daemon's configured destination."
+  (pcase ngit-daemon--log-destination
+    ("stderr" (ngit-native-write-stderr (format "[%d] %s\n" (emacs-pid) message)))
+    ("syslog"
+     (let ((logger (executable-find "logger")))
+       (when logger
+         (ngit-transport-run-command (list logger "-t" "git-daemon" "--" message)
+                                     process-environment nil nil))))))
+
+(defun ngit-daemon--peer-name (fd)
+  "Return the IPv4 address and port of the peer connected to FD."
+  (ngit-native--with-memory (peer 20)
+    (let ((address (nl-ffi-memory-address peer))
+          octets)
+      (ptr-write-u32 address 16 16)
+      (when (and (= 0 (syscall-direct 52 fd address (+ address 16) 0 0 0))
+                 (= (ptr-read-u8 address 0) 2))
+        (dotimes (i 4)
+          (push (ptr-read-u8 address (+ i 4)) octets))
+        (format "%s:%d" (mapconcat #'number-to-string (nreverse octets) ".")
+                (+ (ash (ptr-read-u8 address 2) 8) (ptr-read-u8 address 3)))))))
 
 (defun ngit-daemon--exported-p (path export-all)
   (or export-all
       (file-exists-p (expand-file-name "git-daemon-export-ok" path))
       (file-exists-p (expand-file-name ".git/git-daemon-export-ok" path))))
 
-(defun ngit-daemon--serve (service path conn enabled export-all request-path)
+(defun ngit-daemon--serve (service path conn enabled export-all request-path base)
   (unless (member service '("git-upload-pack" "git-receive-pack" "git-upload-archive"))
     (error "access denied or repository not exported: %s" request-path))
   (unless (ngit-daemon--exported-p path export-all)
     (error "access denied or repository not exported: %s" request-path))
   (require 'ngit-pack-server)
-  (let* ((repo (ngit-pack-server-repo path))
+  (let* ((repo (condition-case nil (ngit-pack-server-repo path base)
+                 (error (error "access denied or repository not exported: %s" request-path))))
          (setting (replace-regexp-in-string "-" "" (substring service 4)))
          (default (and (member service enabled) t)))
     (unless (if (member service ngit-daemon--overrides)
                 (ngit-config-bool repo (concat "daemon." setting) default)
               default)
-      (error "access denied or repository not exported: %s" request-path)))
-  (cond
-   ((equal service "git-upload-pack")
-    (require 'ngit-upload-pack)
-    (ngit-upload-pack (list path)))
-   ((equal service "git-upload-archive")
-    (require 'ngit-archive-remote)
-    (ngit-upload-archive path conn))
-   (t
-    (require 'ngit-receive-pack)
-    (ngit-receive-pack (list path)))) )
+      (error "access denied or repository not exported: %s" request-path))
+    (pcase service
+      ("git-upload-pack"
+       (require 'ngit-upload-pack)
+       (ngit-upload-pack--serve repo))
+      ("git-upload-archive"
+       (require 'ngit-archive-remote)
+       (ngit-upload-archive repo conn))
+      (_
+       (require 'ngit-receive-pack)
+       (ngit-receive-pack--serve repo)))))
 
 (defun ngit-daemon--service-name (name)
   "Return the daemon service symbol for NAME, or nil."
@@ -143,6 +234,9 @@
                                 &optional init-timeout timeout)
   "Handle one request on CONN with the configured export policy."
   (let (request-parsed)
+    (when ngit-daemon--verbose
+      (let ((peer (ngit-daemon--peer-name (aref conn 3))))
+        (when peer (ngit-daemon--log (concat "Connection from " peer)))))
     (condition-case err
         (progn
           (ngit-daemon--set-timeout (aref conn 3) init-timeout)
@@ -155,18 +249,23 @@
           (setq request-parsed t)
           (ngit-daemon--set-timeout (aref conn 3) timeout)
           (ngit-daemon--set-timeout (aref conn 2) timeout)
-          (let ((service (substring request 0 space))
-                (path (ngit-daemon--resolve-path base (substring request (1+ space) nul)
-                                                 strict folders relaxed))
-                (old-protocol (getenv "GIT_PROTOCOL")))
+          (let* ((service (substring request 0 space))
+                 (requested (substring request (1+ space) nul))
+                 (metadata (substring request (1+ nul)))
+                 (path (progn
+                         (when ngit-daemon--verbose
+                           (ngit-daemon--log
+                            (format "Request %s for '%s'" (string-remove-prefix "git-" service)
+                                    (replace-regexp-in-string "[\r\n]" "?" requested))))
+                         (ngit-daemon--resolve-path base requested strict folders relaxed metadata)))
+                 (old-protocol (getenv "GIT_PROTOCOL")))
             (unwind-protect
                 (progn
                   (setenv "GIT_PROTOCOL" (and version (concat "version=" version)))
                   (ngit-daemon--stdio
                    conn (lambda ()
                           (ngit-daemon--serve
-                           service path conn enabled export-all
-                           (substring request (1+ space) nul)))))
+                           service path conn enabled export-all requested base))))
               (setenv "GIT_PROTOCOL" old-protocol)))
           0))
       (error
@@ -211,14 +310,14 @@
       (ptr-write-u32 address 0 listener)
       (ptr-write-u32 address 4 1)
       (while t
-        (let (pid)
+        (let ((ready (syscall-direct 7 address 1 (if children 1000 -1) 0 0 0))
+              pid)
           (while (> (setq pid (syscall-direct 61 -1 0 1 0 0 0)) 0)
-            (setq children (delq pid children))))
-        (let ((ready (syscall-direct 7 address 1 (if children 1000 -1) 0 0 0)))
+            (setq children (delq pid children)))
           (unless (memq ready '(0 -4))
             (when (< ready 0)
               (ngit--die "fatal: daemon poll failed (errno %d)" (- ready)))
-            (let ((client (syscall-direct 43 listener 0 0 0 0 0)))
+            (let ((client (syscall-direct 288 listener 0 0 524288 0 0)))
               (unless (= client -4)
                 (when (< client 0)
                   (ngit--die "fatal: daemon accept failed (errno %d)" (- client)))
@@ -250,6 +349,7 @@
             (when (< rc 0) (ngit--die "fatal: daemon listen failed (errno %d)" (- rc))))
           (when pid-file
             (with-temp-file pid-file (insert (number-to-string (emacs-pid)) "\n")))
+          (when ngit-daemon--verbose (ngit-daemon--log "Ready to rumble"))
           (unwind-protect
               (ngit-daemon--accept-loop
                fd max-connections
@@ -264,7 +364,9 @@
 
 (defun ngit-cmd-daemon (_repo args)
   "Serve Git daemon requests in inetd or loopback listener mode."
-  (let ((base default-directory) (inetd nil) (strict nil) (export-all nil)
+  (let (base (inetd nil) (strict nil) (export-all nil)
+        (ngit-daemon--interpolated-path nil) (ngit-daemon--user-path nil)
+        (ngit-daemon--verbose nil) (ngit-daemon--log-destination "stderr")
         (enabled '("git-upload-pack"))
         (ngit-daemon--overrides (list "git-upload-pack" "git-receive-pack" "git-upload-archive"))
         (folders nil) (listen "0.0.0.0") (port 9418) reuse pid-file relaxed
@@ -284,6 +386,11 @@
          ((string-prefix-p "--pid-file=" arg)
           (setq pid-file (substring arg (length "--pid-file="))))
          ((equal arg "--base-path-relaxed") (setq relaxed t))
+         ((equal arg "--user-path") (setq ngit-daemon--user-path ""))
+         ((string-prefix-p "--user-path=" arg)
+          (setq ngit-daemon--user-path (substring arg (length "--user-path="))))
+         ((string-prefix-p "--interpolated-path=" arg)
+          (setq ngit-daemon--interpolated-path (substring arg (length "--interpolated-path="))))
          ((equal arg "--base-path")
           (setq base (or (pop args) (ngit--option-missing "daemon" arg))))
          ((string-prefix-p "--base-path=" arg)
@@ -325,17 +432,20 @@
          ((string-prefix-p "--log-destination=" arg)
           (let ((destination (substring arg (length "--log-destination="))))
             (unless (member destination '("stderr" "syslog" "none"))
-              (ngit--die "fatal: unknown log destination '%s'" destination))))
-         ((member arg '("--verbose" "--syslog")) nil)
+              (ngit--die "fatal: unknown log destination '%s'" destination))
+            (setq ngit-daemon--log-destination destination)))
+         ((equal arg "--verbose") (setq ngit-daemon--verbose t))
+         ((equal arg "--syslog") (setq ngit-daemon--log-destination "syslog"))
          ((string-prefix-p "-" arg)
           (require 'ngit-cli-usage)
           (ngit-cli-usage--exit "daemon"))
          (t (push arg folders)))))
     (when (and strict (null folders))
       (ngit--die "fatal: option --strict-paths requires '<directory>' arguments"))
-    (unless (file-directory-p base)
-      (ngit--die "fatal: base-path '%s' does not exist or is not a directory" base))
-    (setq base (file-name-as-directory (file-truename base)))
+    (when base
+      (unless (file-directory-p base)
+        (ngit--die "fatal: base-path '%s' does not exist or is not a directory" base))
+      (setq base (file-name-as-directory (file-truename base))))
     (if inetd
         (let ((ngit-daemon--inetd t)
               (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
