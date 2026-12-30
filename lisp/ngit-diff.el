@@ -570,7 +570,10 @@ command's configured abbreviation width."
   ;; find_unique_abbrev_r with MINIMUM_ABBREV (4).
   (let ((hex (if bin (ngit-hex bin) ngit-hash-null)))
     (if full-index hex
-      (ngit-abbrev repo hex ngit-diff--abbrev-length))))
+      (if repo (ngit-abbrev repo hex ngit-diff--abbrev-length)
+        (substring hex 0 (min (length hex)
+                             (or ngit-diff--abbrev-length
+                                 (ngit-default-abbrev nil))))))))
 
 (defun ngit-diff--parse-abbrev (arg)
   "Parse `--abbrev=ARG' as Git's minimum diff object name width."
