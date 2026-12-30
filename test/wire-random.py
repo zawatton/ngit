@@ -408,6 +408,58 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def skipping_negotiator_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    server = os.path.join(root, "repo.git")
+    address = "file://" + server
+    repo = os.path.join(root, "ref-fetch")
+    tree = run([git, "-C", server, "rev-parse", "HEAD^{tree}"], env).stdout.strip().decode()
+    date = 1700000300
+
+    def commit(*parents):
+        nonlocal date
+        date += 1
+        dates = dict(env, GIT_AUTHOR_DATE=f"{date} +0000", GIT_COMMITTER_DATE=f"{date} +0000")
+        argv = ["-C", server, "commit-tree", tree, "-m", str(date)]
+        for parent in parents:
+            argv.extend(["-p", parent])
+        result = run([git, *argv], dates)
+        result.check_returncode()
+        return result.stdout.strip().decode()
+
+    def chain(parent, count):
+        history = []
+        for _ in range(count):
+            parent = commit(parent)
+            history.append(parent)
+        return history
+
+    start = commit()
+    trunk = chain(start, rng.randrange(8, 16))
+    left = chain(trunk[-1], rng.randrange(5, 12))
+    right = chain(rng.choice([trunk[-1], trunk[-3]]), rng.randrange(5, 12))
+    tip = chain(commit(left[-1], right[-1]), rng.randrange(1, 6))[-1]
+    run([git, "-C", server, "update-ref", "refs/heads/negotiation", tip], env).check_returncode()
+    run([git, "-C", repo, "fetch", "-q", address, "refs/heads/negotiation"], env).check_returncode()
+    tips = [tip, *rng.sample(left + right + trunk, rng.randrange(3))]
+    settings = rng.choice([
+        ["-c", "fetch.negotiationAlgorithm=skipping"],
+        ["-c", "feature.experimental=true", "-c", "fetch.negotiationAlgorithm=default"],
+    ])
+    args = ["-C", repo, "-c", "protocol.version=2", *settings, "fetch", "--negotiate-only",
+            "--upload-pack=git-upload-pack", *(f"--negotiation-tip={oid}" for oid in tips), address]
+    states = []
+    for executable in (git, ngit):
+        result = run([executable, *args], dict(env, GIT_TRACE_PACKET="1"))
+        haves = re.findall(rb"upload-pack< have ([0-9a-f]+)", result.stderr)
+        errors = b"".join(line for line in result.stderr.splitlines(keepends=True) if b"packet:" not in line)
+        states.append((result.returncode, result.stdout, errors, haves))
+    expected, actual = states
+    return (expected == actual,
+            f"skipping tips={tips!r} settings={settings!r} Git={expected!r} ngit={actual!r}",
+            "fetch-skipping-negotiator")
+
+
 def noop_negotiator_case(root, branch, rng, ngit, git, home):
     protocol = rng.choice(["0", "1", "2"])
     algorithm = rng.choice(["noop", "NoOp", "", "unknown"])
@@ -1386,6 +1438,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 181 == 0:
+            return skipping_negotiator_case(root, rng, ngit, git, home)
         if seed % 179 == 0:
             return noop_negotiator_case(root, branch, rng, ngit, git, home)
         if seed % 173 == 0:
