@@ -2445,6 +2445,10 @@ A tag that is only the source of a refspec is still followed, as in git."
                        (ngit-tr--branch-merge repo branch)))
            (fetch-head nil) (rows nil) (failed nil) (missing-tags nil) backfill unreceived written atomic-error
            (source-width 10))
+      (when new-filter
+        (require 'ngit-promisor)
+        (ngit-config-set repo "core.repositoryformatversion" "1")
+        (ngit-config-set-batch repo (ngit-promisor-config remote new-filter)))
       (unless (or tags no-tags)
         (let ((tagopt (ngit-config-get repo (concat "remote." remote ".tagOpt"))))
           (setq no-tags (equal tagopt "--no-tags") tags (equal tagopt "--tags"))))
@@ -2553,11 +2557,6 @@ A tag that is only the source of a refspec is still followed, as in git."
               (ngit-tr--receive repo conn adv wants nil mapping)
               (when (and (null wants) (ngit-tr--deepening-p))
                 (ngit--die-with 1 ""))
-              (when (and new-filter (not dry-run)
-                         (ngit-config-get repo (concat remote-key "url")))
-                (require 'ngit-promisor)
-                (ngit-config-set repo "core.repositoryformatversion" "1")
-                (ngit-config-set-batch repo (ngit-promisor-config remote new-filter)))
               ;; Git checks upload-pack's status when it requested a pack,
               ;; but accepts a complete advertisement for a no-op fetch.
               (when needed
