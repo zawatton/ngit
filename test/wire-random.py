@@ -408,6 +408,27 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def empty_upload_advertisement_case(root, rng, ngit, git, home):
+    version = rng.choice(["0", "1", "2"])
+    fmt = rng.choice(["sha1", "sha256"])
+    agent = rng.choice(["", "wire/1", " two words ", "café"])
+    mode = rng.choice([[], ["--advertise-refs"], ["--stateless-rpc"]])
+    env = dict(ENV, HOME=home, GIT_PROTOCOL="version=" + version, GIT_USER_AGENT=agent)
+    repo = os.path.join(root, "bare-empty")
+    run([git, "init", "--quiet", "--bare", "--object-format=" + fmt, repo], env).check_returncode()
+    if rng.choice([True, False]):
+        for option in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
+            run([git, "-C", repo, "config", option, "true"], env).check_returncode()
+    states = []
+    for executable in (git, ngit):
+        result = run([executable, "upload-pack", *mode, repo], env, stdin_data=b"")
+        states.append((result.returncode, result.stdout, result.stderr))
+    expected, actual = states
+    return (expected == actual,
+            f"empty upload {fmt} protocol={version} mode={mode!r} agent={agent!r} "
+            f"Git={expected!r} ngit={actual!r}", "upload-pack-empty-advertisement")
+
+
 def legacy_upload_acks_case(root, branch, rng, ngit, git, home):
     work = os.path.join(root, "work")
     server = os.path.join(root, "repo.git")
@@ -1312,6 +1333,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 167 == 0:
+            return empty_upload_advertisement_case(root, rng, ngit, git, home)
         if seed % 163 == 0:
             return legacy_upload_acks_case(root, branch, rng, ngit, git, home)
         if seed % 157 == 0:
