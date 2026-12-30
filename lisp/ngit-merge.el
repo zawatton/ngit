@@ -882,6 +882,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                  (conflicted (or conflicts (plist-get result :conflicted))))
             (when (equal strategy "subtree")
               (setq result
+                    (plist-put result :keep-auto-merge t))
+              (setq result
                     (plist-put result :messages
                                (if (<= verbosity 0)
                                    (seq-filter (lambda (line)
