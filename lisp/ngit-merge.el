@@ -745,12 +745,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
         (ngit--die "fatal: There is no merge in progress (MERGE_HEAD missing)."))
       (ngit-cmd-commit repo nil))
      (t
-      (when (aref (ngit-read-index repo) 9)
-        (ngit--die
-         (concat "error: Merging is not possible because you have unmerged files.\n"
-                 (if (ngit-config-bool repo "advice.resolveConflict" t)
-                     "hint: Fix them up in the work tree, and then use 'git add/rm <file>'\nhint: as appropriate to mark resolution and make a commit.\n" "")
-                 "fatal: Exiting because of an unresolved conflict.")))
+      (ngit-merge--require-resolved-index repo)
       (when (file-exists-p (ngit--merge-file repo "MERGE_HEAD"))
         (ngit--die (concat "fatal: You have not concluded your merge (MERGE_HEAD exists)."
                            (if (ngit-config-bool repo "advice.resolveConflict" t)

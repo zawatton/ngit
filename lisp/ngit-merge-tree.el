@@ -371,8 +371,13 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
 (defun ngit-merge--base (repo one two depth &optional labelled)
   "Compute a recursive ancestor tree for parsed commit vectors ONE and TWO.
 With LABELLED, return (TREE . ANCESTOR-LABEL) for an internal content merge."
-  (let* ((bases (reverse (ngit-merge-bases repo one (list two))))
-         (merged (car bases))
+  (let ((result (ngit-merge--collapse-bases
+                 repo (reverse (ngit-merge-bases repo one (list two))) depth)))
+    (if labelled result (car result))))
+
+(defun ngit-merge--collapse-bases (repo bases depth)
+  "Combine the parsed BASES into a single virtual ancestor tree and label."
+  (let* ((merged (car bases))
          (label (cond ((null bases) "empty tree")
                       ((cdr bases) "merged common ancestors")
                       (t (ngit-abbrev repo (ngit--c-hex merged))))))
@@ -392,7 +397,7 @@ With LABELLED, return (TREE . ANCESTOR-LABEL) for an internal content merge."
     (let ((tree (when merged
                   (ngit-parse-commit-object repo merged)
                   (ngit-unhex (ngit--c-tree merged)))))
-      (if labelled (cons tree label) tree))))
+      (cons tree label))))
 
 (defun ngit-merge-base-tree (repo ours theirs)
   "Return recursive binary merge-base tree for two hexadecimal commits."
@@ -400,6 +405,15 @@ With LABELLED, return (TREE . ANCESTOR-LABEL) for an internal content merge."
     (ngit-parse-commit-object repo one)
     (ngit-parse-commit-object repo two)
     (ngit-merge--base repo one two 0)))
+
+(defun ngit-merge--require-resolved-index (repo)
+  "Refuse to start a merge with unmerged index entries."
+  (when (aref (ngit-read-index repo) 9)
+    (ngit--die
+     (concat "error: Merging is not possible because you have unmerged files.\n"
+             (if (ngit-config-bool repo "advice.resolveConflict" t)
+                 "hint: Fix them up in the work tree, and then use 'git add/rm <file>'\nhint: as appropriate to mark resolution and make a commit.\n" "")
+             "fatal: Exiting because of an unresolved conflict."))))
 
 (defun ngit-merge--refuse (local untracked dirs &optional status suffix)
   (when local

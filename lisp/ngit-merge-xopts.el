@@ -60,7 +60,8 @@ ignores one."
        ((string-prefix-p "subtree=" option)
         (setq ngit-merge-subtree-shift (substring option 8)))
        (strict
-        (ngit--die "fatal: unknown strategy option: -X%s" option))))
+        (ngit--die (if (eq strict 'recursive-helper) "fatal: unknown option --%s"
+                     "fatal: unknown strategy option: -X%s") option))))
     (funcall function)))
 
 (provide 'ngit-merge-xopts)

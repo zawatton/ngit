@@ -5,6 +5,7 @@
 (require 'ngit-merge-tree)
 (require 'ngit-merge-tree-cmd)
 (require 'ngit-rev)
+(require 'ngit-merge-xopts)
 (require 'cl-lib)
 
 (defvar ngit-merge-favor)
@@ -29,60 +30,73 @@
       (let ((hex (ngit--c-hex base)))
         (ngit--emit (ngit-abbrev repo hex) " " (ngit--subject-of repo hex) "\n")))))
 
-(defun ngit-merge-recursive-run (repo args command &optional favor)
-  "Run recursive merge helper COMMAND with optional conflict FAVOR."
+(defun ngit-merge-recursive-run (repo args command)
+  "Run the recursive strategy helper COMMAND."
   (let ((separator (cl-position "--" args :test #'equal)))
-    (when (and (null separator) (= (length args) 3))
+    (when (or (and (null separator) (= (length args) 3))
+              (and separator (/= (- (length args) separator) 3)))
       (ngit--die-with 128 "fatal: not handling anything other than two heads merge."))
-    (when (and separator (/= (- (length args) separator) 3))
-      (ngit--die-with 128 "fatal: not handling anything other than two heads merge."))
-    (unless (and separator (= (- (length args) separator) 3))
-      (ngit-merge-recursive--usage command))
-    (let ((top (ngit-repo-toplevel repo)))
-      (when (and top
-                 (not (equal (file-name-as-directory (file-truename top))
-                             (file-name-as-directory (file-truename default-directory)))))
-        (ngit-native-write-stderr
-         "You need to run this command from the toplevel of the working tree.\n")
-        (ngit--die-with 1 "")))
-    (let ((bases (cl-subseq args 0 separator)))
-      (dolist (name (append bases (list (nth (1+ separator) args)
-                                        (nth (+ separator 2) args))))
-        (unless (ngit-rev-try repo name)
-          (ngit--die "fatal: could not parse object '%s'" name)))
-    )
-    (let* ((bases (cl-subseq args 0 separator))
-           (head-name (nth (1+ separator) args))
+    (unless separator (ngit-merge-recursive--usage command))
+    (let* ((head-name (nth (1+ separator) args))
            (remote-name (nth (+ separator 2) args))
-           (head (ngit-merge-tree-cmd--commit repo head-name))
-           (remote (ngit-merge-tree-cmd--commit repo remote-name))
-           (head-hex (ngit--c-hex head))
-           (remote-hex (ngit--c-hex remote))
-           (ours-tree (ngit-unhex (ngit--c-tree head)))
-           (theirs-tree (ngit-unhex (ngit--c-tree remote)))
-           (base-tree (ngit-merge-base-tree repo head-hex remote-hex))
            (ngit-merge-verbosity (ngit-config-int repo "merge.verbosity" 2))
-           (ngit-merge-favor favor)
-           (result nil))
-      (dolist (base bases) (ngit-merge-tree-cmd--commit repo base))
-      (when (>= ngit-merge-verbosity 5)
-        (ngit-merge-recursive--verbose repo head-name remote-name head-hex remote-hex))
-      (ngit-merge--refuse
-       (mapcar (lambda (change) (aref change 0))
-               (ngit-diff-tree-index repo base-tree))
-       nil nil 128
-       (and (>= ngit-merge-verbosity 5)
-            (format "error: merging of trees %s and %s failed"
-                    (ngit--c-tree head) (ngit--c-tree remote))))
-      (setq result
-            (ngit-merge-trees repo base-tree ours-tree theirs-tree
-                              (ngit-abbrev repo head-hex)
-                              (ngit-abbrev repo remote-hex)))
-      ;; The standalone helper is invoked after its caller has staged the
-      ;; common base. Refuse an ordinary branch checkout whose index is still
-      ;; the head tree, as git-merge-recursive does.
-      (ngit-merge-apply repo result base-tree nil 128)
-      (if (or (plist-get result :conflicts) (plist-get result :conflicted)) 1 0))))
+           (ngit-merge-recursive-order t)
+           (ngit-merge-skip-conflict-tree t)
+           (ngit-merge-subtree-shift (and (equal command "merge-subtree") ""))
+           bases options)
+      (dolist (arg (cl-subseq args 0 separator))
+        (if (string-prefix-p "--" arg)
+            (push (substring arg 2) options)
+          (push (ngit-merge-recursive--commit repo arg) bases)))
+      (let* ((head (ngit-merge-recursive--commit repo head-name))
+             (remote (ngit-merge-recursive--commit repo remote-name))
+             (head-hex (ngit--c-hex head))
+             (remote-hex (ngit--c-hex remote))
+             (ours-tree (ngit-unhex (ngit--c-tree head)))
+             (theirs-tree (ngit-unhex (ngit--c-tree remote)))
+             (ancestor (if bases (ngit-merge--collapse-bases repo bases 0)
+                         (ngit-merge--base repo head remote 0 t)))
+             (base-tree (car ancestor))
+             (ngit-merge-ancestor-label (if (and bases (not (cdr bases)))
+                                            "constructed merge base"
+                                          (cdr ancestor))))
+        (ngit-merge--require-resolved-index repo)
+        (when (>= ngit-merge-verbosity 5)
+          (ngit-merge-recursive--verbose repo head-name remote-name head-hex remote-hex))
+        (ngit-merge--refuse
+         (mapcar (lambda (change) (aref change 0))
+                 (ngit-diff-tree-index repo ours-tree))
+         nil nil 128
+         (and (>= ngit-merge-verbosity 5)
+              (format "error: merging of trees %s and %s failed"
+                      (ngit--c-tree head) (ngit--c-tree remote))))
+        (let* ((result
+                (ngit-merge-xopts-call
+                 command (nreverse options) 'recursive-helper
+                 (lambda ()
+                   (ngit-merge-trees repo base-tree ours-tree theirs-tree
+                                     head-name remote-name))))
+               (failed (or (plist-get result :conflicts) (plist-get result :conflicted))))
+          (when (>= ngit-merge-verbosity 2)
+            (let ((tree (plist-get result :tree)))
+              (if (equal base-tree theirs-tree)
+                  (ngit--emit "Already up to date.\n")
+                (when tree
+                  (let (removed)
+                    (dolist (change (ngit-diff-trees repo ours-tree tree))
+                      (when (= (aref change 1) ?D)
+                        (push (concat "Removing " (aref change 0)) removed)))
+                    (when removed
+                      (setq result (plist-put result :messages
+                                              (nconc (nreverse removed)
+                                                     (plist-get result :messages))))))))))
+          (ngit-merge-apply repo (plist-put result :keep-auto-merge t) ours-tree nil 128)
+          (if failed 1 0))))))
+
+(defun ngit-merge-recursive--commit (repo name)
+  (unless (ngit-rev-try repo name)
+    (ngit--die "fatal: could not parse object '%s'" name))
+  (ngit-merge-tree-cmd--commit repo name))
 
 (defun ngit-cmd-merge-recursive (repo args)
   "Run the recursive merge strategy helper."
