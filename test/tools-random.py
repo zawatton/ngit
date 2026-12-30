@@ -51,6 +51,13 @@ def one_case(seed, case, ngit, root, home):
     with open(os.path.join(template, right), "wb") as stream:
         stream.write(right_data)
     worktree_case = bool(rng.randrange(2))
+    tool_status = rng.choice([0, 0, 2])
+    tool_command = ('printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; '
+                    'printf "\\n"; exit %d' % tool_status)
+    gui_command = ('printf "GUI:LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; '
+                   'printf "\\n"; exit %d' % tool_status)
+    trust_config = bool(rng.randrange(2))
+    trust_option = rng.choice([[], ["--trust-exit-code"], ["--no-trust-exit-code"]])
     shutil.copytree(template, gitdir, copy_function=os.link)
     shutil.copytree(template, ngitdir, copy_function=os.link)
     for directory in (gitdir, ngitdir):
@@ -59,12 +66,13 @@ def one_case(seed, case, ngit, root, home):
             return ("setup", status, out, err)
         run(["git", "config", "diff.tool", "probe"], directory, env)
         run(["git", "config", "difftool.probe.cmd",
-             'printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\\n"'],
+             tool_command],
             directory, env)
         run(["git", "config", "diff.guitool", "probe-gui"], directory, env)
-        run(["git", "config", "difftool.probe-gui.cmd",
-             'printf "GUI:LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\\n"'],
+        run(["git", "config", "difftool.probe-gui.cmd", gui_command],
             directory, env)
+        run(["git", "config", "difftool.trustExitCode",
+             "true" if trust_config else "false"], directory, env)
         if worktree_case:
             run(["git", "add", "--", left], directory, env)
             if left_data != right_data:
@@ -86,6 +94,7 @@ def one_case(seed, case, ngit, root, home):
     gui = bool(rng.randrange(2)) and mode <= 2
     if gui:
         option = [rng.choice(["--gui", "-g"])] + option
+    option += trust_option
     if worktree_case:
         args = ["difftool", "--no-prompt"] + option
     else:

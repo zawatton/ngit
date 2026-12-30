@@ -6,6 +6,12 @@
 
 ;;; Code:
 
+(defvar ngit-diff-helper--direct-trust nil)
+(defvar ngit-diff-helper--counter 0)
+(defvar ngit-diff--queue-total)
+(defvar ngit-wt--strict-links)
+(defvar ngit-wt--refresh-clean)
+
 (defconst ngit-difftool--tools
   '(("araxis" "Use Araxis Merge (requires a graphical session)")
     ("bc" "Use Beyond Compare (requires a graphical session)")
@@ -50,12 +56,13 @@
     (insert-file-contents-literally path)
     (buffer-string)))
 
-(defun ngit-difftool--worktree (repo command)
+(defun ngit-difftool--worktree (repo command trust)
   "Run configured COMMAND for each unstaged work-tree change in REPO."
   (require 'ngit-diff)
   (require 'ngit-diff-helper)
   (let* ((refresh nil)
          (ngit-wt--strict-links t)
+         (ngit-diff-helper--direct-trust trust)
          (ngit-wt--refresh-clean
           (unless (equal (getenv "GIT_OPTIONAL_LOCKS") "0")
             (lambda (source index entry position st)
@@ -95,6 +102,7 @@
         (princ "Some of the tools listed above only work in a windowed\nenvironment. If run in a terminal-only session, they will fail.\n")
         0)
     (let ((tool nil) (extcmd nil) (no-prompt nil) (no-index nil)
+          (trust nil) (trust-set nil)
           (gui nil) (files nil) (rest args))
       (while rest
         (let ((arg (pop rest)))
@@ -108,6 +116,8 @@
             (unless rest (ngit--die "error: option '%s' requires a value" arg))
             (setq extcmd (pop rest)))
            ((equal arg "--no-extcmd") (setq extcmd nil))
+           ((equal arg "--trust-exit-code") (setq trust t trust-set t))
+           ((equal arg "--no-trust-exit-code") (setq trust nil trust-set t))
            ((equal arg "--no-prompt") (setq no-prompt t))
            ((equal arg "--prompt") (setq no-prompt nil))
            ((member arg '("-g" "--gui")) (setq gui t))
@@ -125,6 +135,7 @@
                        (ngit-config-get _repo "merge.tool")))
              (command (or extcmd
                           (and name (ngit-config-get _repo (concat "difftool." name ".cmd")))))
+             (trust (if trust-set trust (ngit-config-bool _repo "difftool.trustexitcode" nil)))
              (cwd (or ngit--invocation-directory default-directory))
              (local (and no-index (expand-file-name (car files) cwd)))
              (remote (and no-index (expand-file-name (cadr files) cwd))))
@@ -141,13 +152,15 @@
                 (let ((result (ngit-diff-helper--run
                                _repo command nil
                                (list (concat "LOCAL=" local) (concat "REMOTE=" remote)))))
-                  (unless (eq (car result) 0)
+                  (unless (car result)
                     (ngit--die "fatal: external diff died, stopping"))
                   (unless (string= (cdr result) "") (princ (cdr result)))
+                  (when (and trust (not (eq (car result) 0)))
+                    (ngit--die "fatal: external diff died, stopping at %s" (car files)))
                   1)))
           (when files
             (ngit--die "difftool path arguments are not supported yet"))
-          (ngit-difftool--worktree _repo command))))))
+          (ngit-difftool--worktree _repo command trust))))))
 
 (provide 'ngit-difftool)
 

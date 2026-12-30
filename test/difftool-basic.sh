@@ -14,18 +14,27 @@ printf new > new.txt
 ngit_status=$?
 "$GIT" difftool --no-prompt --no-index --tool=probe old.txt new.txt >git.out 2>git.err
 git_status=$?
-cmp ngit.out git.out
-cmp ngit.err git.err
-test "$ngit_status" -eq "$git_status"
-test "$ngit_status" -eq 1
+cmp ngit.out git.out || exit 1
+cmp ngit.err git.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 1 || exit 1
 "$NGIT" difftool --gui --no-prompt --no-index old.txt new.txt >ngit-gui.out 2>ngit-gui.err
 ngit_status=$?
 "$GIT" difftool --gui --no-prompt --no-index old.txt new.txt >git-gui.out 2>git-gui.err
 git_status=$?
-cmp ngit-gui.out git-gui.out
-cmp ngit-gui.err git-gui.err
-test "$ngit_status" -eq "$git_status"
-test "$ngit_status" -eq 1
+cmp ngit-gui.out git-gui.out || exit 1
+cmp ngit-gui.err git-gui.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 1 || exit 1
+"$GIT" config difftool.probe.cmd 'printf "tool\n"; exit 2'
+"$NGIT" difftool --no-prompt --no-index --trust-exit-code --tool=probe old.txt new.txt >ngit-trust.out 2>ngit-trust.err
+ngit_status=$?
+"$GIT" difftool --no-prompt --no-index --trust-exit-code --tool=probe old.txt new.txt >git-trust.out 2>git-trust.err
+git_status=$?
+cmp ngit-trust.out git-trust.out || exit 1
+cmp ngit-trust.err git-trust.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 128 || exit 1
 printf base > tracked.txt
 "$GIT" add tracked.txt
 printf work > tracked.txt
@@ -33,9 +42,9 @@ printf work > tracked.txt
 ngit_status=$?
 "$GIT" difftool --no-prompt --tool=probe >git-worktree.out 2>git-worktree.err
 git_status=$?
-cmp ngit-worktree.out git-worktree.out
-cmp ngit-worktree.err git-worktree.err
-test "$ngit_status" -eq "$git_status"
-test "$ngit_status" -eq 0
+cmp ngit-worktree.out git-worktree.out || exit 1
+cmp ngit-worktree.err git-worktree.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 0 || exit 1
 printf 'difftool basic: status=%s stdout=%s bytes stderr=%s bytes\n' \
   "$ngit_status" "$(wc -c <ngit.out)" "$(wc -c <ngit.err)"

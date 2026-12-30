@@ -44,6 +44,7 @@
 (defvar ngit-diff-helper--counter 0
   "External diffs run so far (GIT_DIFF_PATH_COUNTER).")
 (defvar ngit-diff-helper--results)
+(defvar ngit-diff-helper--direct-trust nil)
 (defvar ngit-diff-helper--texts (make-hash-table :test 'equal)
   "(CONVERSION PATH BIN) -> converted text.")
 (defvar ngit-diff-helper--text-bytes 0)
@@ -262,7 +263,9 @@ unmerged path.  With QUIET the output is dropped."
     (unless (or quiet direct-output (string= (cdr result) ""))
       (ngit-diff-helper--emit-output (cdr result)))
     (cond (direct-output
-           (unless (memq (car result) '(0 1))
+           (when (and ngit-diff-helper--direct-trust
+                      (not (eq (car result) 0)))
+             (unless (string= (cdr result) "") (princ (cdr result)))
              (ngit--die "fatal: external diff died, stopping at %s"
                         (decode-coding-string name 'utf-8)))
            (cdr result))
