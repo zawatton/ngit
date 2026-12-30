@@ -35,7 +35,8 @@
   (let ((missing (and (string-match
                        "ngit-sign: 1: exec: \\(.*\\): not found" status-text)
                       (match-string 1 status-text)))
-        (agent-missing (string-match-p "Couldn't load public key key::" status-text)))
+        (agent-missing (string-match-p
+                        "Couldn't load public key \\(?:key::\\)?ssh-" status-text)))
     (cond
      (missing
         (ngit-native-write-stderr
@@ -52,14 +53,15 @@
              (ngit-native-write-stderr
               "error: unable to sign the tag\nThe tag message has been left in .git/TAG_EDITMSG\n")
              (ngit--die-with 128 ""))
+            ((eq kind 'push)
+             (ngit-native-write-stderr
+              "fatal: failed to sign the push certificate\nfatal: the remote end hung up unexpectedly\n")
+             (ngit--die-with 128 ""))
             ((memq kind '(cherry-pick revert))
              (ngit--die-with 128 "error: failed to write commit object\nfatal: %s failed"
                              (symbol-name kind)))
             ((eq kind 'rebase)
              (ngit-native-write-stderr "error: failed to write commit object\n")
-             (when (and ngit-sign--rebase-line
-                        (fboundp 'ngit-rebase-reschedule-hint))
-               (ngit-rebase-reschedule-hint ngit-sign--rebase-line))
              (ngit--die-with 1 ""))
           (t (ngit--die-with 128 "fatal: failed to write commit object")))))
 
@@ -109,6 +111,8 @@ KEY overrides user.signingKey in REPO."
          (ssh (equal format "ssh"))
          (default-key (and ssh (null key) (ngit-sign--ssh-default-key repo)))
          (key (or key default-key))
+         (key (and key (if (and ssh (string-prefix-p "ssh-" key))
+                           (concat "key::" key) key)))
          (env (ngit-hook--env-apply process-environment
                                     (ngit-hook--repository-env repo)))
          (path (make-temp-file "ngit-sign-"))

@@ -3342,6 +3342,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               ((member a '("--signed" "--signed=yes" "--signed=true")) (setq signed t))
               ((equal a "--signed=if-asked") (setq signed 'if-asked))
               ((member a '("--no-signed" "--signed=no" "--signed=false")) (setq signed 'off))
+              ((string-prefix-p "--signed=" a)
+               (ngit--die-with 128 "fatal: bad signed argument: %s" (substring a 9)))
               ((equal a "--recurse-submodules")
                (unless args (ngit--option-missing "push" a))
                (setq recurse (pop args)))
