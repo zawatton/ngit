@@ -87,6 +87,33 @@
 
 (define-error 'ngit-receive-early-eof "eof before pack header was fully read")
 
+(defun ngit-receive--pack-complete-p (path)
+  "Whether PATH currently contains one complete, verified pack stream."
+  (condition-case nil
+      (progn (ngit-pack--scan path ngit-hash-name nil nil nil nil t) t)
+    (error nil)))
+
+(defun ngit-receive--poll-pack-input (fd timeout)
+  "Poll FD for pack input, waiting TIMEOUT milliseconds."
+  (let* ((memory (nl-ffi-memory-allocate 8))
+         (address (nl-ffi-memory-address memory))
+         (result -4))
+    (unwind-protect
+        (progn
+          (ptr-write-u32 address 0 fd)
+          ;; pollfd.events = POLLIN; revents starts clear.
+          (ptr-write-u32 address 4 1)
+          (while (= result -4)
+            (setq result (syscall-direct 7 address 1 timeout 0 0 0)))
+          (when (< result 0)
+            (ngit--die "fatal: cannot wait for received pack (errno %d)" (- result)))
+          result)
+      (nl-ffi-memory-release memory))))
+
+(defun ngit-receive--wait-pack-input (fd)
+  "Wait until FD has pack bytes available or reaches EOF."
+  (ngit-receive--poll-pack-input fd -1))
+
 (defun ngit-receive--copy-pack (path limit)
   "Write the pack on standard input to PATH and return its size."
   (let* ((owner (nl-ffi-memory-allocate 65536))
@@ -98,13 +125,21 @@
           (while (/= count 0)
             (setq count (ngit-native-fd-read 0 address 65536))
             (cond
-             ((= count -4))
+             ((memq count '(-4 -11))
+              (when (and (= count -11) (ngit-receive--pack-complete-p path))
+                (setq count 0))
+              (when (= count -11)
+                (unless (= 0 (ngit-receive--wait-pack-input 0))
+                  (setq count -4))))
              ((< count 0) (ngit--die "fatal: cannot read received pack (errno %d)" (- count)))
              ((> count 0)
               (setq total (+ total count))
               (when (and (> limit 0) (> total limit))
                 (ngit--die "fatal: pack exceeds maximum allowed size"))
-              (ngit-pack--write-pointer fd address count))))
+              (ngit-pack--write-pointer fd address count)
+              (when (and (= (ngit-receive--poll-pack-input 0 0) 0)
+                         (ngit-receive--pack-complete-p path))
+                (setq count 0)))))
           total)
       (when fd (ngit-native-fd-close fd))
       (nl-ffi-memory-release owner))))
