@@ -170,8 +170,12 @@
           (ngit-upload--pack conn repo wants haves t ofs tags filter plan progress))
       (ngit-upload--send conn "acknowledgments\n" band)
       (if haves
-          (dolist (oid (delete-dups (nreverse haves)))
-            (ngit-upload--send conn (concat "ACK " oid "\n") band))
+          (let ((common (make-hash-table :test 'equal)))
+            (dolist (oid (delete-dups (nreverse haves)))
+              (unless (gethash oid common)
+                (ngit-upload--send conn (concat "ACK " oid "\n") band))
+              (dolist (parent (ngit-commit-parents repo oid))
+                (puthash parent t common))))
         (ngit-upload--send conn "NAK\n" band))
       (ngit-transport-write conn "0000"))))
 
