@@ -963,9 +963,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
         (when (file-exists-p (expand-file-name "MERGE_HEAD" gitdir))
           (ngit--die "fatal: You are in the middle of a merge -- cannot amend."))
         (when (file-exists-p (expand-file-name "CHERRY_PICK_HEAD" gitdir))
-          (ngit--die "fatal: You are in the middle of a %s -- cannot amend."
-                     (if (file-directory-p (expand-file-name "rebase-merge" gitdir))
-                         "rebase" "cherry-pick")))))
+          (ngit--die "fatal: You are in the middle of a cherry-pick -- cannot amend."))))
     (when (and all only)
       (ngit--die "fatal: options '-o/--only' and '-a/--all' cannot be used together"))
     (when (and all include)
