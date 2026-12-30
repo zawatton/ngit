@@ -528,8 +528,13 @@ when the command fails before committing; return 2."
     (when (and rebase (member ngit-rebase-whitespace '("fix" "strip")))
       (setq next (ngit-rebase-whitespace-fix-tree repo base next)))
     (when (and rebase ngit-rebase-apply-backend)
-      (setq apply-fallback (ngit-rebase-apply-fallback-message repo base ours next))
-      (ngit-rebase-apply-whitespace-check repo hex apply-fallback))
+      (when (ngit-rebase-apply-whitespace-check repo hex nil)
+        (ngit--emit (format "Patch failed at %04d %s\n"
+                            (string-to-number (or (ngit-rebase-value repo "msgnum") "1"))
+                            subject))
+        (ngit-seq-conflict-hint repo action no-commit rebase)
+        (throw 'ngit-seq-pick-result 1))
+      (setq apply-fallback (ngit-rebase-apply-fallback-message repo base ours next)))
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
       (ngit--die-with
@@ -1360,9 +1365,15 @@ TODO is the list as it was before LINE was taken from it."
             (ngit-native-write-stderr
              (format ".git/rebase-apply/patch:%d: %s.\n%s\n"
                      (car err) (cadr err) (caddr err))))
-          (ngit-native-write-stderr
-           (format "warning: %d line%s adds whitespace errors.\n"
-                   count (if (= count 1) "" "s")))
+          (if (member mode '("error" "error-all"))
+              (progn
+                (ngit-native-write-stderr
+                 (format "error: %d line%s adds whitespace errors.\n"
+                         count (if (= count 1) "" "s")))
+                (ngit-native-write-stderr "error: could not build fake ancestor\n"))
+            (ngit-native-write-stderr
+             (format "warning: %d line%s adds whitespace errors.\n"
+                     count (if (= count 1) "" "s"))))
           (when (member mode '("fix" "strip"))
             (when fallback
               (dolist (err (nreverse errors))
@@ -1372,7 +1383,7 @@ TODO is the list as it was before LINE was taken from it."
               (ngit-native-write-stderr
                (format "warning: %d line%s applied after fixing whitespace errors.\n"
                        count (if (= count 1) "" "s"))))))
-        count))))
+        (and (> count 0) (member mode '("error" "error-all")))))))
 
 (defun ngit-rebase-tree-collect-objects (repo tree seen)
   (unless (gethash tree seen)
