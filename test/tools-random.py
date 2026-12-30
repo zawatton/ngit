@@ -58,6 +58,8 @@ def one_case(seed, case, ngit, root, home):
                    'printf "\\n"; exit %d' % tool_status)
     trust_config = bool(rng.randrange(2))
     trust_option = rng.choice([[], ["--trust-exit-code"], ["--no-trust-exit-code"]])
+    prompt_config = bool(rng.randrange(2))
+    prompt_option = rng.choice([[], ["--no-prompt"], ["--prompt"]])
     shutil.copytree(template, gitdir, copy_function=os.link)
     shutil.copytree(template, ngitdir, copy_function=os.link)
     for directory in (gitdir, ngitdir):
@@ -73,6 +75,8 @@ def one_case(seed, case, ngit, root, home):
             directory, env)
         run(["git", "config", "difftool.trustExitCode",
              "true" if trust_config else "false"], directory, env)
+        run(["git", "config", "difftool.prompt",
+             "true" if prompt_config else "false"], directory, env)
         if worktree_case:
             run(["git", "add", "--", left], directory, env)
             if left_data != right_data:
@@ -94,11 +98,11 @@ def one_case(seed, case, ngit, root, home):
     gui = bool(rng.randrange(2)) and mode <= 2
     if gui:
         option = [rng.choice(["--gui", "-g"])] + option
-    option += trust_option
+    option += trust_option + prompt_option
     if worktree_case:
-        args = ["difftool", "--no-prompt"] + option
+        args = ["difftool"] + option
     else:
-        args = ["difftool", "--no-index", "--no-prompt"] + option + ["--", left, right]
+        args = ["difftool", "--no-index"] + option + ["--", left, right]
     before_git, before_ngit = snapshot(gitdir), snapshot(ngitdir)
     want = run(["git"] + args, gitdir, env)
     got = run([ngit] + args, ngitdir, env)

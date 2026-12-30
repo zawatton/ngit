@@ -56,7 +56,28 @@
     (insert-file-contents-literally path)
     (buffer-string)))
 
-(defun ngit-difftool--worktree (repo command trust)
+(defun ngit-difftool--prompt (counter total path tool)
+  "Ask whether to launch TOOL for PATH, as diff.c's difftool prompt does."
+  (require 'ngit-diff-helper)
+  (princ (format "\nViewing (%d/%d): '%s'\nLaunch '%s' [Y/n]? "
+                 counter total path tool))
+  (let* ((owner (nl-ffi-memory-allocate 1))
+         (addr (nl-ffi-memory-address owner)) (answer nil) (done nil) (seen nil))
+    (unwind-protect
+        (while (not done)
+          (let ((n (ngit-native-fd-read 0 addr 1)))
+            (cond
+             ((<= n 0) (setq answer 'eof done t))
+             ((= (aref (ptr-read-bytes addr 1) 0) ?\n)
+              (unless seen (setq answer 'yes))
+              (setq done t))
+             ((memq (aref (ptr-read-bytes addr 1) 0) '(?n ?N))
+              (setq answer 'no done t))
+             (t (setq seen t answer 'yes)))))
+      (nl-ffi-memory-release owner))
+    answer))
+
+(defun ngit-difftool--worktree (repo command trust prompt tool)
   "Run configured COMMAND for each unstaged work-tree change in REPO."
   (require 'ngit-diff)
   (require 'ngit-diff-helper)
@@ -75,8 +96,19 @@
          (ngit-diff--queue-total (length changes)))
     (when (and refresh (ngit-config-bool repo "diff.autorefreshindex" t))
       (ngit-status--write-refresh repo refresh))
-    (dolist (change changes)
-      (princ (ngit-diff-helper-run-change repo (cons command nil) change nil t)))
+    (let ((counter 0))
+      (dolist (change changes)
+        (setq counter (1+ counter))
+        (let ((answer (if prompt
+                          (ngit-difftool--prompt counter (length changes)
+                                                  (decode-coding-string (aref change 0) 'utf-8)
+                                                  tool)
+                        'yes)))
+          (when (and (eq answer 'eof) trust)
+            (ngit--die "fatal: external diff died, stopping at %s"
+                       (decode-coding-string (aref change 0) 'utf-8)))
+          (when (eq answer 'yes)
+            (princ (ngit-diff-helper-run-change repo (cons command nil) change nil t))))))
     0))
 
 (defun ngit-cmd-difftool (_repo args)
@@ -101,7 +133,7 @@
             (princ "\n")))
         (princ "Some of the tools listed above only work in a windowed\nenvironment. If run in a terminal-only session, they will fail.\n")
         0)
-    (let ((tool nil) (extcmd nil) (no-prompt nil) (no-index nil)
+    (let ((tool nil) (extcmd nil) (no-prompt nil) (prompt-set nil) (no-index nil)
           (trust nil) (trust-set nil)
           (gui nil) (files nil) (rest args))
       (while rest
@@ -118,8 +150,8 @@
            ((equal arg "--no-extcmd") (setq extcmd nil))
            ((equal arg "--trust-exit-code") (setq trust t trust-set t))
            ((equal arg "--no-trust-exit-code") (setq trust nil trust-set t))
-           ((equal arg "--no-prompt") (setq no-prompt t))
-           ((equal arg "--prompt") (setq no-prompt nil))
+           ((equal arg "--no-prompt") (setq no-prompt t prompt-set t))
+           ((equal arg "--prompt") (setq no-prompt nil prompt-set t))
            ((member arg '("-g" "--gui")) (setq gui t))
            ((equal arg "--no-gui") (setq gui nil))
            ((equal arg "--no-index") (setq no-index t))
@@ -135,6 +167,8 @@
                        (ngit-config-get _repo "merge.tool")))
              (command (or extcmd
                           (and name (ngit-config-get _repo (concat "difftool." name ".cmd")))))
+             (prompt (if prompt-set (not no-prompt)
+                       (ngit-config-bool _repo "difftool.prompt" t)))
              (trust (if trust-set trust (ngit-config-bool _repo "difftool.trustexitcode" nil)))
              (cwd (or ngit--invocation-directory default-directory))
              (local (and no-index (expand-file-name (car files) cwd)))
@@ -148,19 +182,27 @@
                   (remote-data (ngit-difftool--file-bytes remote)))
               (if (string= local-data remote-data)
                   0
-                (require 'ngit-diff-helper)
-                (let ((result (ngit-diff-helper--run
-                               _repo command nil
-                               (list (concat "LOCAL=" local) (concat "REMOTE=" remote)))))
-                  (unless (car result)
-                    (ngit--die "fatal: external diff died, stopping"))
-                  (unless (string= (cdr result) "") (princ (cdr result)))
-                  (when (and trust (not (eq (car result) 0)))
-                    (ngit--die "fatal: external diff died, stopping at %s" (car files)))
-                  1)))
+                (let ((answer (if prompt
+                                  (ngit-difftool--prompt 1 1 (car files) (or extcmd name))
+                                'yes)))
+                  (if (not (eq answer 'yes))
+                      (progn
+                        (when (and trust (eq answer 'eof))
+                          (ngit--die "fatal: external diff died, stopping at %s" (car files)))
+                        1)
+                  (require 'ngit-diff-helper)
+                  (let ((result (ngit-diff-helper--run
+                                 _repo command nil
+                                 (list (concat "LOCAL=" local) (concat "REMOTE=" remote)))))
+                    (unless (car result)
+                      (ngit--die "fatal: external diff died, stopping"))
+                    (unless (string= (cdr result) "") (princ (cdr result)))
+                    (when (and trust (not (eq (car result) 0)))
+                      (ngit--die "fatal: external diff died, stopping at %s" (car files)))
+                    1)))))
           (when files
             (ngit--die "difftool path arguments are not supported yet"))
-          (ngit-difftool--worktree _repo command trust))))))
+          (ngit-difftool--worktree _repo command trust prompt (or extcmd name)))))))
 
 (provide 'ngit-difftool)
 

@@ -26,6 +26,21 @@ cmp ngit-gui.out git-gui.out || exit 1
 cmp ngit-gui.err git-gui.err || exit 1
 test "$ngit_status" -eq "$git_status" || exit 1
 test "$ngit_status" -eq 1 || exit 1
+printf 'y\n' | "$NGIT" difftool --no-index --tool=probe old.txt new.txt >ngit-yes.out 2>ngit-yes.err
+ngit_status=$?
+printf 'y\n' | "$GIT" difftool --no-index --tool=probe old.txt new.txt >git-yes.out 2>git-yes.err
+git_status=$?
+cmp ngit-yes.out git-yes.out || exit 1
+cmp ngit-yes.err git-yes.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+printf 'n\n' | "$NGIT" difftool --no-index --tool=probe old.txt new.txt >ngit-no.out 2>ngit-no.err
+ngit_status=$?
+printf 'n\n' | "$GIT" difftool --no-index --tool=probe old.txt new.txt >git-no.out 2>git-no.err
+git_status=$?
+cmp ngit-no.out git-no.out || exit 1
+cmp ngit-no.err git-no.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 1 || exit 1
 "$GIT" config difftool.probe.cmd 'printf "tool\n"; exit 2'
 "$NGIT" difftool --no-prompt --no-index --trust-exit-code --tool=probe old.txt new.txt >ngit-trust.out 2>ngit-trust.err
 ngit_status=$?
