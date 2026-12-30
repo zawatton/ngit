@@ -176,9 +176,10 @@
 
 (autoload 'ngit-write-tree--report-unmerged "ngit-write-tree")
 
-(defun ngit-seq-unmerged (repo action &optional no-commit)
+(defun ngit-seq-unmerged (repo action &optional no-commit refresh)
   (let ((unmerged (aref (ngit-read-index repo) 9)))
     (when unmerged
+      (when refresh (ngit-seq-refresh repo))
       (if no-commit
           (progn
             (ngit-write-tree--report-unmerged unmerged)
@@ -871,7 +872,7 @@ when the command fails before committing; return 2."
       (let* ((commits (ngit-seq-commits repo (nreverse revisions) (equal action "revert") action))
              (directory (or (cdr commits) (seq-some #'ngit-seq--range-arg-p revisions))))
         (unless commits (ngit--die-with 128 "error: empty commit set passed\nfatal: %s failed" action))
-        (unless directory (ngit-seq-unmerged repo action (plist-get opts :no-commit)))
+        (unless directory (ngit-seq-unmerged repo action (plist-get opts :no-commit) t))
         (when directory
           (when (file-exists-p (ngit--merge-file repo "sequencer"))
             (let ((now (if (string-prefix-p "revert" (or (ngit-seq-read repo "sequencer/todo") ""))
