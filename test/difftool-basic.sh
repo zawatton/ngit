@@ -15,6 +15,17 @@ git_status=$?
 cmp ngit.out git.out
 cmp ngit.err git.err
 test "$ngit_status" -eq "$git_status"
+test "$ngit_status" -eq 1
+printf base > tracked.txt
+"$GIT" add tracked.txt
+printf work > tracked.txt
+"$NGIT" difftool --no-prompt --tool=probe >ngit-worktree.out 2>ngit-worktree.err
+ngit_status=$?
+"$GIT" difftool --no-prompt --tool=probe >git-worktree.out 2>git-worktree.err
+git_status=$?
+cmp ngit-worktree.out git-worktree.out
+cmp ngit-worktree.err git-worktree.err
+test "$ngit_status" -eq "$git_status"
 test "$ngit_status" -eq 0
 printf 'difftool basic: status=%s stdout=%s bytes stderr=%s bytes\n' \
   "$ngit_status" "$(wc -c <ngit.out)" "$(wc -c <ngit.err)"

@@ -237,7 +237,7 @@ handed to the program as it is; a string names the file."
                    repo path mode (or data (ngit--diff-blob repo mode bin)))))
         (list t file (if worktree ngit-hash-null (ngit-hex bin)) (format "%06o" mode))))))
 
-(defun ngit-diff-helper-run-external (repo external name other sides metainfo &optional quiet)
+(defun ngit-diff-helper-run-external (repo external name other sides metainfo &optional quiet direct-output)
   "Run EXTERNAL, (COMMAND . TRUST), for NAME; return whether it found changes.
 OTHER is the new name of a renamed pair, described by METAINFO.  SIDES lists
 the arguments of `ngit-diff-helper--side' for both sides, or is nil for an
@@ -255,11 +255,18 @@ unmerged path.  With QUIET the output is dropped."
                  repo (car external)
                  (append (list name) args (and other (list other metainfo)))
                  (list (format "GIT_DIFF_PATH_COUNTER=%d" ngit-diff-helper--counter)
-                       (format "GIT_DIFF_PATH_TOTAL=%d" ngit-diff--queue-total)))))
+                       (format "GIT_DIFF_PATH_TOTAL=%d" ngit-diff--queue-total)
+                       (and direct-output (nth 0 args) (concat "LOCAL=" (nth 0 args)))
+                       (and direct-output (nth 3 args) (concat "REMOTE=" (nth 3 args)))))))
       (ngit-diff-helper--remove files))
-    (unless (or quiet (string= (cdr result) ""))
+    (unless (or quiet direct-output (string= (cdr result) ""))
       (ngit-diff-helper--emit-output (cdr result)))
-    (cond ((and (eq (car result) 0) (cdr external)) nil)
+    (cond (direct-output
+           (unless (memq (car result) '(0 1))
+             (ngit--die "fatal: external diff died, stopping at %s"
+                        (decode-coding-string name 'utf-8)))
+           (cdr result))
+          ((and (eq (car result) 0) (cdr external)) nil)
           ((eq (car result) 0) t)
           ((and (eq (car result) 1) (cdr external)) t)
           (t (ngit--die "fatal: external diff died, stopping at %s"
@@ -349,7 +356,7 @@ output to standard output, as the program itself would have."
          (ngit-diff--whitespace-visible-changes-p repo changes context))
         ((memq 'raw formats) (and changes t))))
 
-(defun ngit-diff-helper-run-change (repo external change &optional quiet)
+(defun ngit-diff-helper-run-change (repo external change &optional quiet direct-output)
   "Run EXTERNAL for CHANGE of REPO; return whether it found changes."
   (let* ((path (aref change 0)) (old-path (or (aref change 8) path))
          (old-mode (aref change 2)) (new-mode (aref change 4))
@@ -369,15 +376,15 @@ output to standard output, as the program itself would have."
                    (/= (logand old-mode #o170000) (logand new-mode #o170000)))
               ;; A type change is shown as a deletion and a creation.
               (let ((deleted (ngit-diff-helper-run-external
-                              repo external name nil (list old none) nil quiet)))
+                              repo external name nil (list old none) nil quiet direct-output)))
                 (or (ngit-diff-helper-run-external
-                     repo external name nil (list none new) nil quiet)
+                     repo external name nil (list none new) nil quiet direct-output)
                     deleted))
             (ngit-diff-helper-run-external
              repo external name (and renamed (ngit-diff--display path)) (list old new)
              (and renamed (ngit-diff-helper--metainfo repo change old-path path))
-             quiet))))
-    (ngit-diff-helper-record change found)
+             quiet direct-output))))
+    (unless direct-output (ngit-diff-helper-record change found))
     found))
 
 (defun ngit-diff-helper--metainfo (repo change old-path path)

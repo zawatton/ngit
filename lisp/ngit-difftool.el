@@ -50,6 +50,28 @@
     (insert-file-contents-literally path)
     (buffer-string)))
 
+(defun ngit-difftool--worktree (repo command)
+  "Run configured COMMAND for each unstaged work-tree change in REPO."
+  (require 'ngit-diff)
+  (require 'ngit-diff-helper)
+  (let* ((refresh nil)
+         (ngit-wt--strict-links t)
+         (ngit-wt--refresh-clean
+          (unless (equal (getenv "GIT_OPTIONAL_LOCKS") "0")
+            (lambda (source index entry position st)
+              (when (and (eq source repo) (aref entry 4) (null (aref entry 5))
+                         (not (ngit-index-size-changed-p index entry st)))
+                (let ((replacement (ngit-status--refresh-stat index entry st)))
+                  (when replacement (push (cons position replacement) refresh)))))))
+         (changes (ngit-wt-changes repo t nil nil nil (cons t nil)))
+         (ngit-diff-helper--counter 0)
+         (ngit-diff--queue-total (length changes)))
+    (when (and refresh (ngit-config-bool repo "diff.autorefreshindex" t))
+      (ngit-status--write-refresh repo refresh))
+    (dolist (change changes)
+      (princ (ngit-diff-helper-run-change repo (cons command nil) change nil t)))
+    0))
+
 (defun ngit-cmd-difftool (_repo args)
   "Handle `difftool' --tool-help and its two-file --no-index form in ARGS."
   (if (member "--tool-help" args)
@@ -82,29 +104,37 @@
            ((equal arg "--no-prompt") (setq no-prompt t))
            ((equal arg "--prompt") (setq no-prompt nil))
            ((equal arg "--no-index") (setq no-index t))
-           ((equal arg "--") (setq files (append files rest) rest nil))
+           ((equal arg "--") (setq files (append files (reverse rest)) rest nil))
            ((string-prefix-p "-" arg)
             (ngit--die "error: unknown option `%s'" arg))
            (t (push arg files)))))
       (setq files (nreverse files))
-      (unless (and no-index (= (length files) 2))
+      (unless (if no-index (= (length files) 2) (null files))
         (ngit--die "usage: git difftool [<options>] [<commit> [<commit>]] [--] [<path>...]"))
-      (let* ((name (or tool (ngit-config-get _repo "diff.tool")))
+      (let* ((name (or tool (ngit-config-get _repo "diff.tool")
+                       (ngit-config-get _repo "merge.tool")))
              (command (and name (ngit-config-get _repo (concat "difftool." name ".cmd"))))
              (cwd (or ngit--invocation-directory default-directory))
-             (local (expand-file-name (car files) cwd))
-             (remote (expand-file-name (cadr files) cwd)))
+             (local (and no-index (expand-file-name (car files) cwd)))
+             (remote (and no-index (expand-file-name (cadr files) cwd))))
         (unless command
           (ngit--die "No difftool configured. Set diff.tool or difftool.<tool>.cmd."))
-        (require 'ngit-diff-helper)
-        (let ((result (ngit-diff-helper--run
-                       _repo command nil
-                       (list (concat "LOCAL=" local) (concat "REMOTE=" remote)))))
-          (unless (eq (car result) 0)
-            (ngit--die "fatal: external diff died, stopping"))
-          (unless (string= (cdr result) "") (princ (cdr result)))
-          (if (string= (ngit-difftool--file-bytes local)
-                       (ngit-difftool--file-bytes remote)) 0 1))))))
+        (if no-index
+            (let ((local-data (ngit-difftool--file-bytes local))
+                  (remote-data (ngit-difftool--file-bytes remote)))
+              (if (string= local-data remote-data)
+                  0
+                (require 'ngit-diff-helper)
+                (let ((result (ngit-diff-helper--run
+                               _repo command nil
+                               (list (concat "LOCAL=" local) (concat "REMOTE=" remote)))))
+                  (unless (eq (car result) 0)
+                    (ngit--die "fatal: external diff died, stopping"))
+                  (unless (string= (cdr result) "") (princ (cdr result)))
+                  1)))
+          (when files
+            (ngit--die "difftool path arguments are not supported yet"))
+          (ngit-difftool--worktree _repo command))))))
 
 (provide 'ngit-difftool)
 

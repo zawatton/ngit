@@ -34,41 +34,58 @@ def snapshot(root):
 
 def one_case(seed, case, ngit, root, home):
     rng = random.Random((seed << 20) + case)
+    template = os.path.join(root, "template")
     gitdir = os.path.join(root, "git")
     ngitdir = os.path.join(root, "ngit")
-    os.mkdir(gitdir)
-    os.mkdir(ngitdir)
+    os.mkdir(template)
     env = dict(os.environ, HOME=home, GIT_CONFIG_GLOBAL="/dev/null",
                GIT_CONFIG_NOSYSTEM="1", LC_ALL="C", GIT_PAGER="cat",
-               PAGER="cat", GIT_TERMINAL_PROMPT="0")
-    for directory in (gitdir, ngitdir):
-        status, out, err = run(["git", "init", "-q"], directory, env)
-        if status:
-            return ("setup", status, out, err)
+               PAGER="cat", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     choices = ["old", "with space", "utf8-é", "same", "dash-name"]
     left, right = rng.sample(choices, 2)
     left_data = rng.choice([b"", b"a\n", b"old\x00bytes", b"snow \xe2\x98\x83\n"])
     right_data = left_data if rng.randrange(4) == 0 else rng.choice(
         [b"", b"b\n", b"new\x00bytes", b"new \xc3\xa9\n"])
+    with open(os.path.join(template, left), "wb") as stream:
+        stream.write(left_data)
+    with open(os.path.join(template, right), "wb") as stream:
+        stream.write(right_data)
+    worktree_case = bool(rng.randrange(2))
+    shutil.copytree(template, gitdir, copy_function=os.link)
+    shutil.copytree(template, ngitdir, copy_function=os.link)
     for directory in (gitdir, ngitdir):
-        with open(os.path.join(directory, left), "wb") as stream:
-            stream.write(left_data)
-        with open(os.path.join(directory, right), "wb") as stream:
-            stream.write(right_data)
+        status, out, err = run(["git", "init", "-q"], directory, env)
+        if status:
+            return ("setup", status, out, err)
         run(["git", "config", "diff.tool", "probe"], directory, env)
         run(["git", "config", "difftool.probe.cmd",
              'printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\\n"'],
             directory, env)
+        if worktree_case:
+            run(["git", "add", "--", left], directory, env)
+            if left_data != right_data:
+                os.unlink(os.path.join(directory, left))
+                with open(os.path.join(directory, left), "wb") as stream:
+                    stream.write(right_data)
+    if worktree_case:
+        shutil.copy2(os.path.join(gitdir, ".git", "index"),
+                     os.path.join(ngitdir, ".git", "index"))
     option = rng.choice([["--tool=probe"], ["--tool", "probe"], []])
-    args = ["difftool", "--no-index", "--no-prompt"] + option + ["--", left, right]
+    if worktree_case:
+        args = ["difftool", "--no-prompt"] + option
+    else:
+        args = ["difftool", "--no-index", "--no-prompt"] + option + ["--", left, right]
     before_git, before_ngit = snapshot(gitdir), snapshot(ngitdir)
     want = run(["git"] + args, gitdir, env)
     got = run([ngit] + args, ngitdir, env)
     after_git, after_ngit = snapshot(gitdir), snapshot(ngitdir)
     if (want != got or before_git != before_ngit or after_git != after_ngit
             or before_git != after_git or before_ngit != after_ngit):
-        return (args, want, got, before_git == after_git,
-                before_ngit == after_ngit)
+        changed = sorted(name for name in set(before_git) | set(after_git)
+                         if before_git.get(name) != after_git.get(name))
+        cross = sorted(name for name in set(before_git) | set(before_ngit)
+                       if before_git.get(name) != before_ngit.get(name))
+        return (args, want, got, changed, cross)
     return None
 
 
@@ -108,6 +125,8 @@ def worker(argv):
             print("seed %d case 0: %r" % (seed, bad))
             if not args.keep:
                 shutil.rmtree(case_root)
+            else:
+                print("kept", case_root)
         else:
             shutil.rmtree(case_root)
         shutil.rmtree(home)
