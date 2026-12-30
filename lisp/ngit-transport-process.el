@@ -15,6 +15,9 @@
 (when (and (fboundp 'ngit-windows-p) (ngit-windows-p))
   (require 'ngit-windows-process))
 
+(defvar ngit-transport--address-family nil
+  "The selected explicit SSH or Git transport address family, 4 or 6.")
+
 (defconst ngit-transport--sys-read 0)
 (defconst ngit-transport--sys-write 1)
 (defconst ngit-transport--sys-open 2)
@@ -95,6 +98,10 @@ GIT_TEST_PROTOCOL_VERSION, else 2; receive-pack never uses version 2."
 (defun ngit-transport--parse-url (url)
   "Return (KIND . FIELDS) for supported URL."
   (cond
+   ((string-prefix-p "ext::" url)
+    (list 'ext (substring url 5)))
+   ((string-prefix-p "fd::" url)
+    (list 'fd (substring url 4)))
    ((and (fboundp 'ngit-windows-p) (ngit-windows-p)
          (or (string-match-p "\\`[A-Za-z]:[/\\\\]" url)
              (string-prefix-p "\\\\" url)))
@@ -115,6 +122,13 @@ GIT_TEST_PROTOCOL_VERSION, else 2; receive-pack never uses version 2."
     (cons 'ssh (list (match-string 1 url) (match-string 2 url)
                      (match-string 3 url)
                      (ngit-transport--percent-decode (match-string 4 url)))))
+   ((string-prefix-p "git://" url)
+    (unless (string-match
+             "\\`git://\\(\\[[^]]+\\]\\|[^/:]+\\)\\(?::\\([0-9]+\\)\\)?\\(/.*\\)\\'"
+             url)
+      (ngit-transport--fail "fatal: invalid git URL: %s" url))
+    (cons 'git (list (match-string 1 url) (match-string 2 url)
+                     (ngit-transport--percent-decode (match-string 3 url)))))
    ((string-match "\\`[A-Za-z][A-Za-z0-9+.-]*://" url)
     (ngit-transport--fail
      "fatal: unable to find remote helper for '%s'"
@@ -159,7 +173,9 @@ GIT_TEST_PROTOCOL_VERSION, else 2; receive-pack never uses version 2."
          (git-ssh (getenv "GIT_SSH"))
          (dest (if user (concat user "@" host) host))
          (remote (concat service " " (ngit-transport--shell-quote path)))
-         (args (append (and port (list "-p" port))
+         (args (append (and ngit-transport--address-family
+                            (list (format "-%d" ngit-transport--address-family)))
+                       (and port (list "-p" port))
                        (and (> version 0)
                             (list "-o" "SendEnv=GIT_PROTOCOL"))
                        (list dest remote))))
@@ -344,11 +360,28 @@ REPORT-EXEC adds a close-on-exec pipe used for exact hook diagnostics."
       (prog1 (and (= got 4) (ptr-read-u32 address 0))
         (nl-ffi-memory-release owner)))))
 
+(defun ngit-transport--spawn-log (argv env cwd log)
+  "Run ARGV in CWD with ENV and redirect both outputs to LOG."
+  (ngit-transport--spawn
+   (append (list "/bin/sh" "-c" "out=$1; shift; exec \"$@\" >\"$out\" 2>&1"
+                 "ngit-child" log)
+           argv)
+   env cwd 'inherit t))
+
 (defun ngit-transport--errno-string (number)
   (or (cdr (assq number '((2 . "No such file or directory")
+                           (5 . "Input/output error")
                            (8 . "Exec format error")
                            (13 . "Permission denied")
-                           (20 . "Not a directory"))))
+                           (20 . "Not a directory")
+                           (21 . "Is a directory")
+                           (22 . "Invalid argument")
+                           (98 . "Address already in use")
+                           (99 . "Cannot assign requested address")
+                           (101 . "Network is unreachable")
+                           (110 . "Connection timed out")
+                           (111 . "Connection refused")
+                           (113 . "No route to host"))))
       (format "errno %d" number)))
 
 (defun ngit-transport-run-command (argv env cwd input &optional fallback inherit-stdout redirects)
@@ -414,7 +447,9 @@ that mode an exec failure returns nil after reporting its diagnostic."
             (member type (split-string allowed ":"))
           (let ((value (or (ngit-config-get repo (concat "protocol." type ".allow"))
                            (ngit-config-get repo "protocol.allow")
-                           (if (member type '("http" "https" "git" "ssh")) "always" "user"))))
+                           (cond ((member type '("http" "https" "git" "ssh")) "always")
+                                 ((equal type "ext") "never")
+                                 (t "user")))))
             (pcase (and (stringp value) (downcase value))
               ("always" t)
               ("never" nil)
@@ -427,8 +462,13 @@ that mode an exec failure returns nil after reporting its diagnostic."
 (defun ngit-transport--protocol (url)
   "Return the protocol name that URL is checked under."
   (cond ((string-match "\\`\\([A-Za-z][A-Za-z0-9+.-]*\\)://" url) (match-string 1 url))
-        ((eq (car (ngit-transport--parse-url url)) 'ssh) "ssh")
+        ((memq (car (ngit-transport--parse-url url)) '(ssh ext fd))
+         (symbol-name (car (ngit-transport--parse-url url))))
         (t "file")))
+
+(declare-function ngit-remote-ext-open "ngit-remote-ext" (template service environment &optional on-failure))
+(declare-function ngit-tr--connection-failed "ngit-transport" ())
+(declare-function ngit-remote-fd-open "ngit-remote-fd" (url))
 
 (defun ngit-transport-open (repo url service)
   "Open URL for SERVICE and return a binary transport connection."
@@ -436,29 +476,46 @@ that mode an exec failure returns nil after reporting its diagnostic."
     (ngit-transport--fail "fatal: unsupported Git service: %s" service))
   (let ((conn
          (if (string-match-p "\\`https?://" url)
-             (progn (require 'ngit-transport-http) (ngit-http-open repo url service))
-           (let* ((parsed (ngit-transport--parse-url url))
-                  (ssh (eq (car parsed) 'ssh))
-                  (version (ngit-transport-protocol-version repo service))
-                  (argv (if ssh
-                            (ngit-transport--ssh-command repo (cdr parsed) service version)
-                          (let* ((environment (getenv "GIT_WORK_TREE"))
-                                 (worktree
-                                  (and repo
-                                       (or (and environment (not (string= environment ""))
-                                                (expand-file-name environment))
-                                           (ngit--hook-worktree repo))))
-                                 (root (and worktree
-                                            (file-name-as-directory (file-truename worktree))))
-                                 (cwd (file-name-as-directory (file-truename default-directory))))
-                            ;; setup.c changes to the worktree only from inside it.
-                            ;; Keep that URL base local to this transport connection.
-                            (list (ngit-transport--executable service)
-                                  (expand-file-name (car (cdr parsed))
-                                                    (if (and root (string-prefix-p root cwd))
-                                                        root default-directory)))))))
-             (setcar argv (ngit-transport--executable (car argv)))
-             (ngit-transport--spawn argv (ngit-transport--env version))))))
+             (progn
+               (when (eq ngit-transport--address-family 6)
+                 (ngit-transport--fail "fatal: IPv6 HTTP transport is unsupported"))
+               (require 'ngit-transport-http)
+               (ngit-http-open repo url service))
+           (let ((parsed (ngit-transport--parse-url url))
+                 (version (ngit-transport-protocol-version repo service)))
+             (pcase (car parsed)
+               ('git
+                (require 'ngit-transport-git)
+                (ngit-git-transport-open parsed service version))
+               ('ext
+                (require 'ngit-remote-ext)
+                (let ((protocol (getenv "GIT_PROTOCOL"))
+                      (process-environment (ngit-transport--env 0)))
+                  (setenv "GIT_PROTOCOL" protocol)
+                  (ngit-remote-ext-open (cadr parsed) service process-environment
+                                        #'ngit-tr--connection-failed)))
+               ('fd
+                (require 'ngit-remote-fd)
+                (ngit-remote-fd-open (cadr parsed)))
+               (_
+                (let ((argv
+                       (if (eq (car parsed) 'ssh)
+                           (ngit-transport--ssh-command repo (cdr parsed) service version)
+                         (let* ((environment (getenv "GIT_WORK_TREE"))
+                                (worktree
+                                 (and repo
+                                      (or (and environment (not (string= environment ""))
+                                               (expand-file-name environment))
+                                          (ngit--hook-worktree repo))))
+                                (root (and worktree (file-name-as-directory (file-truename worktree))))
+                                (cwd (file-name-as-directory (file-truename default-directory))))
+                           ;; setup.c changes to the worktree only from inside it.
+                           ;; Keep that URL base local to this transport connection.
+                           (list service (expand-file-name (cadr parsed)
+                                                           (if (and root (string-prefix-p root cwd))
+                                                               root default-directory)))))))
+                  (setcar argv (ngit-transport--executable (car argv)))
+                  (ngit-transport--spawn argv (ngit-transport--env version)))))))))
     ;; Slots 6 and 7 belong to HTTP / subprocess status; 8 holds v2 caps.
     (vconcat conn (make-vector (max 0 (- 9 (length conn))) nil))))
 
@@ -488,9 +545,12 @@ that mode an exec failure returns nil after reporting its diagnostic."
           done)
       (nl-ffi-memory-release owner)))))
 
-(defun ngit-transport-read (conn count)
+(defvar ngit-transport-read-timeout nil)
+(define-error 'ngit-transport-read-timed-out "Transport read timed out")
+
+(defun ngit-transport-read (conn count &optional allow-truncated-eof)
   "Read exactly COUNT bytes from CONN, or nil at clean EOF.
-An EOF after a partial result is a truncated Git stream and signals an error."
+An EOF after a partial result signals an error unless ALLOW-TRUNCATED-EOF."
   (unless (and (ngit-transport--conn-p conn) (integerp count) (>= count 0))
     (signal 'wrong-type-argument (list 'ngit-transport-read conn count)))
   (when (and (fboundp 'ngit-http-p) (ngit-http-p conn)) (ngit-http-ready conn))
@@ -505,23 +565,30 @@ An EOF after a partial result is a truncated Git stream and signals an error."
               (while (and (< done count) (not eof))
                 (let ((rc (ngit-native-fd-read (aref conn 3) (+ addr done) (- count done))))
                   (cond ((< rc 0)
-                         (unless (= rc -4)
-                           (ngit-transport--fail "fatal: transport read failed (errno %d)" (- rc))))
+                         (cond
+                          ((= rc -4) nil)
+                          ((and (= rc -11) ngit-transport-read-timeout)
+                           (signal 'ngit-transport-read-timed-out nil))
+                          ((and (= rc -104) (boundp 'ngit-tr--shallow-exclude)
+                                ngit-tr--shallow-exclude)
+                           (ngit-transport--fail "fatal: read error: Connection reset by peer"))
+                          (t (ngit-transport--fail "fatal: transport read failed (errno %d)" (- rc)))))
                         ((= rc 0) (setq eof t) (aset conn 5 t))
                         (t (setq done (+ done rc))))))
               (cond ((= done count) (ptr-read-bytes addr count))
-                    ((= done 0) nil)
+                    ((or (= done 0) allow-truncated-eof) nil)
                     (t (ngit-transport--fail
                         "fatal: unexpected EOF in Git transport (%d of %d bytes)"
                         done count))))
           (nl-ffi-memory-release owner)))))))
 
-(defun ngit-transport-send-file (conn path)
-  "Stream PATH to CONN without constructing one whole-file Lisp string."
-  (let ((size (ngit-native-file-size path)) (offset 0) (chunk (* 64 1024)))
+(defun ngit-transport-send-file (conn path &optional wrap chunk-size)
+  "Stream PATH to CONN in chunks of at most CHUNK-SIZE bytes.
+If WRAP is supplied, apply it to each chunk before writing."
+  (let ((size (ngit-native-file-size path)) (offset 0) (chunk (or chunk-size (* 64 1024))))
     (while (< offset size)
       (let ((bytes (ngit-native-read-bytes path offset (min chunk (- size offset)))))
-        (ngit-transport-write conn bytes)
+        (ngit-transport-write conn (if wrap (funcall wrap bytes) bytes))
         (setq offset (+ offset (length bytes)))))
     offset))
 
@@ -564,13 +631,17 @@ An EOF after a partial result is a truncated Git stream and signals an error."
   "Close CONN's input side."
   (unless (ngit-transport--conn-p conn)
     (signal 'wrong-type-argument (list 'ngit-transport-finish-write conn)))
+  (if (and (> (length conn) 10) (eq (aref conn 10) 'socket))
+      (when (>= (aref conn 2) 0)
+        (syscall-direct 48 (aref conn 2) 1 0 0 0 0)
+        (aset conn 2 -1))
   (if (and (fboundp 'ngit-win-process-p) (ngit-win-process-p conn))
       (ngit-win-process-finish-write conn)
   (when (and (not (and (fboundp 'ngit-http-p) (ngit-http-p conn)))
              (>= (aref conn 2) 0))
     (ngit-native-fd-close (aref conn 2))
     (aset conn 2 -1)))
-  nil)
+  nil))
 
 (defun ngit-transport--wait (conn options)
   (ngit-native--with-memory (owner 4)
@@ -593,6 +664,14 @@ An EOF after a partial result is a truncated Git stream and signals an error."
   "Close CONN, let the server finish its work, reap it and return status."
   (unless (ngit-transport--conn-p conn)
     (signal 'wrong-type-argument (list 'ngit-transport-close conn)))
+  (if (and (> (length conn) 10) (memq (aref conn 10) '(socket fd)))
+      (or (aref conn 4)
+          (progn
+            (ngit-transport-finish-write conn)
+            (when (>= (aref conn 3) 0)
+              (ngit-native-fd-close (aref conn 3))
+              (aset conn 3 -1))
+            (aset conn 4 0)))
   (if (and (fboundp 'ngit-win-process-p) (ngit-win-process-p conn))
       (ngit-win-process-close conn)
   (if (and (fboundp 'ngit-http-p) (ngit-http-p conn)) (ngit-http-close conn)
@@ -605,7 +684,38 @@ An EOF after a partial result is a truncated Git stream and signals an error."
         (let ((raw (ngit-transport--wait conn 0)))
           (when (and (> (length conn) 7) (/= (logand raw #x7f) 0))
             (aset conn 7 (logand raw #x7f)))
-          (aset conn 4 (ngit-transport--status raw))))))))
+          (aset conn 4 (ngit-transport--status raw)))))))))
+
+(defun ngit-transport--parallel-clients (tasks jobs start finish)
+  "Run at most JOBS logged clients. Call FINISH with status and log in task order.
+START receives a task and a log path and returns a pipe-free connection or status."
+  (let ((directory (make-temp-file "ngit-fetch-" t))
+        (serial 0) active ordered)
+    (unwind-protect
+        (while (or tasks ordered)
+          (while (and tasks (< (length active) jobs))
+            (let* ((task (pop tasks))
+                   (log (expand-file-name (number-to-string serial) directory))
+                   (conn (funcall start task log))
+                   (entry (vector task log (and (vectorp conn) conn)
+                                  (and (integerp conn) conn))))
+              (setq serial (1+ serial))
+              (when (vectorp conn) (push entry active))
+              (setq ordered (nconc ordered (list entry)))))
+          (dolist (entry active)
+            (let* ((conn (aref entry 2)) (raw (ngit-transport--wait conn 1)))
+              (when raw
+                (aset entry 3 (ngit-transport--status raw))
+                (setq active (delq entry active)))))
+          (while (and ordered (aref (car ordered) 3))
+            (let ((entry (pop ordered)))
+              (funcall finish (aref entry 0) (aref entry 3)
+                       (and (file-exists-p (aref entry 1)) (ngit--read-file (aref entry 1))))))
+          (when (and active (or (null tasks) (>= (length active) jobs)))
+            (ngit-native-check-interrupt nil nil 10)))
+      (dolist (entry active)
+        (ngit-transport-abort (aref entry 2)))
+      (ngit-delete-directory directory t))))
 
 (defun ngit-transport-tty-p ()
   "Return non-nil when stderr is attached to a terminal."
@@ -613,13 +723,15 @@ An EOF after a partial result is a truncated Git stream and signals an error."
 
 (defun ngit-transport-abort (conn)
   "Terminate a rejected transport before closing its pipes, as Git does."
+  (if (and (> (length conn) 10) (eq (aref conn 10) 'socket))
+      (ngit-transport-close conn)
   (if (and (fboundp 'ngit-win-process-p) (ngit-win-process-p conn))
       (ngit-win-process-close conn t)
     (progn
   (unless (aref conn 4)
     (syscall-direct ngit-transport--sys-kill (aref conn 1)
                     ngit-transport--sigterm 0 0 0 0))
-  (ngit-transport-close conn))))
+  (ngit-transport-close conn)))))
 
 (defvar ngit-transport-junk-fd nil
   "Pipe that tells the supervising process what an interrupted clone leaves.")

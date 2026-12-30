@@ -376,7 +376,9 @@
         (when (and (equal (car (last names)) "default")
                    (not (ngit-config-get-all repo "remotes.default")))
           (setq names (append (butlast names) '("--all"))))
-        (ngit-cmd-fetch repo (append (and flag (list flag)) (and verbose '("-v")) '("--multiple") names))))))))
+        (condition-case failure
+            (ngit-cmd-fetch repo (append (and flag (list flag)) (and verbose '("-v")) '("--multiple") names))
+          (ngit-fatal (ngit--die-with 1 "%s" (cadr failure))))))))))
 
 (provide 'ngit-remote-inspect)
 ;;; ngit-remote-inspect.el ends here

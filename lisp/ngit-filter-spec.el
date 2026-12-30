@@ -4,6 +4,7 @@
 ;; which objects it keeps.  The client, the server and rev-list share it.
 
 (require 'ngit-pack)
+(require 'ngit-match)
 
 (defconst ngit-filter-spec--reserved "~`!@#$^&*()[]{}\\;'\",<>?"
   "Characters Git refuses unescaped in a combine: sub-filter.")
@@ -111,7 +112,77 @@ out in bytes, and repeated options become one combine: spec."
                     (when (and depth (or (null most) (> depth most)))
                       (setq most depth))))))))
 
-(defun ngit-filter-spec--keep-p (spec type size depth)
+(defun ngit-filter-spec--sparse-specs (spec)
+  "Return all sparse:oid subfilters in SPEC."
+  (pcase (car spec)
+    ('sparse (list spec))
+    ('combine (apply #'append (mapcar #'ngit-filter-spec--sparse-specs (cdr spec))))
+    (_ nil)))
+
+(defun ngit-filter-spec--sparse-match-p (patterns path)
+  "Whether sparse PATTERNS include PATH."
+  (let ((included nil))
+    (dolist (raw patterns)
+      (let* ((line (string-remove-suffix "\r" raw))
+             (exclude (string-prefix-p "!" line))
+             (pattern (if exclude (substring line 1) line))
+             (anchored (string-prefix-p "/" pattern))
+             (directory (string-suffix-p "/" pattern))
+             (pattern (string-remove-prefix "/" (string-remove-suffix "/" pattern)))
+             (basename (file-name-nondirectory path))
+             (match (and (not (string-empty-p pattern))
+                         (or (and directory
+                                  (or (equal path pattern)
+                                      (string-prefix-p (concat pattern "/") path)))
+                             (ngit-wildmatch pattern (if (and (not anchored)
+                                                               (not (string-match-p "/" pattern)))
+                                                          basename path)
+                                             t nil)))))
+        (when match (setq included (not exclude)))))
+    included))
+
+(defun ngit-filter-spec--sparse-patterns (repo name)
+  "Return the sparse-checkout patterns stored in NAME in REPO."
+  (let* ((hex (if (ngit-hex-p name ngit-hash-hex) (downcase name)
+                (ngit--die "fatal: invalid sparse filter object '%s'" name)))
+         (object (and (ngit-object-exists-p repo (ngit-unhex hex))
+                      (ngit-read-object repo (ngit-unhex hex)))))
+    (unless object (ngit--die "fatal: sparse filter object '%s' is missing" name))
+    (unless (eq (car object) 'blob)
+      (ngit--die "fatal: sparse filter object '%s' is not a blob" name))
+    (split-string (decode-coding-string (cdr object) 'utf-8-unix) "\n" nil)))
+
+(defun ngit-filter-spec--sparse-kept (repo objects provided spec)
+  "Return a set of objects kept by sparse SPEC over OBJECTS and PROVIDED."
+  (let* ((patterns (ngit-filter-spec--sparse-patterns repo (cadr spec)))
+         (kept (make-hash-table :test 'equal))
+         (visited (make-hash-table :test 'equal)))
+    ;; The client needs the pattern blob to evaluate the promised object set.
+    (puthash (cadr spec) t kept)
+    (letrec ((walk-tree
+              (lambda (tree prefix)
+                (unless (gethash (cons tree prefix) visited)
+                  (puthash (cons tree prefix) t visited)
+                  (puthash tree t kept)
+                  (let ((obj (ngit-read-object repo (ngit-unhex tree))))
+                    (when (eq (car obj) 'tree)
+                      (dolist (entry (ngit-parse-tree (cdr obj)))
+                        (let* ((mode (car entry)) (path (concat prefix (cadr entry)))
+                               (oid (ngit-hex (nth 2 entry))))
+                          (if (equal mode "40000")
+                              (funcall walk-tree oid (concat path "/"))
+                            (when (ngit-filter-spec--sparse-match-p patterns path)
+                              (puthash oid t kept)))))))))))
+      (dolist (oid (append objects provided))
+        (when (and oid (ngit-object-exists-p repo (ngit-unhex oid)))
+          (let* ((obj (ngit-read-object repo (ngit-unhex oid)))
+                 (tree (cond ((eq (car obj) 'tree) oid)
+                             ((eq (car obj) 'commit)
+                              (ngit-header (ngit-parse-commit (cdr obj)) "tree")))))
+            (when tree (funcall walk-tree tree ""))))))
+    kept))
+
+(defun ngit-filter-spec--keep-p (spec type size depth &optional sparse-sets oid path)
   "Non-nil when SPEC keeps an object of TYPE, SIZE bytes, at tree DEPTH.
 SIZE is a function, called only when a limit needs it."
   (pcase (car spec)
@@ -120,7 +191,13 @@ SIZE is a function, called only when a limit needs it."
                      (let ((bytes (funcall size))) (and bytes (< bytes (cadr spec))))))
     ('tree (or (memq type '(commit tag)) (< depth (cadr spec))))
     ('type (eq type (cadr spec)))
-    ('combine (seq-every-p (lambda (sub) (ngit-filter-spec--keep-p sub type size depth))
+    ('sparse
+     (or (memq type '(commit tag tree))
+         (let ((set (and sparse-sets (gethash (cadr spec) sparse-sets))))
+           (and set (if (hash-table-p set) (gethash oid set)
+                      (and path (ngit-filter-spec--sparse-match-p set path)))))))
+    ('combine (seq-every-p (lambda (sub)
+                             (ngit-filter-spec--keep-p sub type size depth sparse-sets oid path))
                            (cdr spec)))))
 
 (defun ngit-filter-spec--depths (repo objects provided)
@@ -151,8 +228,14 @@ PROVIDED objects, named by the request, are always kept.  TYPES, when
 given, maps names to types so that missing objects can be judged."
   (let ((depths (and (ngit-filter-spec-depth spec)
                      (ngit-filter-spec--depths repo objects provided)))
+        (sparse-sets (make-hash-table :test 'equal))
         (named (make-hash-table :test 'equal))
         kept omitted)
+    (dolist (sparse (ngit-filter-spec--sparse-specs spec))
+      (unless (gethash (cadr sparse) sparse-sets)
+        (puthash (cadr sparse)
+                 (ngit-filter-spec--sparse-kept repo objects provided sparse)
+                 sparse-sets)))
     (dolist (oid provided) (puthash oid t named))
     (dolist (oid objects)
       (let (object)
@@ -164,7 +247,7 @@ given, maps names to types so that missing objects can be judged."
           (if (or (gethash oid named)
                   (ngit-filter-spec--keep-p
                    spec type (lambda () (let ((o (funcall load))) (and o (length (cdr o)))))
-                   (if depths (gethash oid depths 0) 0)))
+                   (if depths (gethash oid depths 0) 0) sparse-sets oid))
               (push oid kept)
             (push oid omitted)))))
     (cons (nreverse kept) (nreverse omitted))))

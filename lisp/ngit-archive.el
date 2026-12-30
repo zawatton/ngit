@@ -29,6 +29,7 @@
 (defvar ngit--rv-repo)
 (defvar ngit--commit-table)
 (defvar ngit-archive--remote nil)
+(defvar ngit-archive--diagnostic #'ngit-native-write-stderr)
 
 (defconst ngit-archive--usage
   "usage: git archive [<options>] <tree-ish> [<path>...]
@@ -104,11 +105,36 @@
       (vector (concat prefix (ngit-refname-bytes (file-name-nondirectory value)))
               (if (= 0 (logand mode #o100)) #o100644 #o100755) path nil))))
 
-(defun ngit-archive--options (args)
+(defconst ngit-archive--long-options
+  '("format" "prefix" "add-file" "add-virtual-file" "output" "mtime" "remote" "exec"
+    "list" "verbose" "worktree-attributes" "no-format" "no-prefix" "no-output"
+    "no-exec" "no-remote" "no-list" "no-verbose" "no-worktree-attributes"
+    "no-add-file" "no-add-virtual-file"))
+
+(defun ngit-archive--expand-remote-option (arg help-output)
+  (if (not (string-prefix-p "--" arg))
+      arg
+    (let* ((separator (string-search "=" arg))
+           (name (substring arg 2 separator))
+           (matches (unless (member name ngit-archive--long-options)
+                      (seq-filter (lambda (option) (string-prefix-p name option))
+                                  ngit-archive--long-options))))
+      (when (cdr matches)
+        (let ((choices (last matches 2)))
+          (funcall ngit-archive--diagnostic
+                   (format "error: ambiguous option: %s (could be --%s or --%s)\n"
+                           name (car choices) (cadr choices))))
+        (funcall help-output ngit-archive--usage)
+        (ngit--die-with 129 ""))
+      (if matches (concat "--" (car matches) (and separator (substring arg separator))) arg))))
+
+(defun ngit-archive--options (args &optional help-output)
   "Parse ARGS, also preserving the options forwarded to the remote service."
   (let (result extras forwarded rest stop)
     (while args
       (let ((arg (pop args)))
+        (when (and help-output (not stop) (not (equal arg "--")))
+          (setq arg (ngit-archive--expand-remote-option arg help-output)))
         (cond
          ((or stop (equal arg "-") (not (string-prefix-p "-" arg))) (push arg rest))
          ((equal arg "--") (push arg forwarded) (setq stop t))
@@ -133,7 +159,9 @@
                              (and equal (substring arg (1+ equal))))))
                  (value (or joined (pop args))))
             (unless value
-              (ngit--die-with 129 "error: option `%s' requires a value\n%s" arg ngit-archive--usage))
+              (if help-output
+                  (ngit--die-with 129 "error: option `%s' requires a value" key)
+                (ngit--die-with 129 "error: option `%s' requires a value\n%s" arg ngit-archive--usage)))
             (unless (member key '("output" "remote" "exec"))
               (push (concat "--" key "=" value) forwarded))
             (if (member key '("add-file" "add-virtual-file"))
@@ -142,10 +170,13 @@
          ((member arg '("--no-add-file" "--no-add-virtual-file"))
           (push arg forwarded) (setq extras nil))
          ((equal arg "-h")
-          (ngit--emit ngit-archive--usage)
+          (funcall (or help-output #'ngit--emit) ngit-archive--usage)
           (setq result (plist-put result :help t))
           (setq args nil))
-         (t (ngit--die-with 129 "error: unknown option `%s'\n%s" (string-remove-prefix "--" arg)
+         (t (ngit--die-with 129 "%s\n%s"
+                            (if (and help-output (= (length arg) 2))
+                                (format "error: unknown switch `%c'" (aref arg 1))
+                              (format "error: unknown option `%s'" (string-remove-prefix "--" arg)))
                             ngit-archive--usage)))))
     (setq result (plist-put result :args (nreverse rest)))
     (setq result (plist-put result :forward (append (nreverse forwarded) (plist-get result :args))))
@@ -313,7 +344,7 @@
             (ngit-pathspec-attr-stack-reader attr-reader))
         (cl-labels ((put (path mode oid data &optional extra)
                       (when (and verbose (not extra))
-                        (ngit-native-write-stderr (concat path "\n")))
+                        (funcall ngit-archive--diagnostic (concat path "\n")))
                       (funcall write path mode oid data)))
           (when (string-suffix-p "/" prefix)
             (put (concat (string-trim-right prefix "/+") "/") #o40000 (ngit-hex root-oid) nil))
@@ -372,12 +403,15 @@
          (backend (cdr (assoc format formats)))
          (level (or (plist-get options :level) -1))
          (prefix (ngit-refname-bytes (or (plist-get options :prefix) "")))
-         (extras (mapcar (lambda (extra) (apply #'ngit-archive--extra extra)) (plist-get options :extras))))
+         (extras (let ((requested (plist-get options :extras)))
+                   (when (and ngit-archive--remote requested)
+                     (ngit--die "fatal: options '--add-file' and '--remote' cannot be used together"))
+                   (mapcar (lambda (extra) (apply #'ngit-archive--extra extra)) requested))))
     (cond
      ((plist-get options :list)
       (dolist (entry formats) (funcall write (concat (car entry) "\n"))) 0)
      ((not args)
-      (ngit-native-write-stderr ngit-archive--usage) 129)
+      (funcall ngit-archive--diagnostic ngit-archive--usage) 129)
      (t
       (unless repo (ngit--die "fatal: not a git repository (or any of the parent directories): .git"))
       (unless backend (ngit--die "fatal: Unknown archive format '%s'" format))
@@ -388,10 +422,12 @@
         (ngit--die "fatal: deflateInit2: stream consistency error (no message)"))
       (let* ((rev (car args))
              (remote-base (and ngit-archive--remote (car (split-string rev ":"))))
-             (hex (and (or (not remote-base)
-                           (ngit-config-bool repo "uploadarchive.allowunreachable" nil)
-                           (ngit-resolve-ref repo remote-base))
-                       (ngit-rev-try repo rev)))
+             (hex (progn
+                    (when (and remote-base
+                               (not (ngit-config-bool repo "uploadarchive.allowunreachable" nil))
+                               (not (car (ngit-dwim-ref repo remote-base))))
+                      (ngit--die "fatal: no such ref: %s" remote-base))
+                    (ngit-rev-try repo rev)))
              (commit (and hex (ngit-rev-lookup-commit repo hex t)))
              (tree (and hex (ngit-rev-lookup-tree repo hex)))
              (cwd (ngit-paths-prefix repo))

@@ -21,7 +21,7 @@
         (when (and (string-prefix-p "remote." key)
                    (string-match "\\`remote\\.\\(.+\\)\\.\\(promisor\\|partialclonefilter\\)\\'" key))
           (let ((name (match-string 1 key)))
-            (when (and (not (member name names))
+            (when (and (not (string-prefix-p "/" name)) (not (member name names))
                        (or (equal (match-string 2 key) "partialclonefilter")
                            (ngit-config-bool repo key nil)))
               (push name names))))))
@@ -152,6 +152,14 @@ One of these may be missing: the promisor remote can send it again."
   "Return the settings that make REMOTE a promisor remote filtered by SPEC."
   (list (cons (concat "remote." remote ".promisor") "true")
         (cons (concat "remote." remote ".partialclonefilter") spec)))
+
+(defun ngit-promisor-warn-invalid-name (repo remote)
+  "Warn about configured promisor REMOTE if its name is an absolute path."
+  (when (string-prefix-p "/" remote)
+    (dolist (key '("promisor" "partialclonefilter"))
+      (when (ngit-config-get repo (concat "remote." remote "." key))
+        (ngit-native-write-stderr
+         (format "warning: promisor remote name cannot begin with '/': %s\n" remote))))))
 
 (defun ngit-promisor-sought (refs)
   "Return the text of a .promisor file for the sought REFS, (NAME . OID)."

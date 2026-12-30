@@ -36,8 +36,12 @@
 (declare-function ngit-sparse-clone "ngit-sparse-cmd")
 
 (defvar ngit-tr--action "fetch")
+(defvar ngit-tr--stdin-only nil)
+(defvar ngit-cli--unexpanded-option-args)
 (defvar ngit-tr--upload-program nil)
 (defvar ngit-tr--pulling nil)
+(defvar ngit-tr--pull-rebasing nil "Whether the fetch belongs to a rebasing pull.")
+(defvar ngit-tr--pull-fork nil "Where a rebasing pull's branch forked from its upstream.")
 (defvar ngit-tr--pull-names nil
   "While pulling, (REMOTE . REFSPECS) as the command line named them.")
 (defconst ngit-tr--main-file
@@ -80,7 +84,8 @@
          (version (ngit-transport-protocol-version repo service))
          (conn
           (cond
-           ((or (ngit-windows-p) (null parsed) (and (not program) (not native)))
+           ((or (ngit-windows-p) (null parsed) (memq (car parsed) '(git ext fd))
+                (and (not program) (not native)))
             (ngit-transport-open repo url service))
            ((eq (car parsed) 'ssh)
             (if program
@@ -91,7 +96,8 @@
            (t
             (let* ((path (cadr parsed))
                    (argv (if program
-                             (list "/bin/sh" "-c" (concat program " \"$1\"") service path)
+                             (let ((command (concat program " " (ngit-transport--shell-quote path))))
+                               (list "/bin/sh" "-c" command command))
                            (ngit-tr--service-command native path))))
               (let ((env (ngit-transport--env version))
                     (directory (ngit-tr--local-directory repo)))
@@ -123,12 +129,24 @@
 (defvar ngit-init--branch-hint)
 (defvar ngit-tr--clone nil)
 (defvar ngit-tr--fetch-progress nil)
+(defvar ngit-tr--fetch-pack-rpc nil)
+(defvar ngit-tr--fetch-pack-trace nil)
+(defvar ngit-tr--thin-pack t)
+(defvar ngit-tr--keep-received-pack nil)
+(defvar ngit-tr--fetch-keep nil)
+(defvar ngit-tr--uri-protocols nil)
+(declare-function ngit-pack-uris-install "ngit-pack-uris" (repo entries))
+(defvar ngit-tr--receive-pack-installer nil)
+(defvar ngit-tr--kept-pack nil)
 (defvar ngit-tr--server-options nil)
 (defvar ngit-tr--depth nil)
 (defvar ngit-tr--depth-relative nil)
 (defvar ngit-tr--shallow-since nil)
 (defvar ngit-tr--shallow-exclude nil)
 (defvar ngit-tr--shallow-oids nil)
+(defvar ngit-tr--update-shallow nil)
+(defvar ngit-tr--negotiation-tips nil)
+(defvar ngit-tr--negotiate-only nil)
 (defvar ngit-tr--filter nil "Object filter to request, or nil.")
 (defvar ngit-tr--filter-option nil
   "What fetch was told about filtering: a spec, `none' or nil.")
@@ -148,6 +166,7 @@
 (declare-function ngit-clone-bundle-open "ngit-clone-bundle" (path url))
 (declare-function ngit-clone-bundle-advertise "ngit-clone-bundle" (conn))
 (declare-function ngit-clone-bundle-receive "ngit-clone-bundle" (repo conn wants &optional check))
+(declare-function ngit-clone-bundle-bootstrap "ngit-clone-bundle" (repo uri &optional refresh))
 
 (defun ngit-tr--open-bundle (repo url)
   "Return a connection when URL is a local bundle file, else nil."
@@ -163,6 +182,8 @@
   (let ((parsed (and (not (ngit-windows-p))
                      (not ngit-tr--upload-program)
                      (not ngit-tr--server-options)
+                     (not ngit-tr--negotiate-only)
+                     (not ngit-tr--receive-pack-installer)
                      (not ngit-tr--pull-rebase-mode)
                      (>= (ngit-transport-memory-budget) 8192)
                      (not (eq ngit-tr--fetch-progress t))
@@ -206,8 +227,7 @@
       (setq ngit-tr--depth #x7fffffff ngit-tr--depth-relative nil))
      ((equal option "--shallow-since")
       (require 'ngit-date)
-      (setq ngit-tr--shallow-since (ngit--parse-approxidate value t))
-      (unless ngit-tr--shallow-since (ngit--die "fatal: invalid shallow date %s" value)))
+      (setq ngit-tr--shallow-since (ngit--parse-approxidate value)))
      ((equal option "--shallow-exclude") (push value ngit-tr--shallow-exclude))
      (t
       (unless (and (string-match-p "\\`[0-9]+\\'" value) (> (string-to-number value) 0))
@@ -215,40 +235,62 @@
       (setq ngit-tr--depth (string-to-number value)
             ngit-tr--depth-relative (equal option "--deepen"))))
     args))
-(defconst ngit-tr--agent "git/ngit")
+(defvar ngit-tr--agent "git/ngit")
 (defconst ngit-tr--http-agent "git/2.47.3")
 (defvar ngit-tr--pull-rebase-mode nil
   "Special pull mode whose ancestry must be checked before publishing fetch.")
+
+(defun ngit-tr--stdin-ref-lines (&optional strip-cr)
+  "Read ref names or refspecs from standard input.
+With STRIP-CR, strip the CR in CRLF line endings."
+  (let ((input (ngit-native-read-stdin)))
+    (unless (string-empty-p input)
+      (let ((lines (split-string (string-remove-suffix "\n" input) "\n" nil)))
+        (mapcar (lambda (line)
+                  (let ((name (substring line 0 (string-search "\0" line))))
+                    (if strip-cr (string-remove-suffix "\r" name) name)))
+                lines)))))
 
 (defun ngit-tr--pkt (text)
   (let ((bytes (if (multibyte-string-p text) (encode-coding-string text 'utf-8) text)))
     (concat (format "%04x" (+ 4 (length bytes))) bytes)))
 
-(defun ngit-tr--read (conn &optional pack-fd)
-  "Read one packet, returning a payload, flush, delim or response-end."
+(defun ngit-tr--read (conn &optional pack-fd allow-eof)
+  "Read one packet, returning a payload, flush, delim or response-end.
+With ALLOW-EOF, return nil for EOF immediately before a header."
   (let ((header (ngit-transport-read conn 4)))
     (when (and (> (length conn) 9) (eq (aref conn 9) t))
       (aset conn 9 (if header nil 'failed))
       (unless header (ngit-tr--connection-failed)))
-    (unless header (ngit--die "fatal: the remote end hung up unexpectedly"))
-    (unless (and (= (length header) 4) (ngit-hex-p header 4))
-      (ngit--die "fatal: protocol error: bad line length character: %.4s" header))
-    (let ((n (string-to-number header 16)))
-      (cond ((= n 0) 'flush) ((= n 1) 'delim) ((= n 2) 'response-end)
-            ((or (< n 4) (> n 65520)) (ngit--die "fatal: protocol error: bad packet length %d" n))
-            (t (let ((line
-                      (if (and pack-fd (> n 4))
-                          (let ((channel (ngit-transport-read conn 1)))
-                            (unless channel (ngit--die "fatal: early EOF"))
-                            (if (= (aref channel 0) 1)
-                                (progn (ngit-transport-copy conn pack-fd (- n 5)) 'pack-data)
-                              (concat channel (or (ngit-transport-read conn (- n 5))
-                                                  (ngit--die "fatal: early EOF")))))
-                        (ngit-transport-read conn (- n 4)))))
-                 (unless line (ngit--die "fatal: early EOF"))
-                 (when (and (stringp line) (string-prefix-p "ERR " line))
-                   (ngit--die "fatal: remote error: %s" (string-trim-right (substring line 4))))
-                 line))))))
+    (unless (or header allow-eof)
+      (ngit--die "fatal: the remote end hung up unexpectedly"))
+    (when header
+      (unless (and (= (length header) 4) (ngit-hex-p header 4))
+        (ngit--die "fatal: protocol error: bad line length character: %.4s" header))
+      (let ((n (string-to-number header 16)))
+        (cond ((= n 0) 'flush) ((= n 1) 'delim) ((= n 2) 'response-end)
+              ((< n 4) (ngit--die "fatal: protocol error: bad line length %d" n))
+              ((> n 65520) (ngit--die "fatal: protocol error: bad line length %d" (- n 4)))
+              (t (let ((line
+                        (if (and pack-fd (> n 4))
+                            (let ((channel (ngit-transport-read conn 1)))
+                              (unless channel (ngit--die "fatal: early EOF"))
+                              (if (= (aref channel 0) 1)
+                                  (progn (ngit-transport-copy conn pack-fd (- n 5)) 'pack-data)
+                                (concat channel (or (ngit-transport-read conn (- n 5))
+                                                    (ngit--die "fatal: early EOF")))))
+                          (ngit-transport-read conn (- n 4)))))
+                   (unless line (ngit--die "fatal: early EOF"))
+                   (when (and (stringp line) (string-prefix-p "ERR " line))
+                     (let ((message (string-trim-right (substring line 4))))
+                       (if (string-prefix-p "fatal: git upload-pack:" message)
+                           (progn
+                             (ngit-tr--close conn)
+                             (ngit-native-write-stderr
+                              "fatal: the remote end hung up unexpectedly\n")
+                             (ngit--die ""))
+                         (ngit--die "fatal: remote error: %s" message))))
+                   line)))))))
 
 (defun ngit-tr--chomp (packet)
   "Strip one trailing LF from a text PACKET, preserving control packets."
@@ -260,6 +302,61 @@
     (while (stringp (setq packet (ngit-tr--read conn)))
       (push (ngit-tr--chomp packet) lines))
     (nreverse lines)))
+
+(defun ngit-tr--progress-meter (title count output &optional start-at-zero suffix)
+  "Print progress for COUNT objects using OUTPUT and TITLE."
+  (when (> count 0)
+    (let ((position (if start-at-zero 0 1)))
+      (while (<= position count)
+        (let ((percent (/ (* 100 position) count)))
+          (funcall output (format "%s: %3d%% (%d/%d)\r" title percent position count))
+          (setq position (max (1+ position) (/ (+ (* (1+ percent) count) 99) 100))))))
+    (funcall output (format "%s: 100%% (%d/%d)%s, done.\n" title count count (or suffix "")))))
+
+(defun ngit-tr--pack-progress (path records reused output &optional writing)
+  "Report pack RECORDS at PATH to OUTPUT. WRITING is an optional final size."
+  (let* ((total (length records)) (candidates 0) (deltas 0) (reused-deltas 0)
+         (remaining-reused reused))
+    (ngit-native--with-memory (header ngit-pack--header-window)
+      (let ((cache (vector header (nl-ffi-memory-address header) 0 0 (ngit-native-file-size path))))
+        (dolist (record (reverse records))
+          (let* ((entry (ngit-pack--parse-header-windowed path (aref record 2) cache))
+                 (delta (memq (aref entry 0) '(ofs-delta ref-delta))))
+            (when delta (setq deltas (1+ deltas)))
+            (if (> remaining-reused 0)
+                (progn
+                  (setq remaining-reused (1- remaining-reused))
+                  (when delta (setq reused-deltas (1+ reused-deltas))))
+              (when (or delta (>= (aref entry 1) ngit-pack--delta-min-size))
+                (setq candidates (1+ candidates))))))))
+    (when (> total 0)
+      (funcall output (format "Enumerating objects: %d, done.\n" total))
+      (ngit-tr--progress-meter "Counting objects" total output))
+    (when (> candidates 1)
+      (ngit-tr--progress-meter "Compressing objects" candidates output))
+    (when writing
+      (ngit-tr--progress-meter "Writing objects" total output nil writing))
+    (funcall output
+             (format "Total %d (delta %d), reused %d (delta %d), pack-reused 0 (from 0)\n"
+                     total deltas reused reused-deltas))))
+
+(defun ngit-tr--push-pack-progress (path records reused started)
+  (let* ((size (ngit-native-file-size path))
+         (rate (/ size (max (/ 1.0 1024) (- (float-time) started))))
+         (suffix (format ", %s | %s/s" (ngit-pack--format-bytes size)
+                         (ngit-pack--format-bytes (truncate rate)))))
+    (ngit-tr--pack-progress path records reused #'ngit-native-write-stderr suffix)))
+
+(defun ngit-tr--remote-output-fragment (tail fragment)
+  "Print complete progress lines from TAIL and FRAGMENT and return the remainder."
+  (let* ((text (concat tail fragment))
+         (last (cl-position-if (lambda (byte) (memq byte '(?\n ?\r))) text :from-end t)))
+    (cond
+     (last
+      (ngit-tr--display-remote-output (substring text 0 (1+ last)))
+      (substring text (1+ last)))
+     ((>= (length text) 65536) (ngit-tr--display-remote-output text) "")
+     (t text))))
 
 (defun ngit-tr--display-remote-output (data)
   "Write receive-pack sideband DATA with Git's `remote: ' prefix."
@@ -295,23 +392,37 @@
       (ngit--die "fatal: protocol error: truncated receive-pack status"))
     (nreverse lines)))
 
-(defun ngit-tr--push-report (conn sideband)
-  "Read a push status report, forwarding receive-pack SIDEBAND output."
+(defun ngit-tr--push-report (conn sideband &optional stateless)
+  "Read a push status report, forwarding receive-pack SIDEBAND output.
+STATELESS selects send-pack's RPC diagnostic wording."
   (if (not sideband) (ngit-tr--lines conn)
-    (let (packet primary remote done)
+    (let ((remote "") packet primary done)
       (while (not done)
-        (setq packet (ngit-tr--read conn))
+        (setq packet
+              (condition-case failure
+                  (ngit-tr--read conn)
+                (ngit-fatal
+                 (unless (string-empty-p remote)
+                   (ngit-tr--display-remote-output remote))
+                 (when (or (equal (cadr failure) "fatal: the remote end hung up unexpectedly")
+                           (and stateless (aref conn 5)))
+                   (ngit-native-write-stderr
+                    "send-pack: unexpected disconnect while reading sideband packet\n"))
+                 (signal (car failure) (cdr failure)))))
         (cond
          ((memq packet '(flush response-end)) (setq done t))
          ((eq packet 'delim) nil)
          ((stringp packet)
           (let ((channel (aref packet 0)) (payload (substring packet 1)))
             (cond ((= channel 1) (push payload primary))
-                  ((= channel 2) (push payload remote))
+                  ((= channel 2) (setq remote (ngit-tr--remote-output-fragment remote payload)))
                   ((= channel 3) (ngit--die "fatal: %s" (ngit--trim-eol payload)))
+                  (stateless
+                   (ngit-native-write-stderr (format "send-pack: protocol error: bad band #%d\n" channel))
+                   (ngit--die "fatal: the remote end hung up unexpectedly"))
                   (t (ngit--die "fatal: protocol error: bad sideband channel")))))))
-      (when remote
-        (ngit-tr--display-remote-output (apply #'concat (nreverse remote))))
+      (unless (string-empty-p remote)
+        (ngit-tr--display-remote-output remote))
       (ngit-tr--packet-lines-string (apply #'concat (nreverse primary))))))
 
 (defvar ngit-tr--any-format nil
@@ -392,7 +503,7 @@ then lets a repository of another format go on."
 (defun ngit-tr--v2-server-options (conn)
   "Encode server options for a v2 command, as in Git 2.47.3."
   (when ngit-tr--server-options
-    (unless (assoc "server-option" (aref conn 8))
+    (unless (and (> (length conn) 8) (assoc "server-option" (aref conn 8)))
       (ngit-native-write-stderr "fatal: server doesn't support 'server-option'\n")
       (ngit--die ""))
     (mapconcat (lambda (value) (ngit-tr--pkt (concat "server-option=" value)))
@@ -400,7 +511,8 @@ then lets a repository of another format go on."
 
 (defun ngit-tr--v2-capabilities (conn &optional fetch)
   "Encode Git's command capabilities, without trailing newlines."
-  (let* ((caps (aref conn 8)) (format (assoc "object-format" caps)))
+  (let* ((caps (and (> (length conn) 8) (aref conn 8)))
+         (format (assoc "object-format" caps)))
     (concat (when (assoc "agent" caps) (ngit-tr--pkt (concat "agent=" (if (and (fboundp 'ngit-http-p) (ngit-http-p conn))
                                                                            ngit-tr--http-agent ngit-tr--agent))))
             (when fetch (ngit-tr--v2-server-options conn))
@@ -460,57 +572,81 @@ then lets a repository of another format go on."
                (adopt (or ngit-tr--clone ngit-tr--any-format)))
           (aset conn 8 caps)
           (when adopt (ngit-tr--adopt-format offer 2))
-          (unless (assoc "ls-refs" caps)
-            (ngit--die "fatal: server doesn't support 'ls-refs'"))
-          ;; ls-refs writes its command capabilities before rejecting an
-          ;; unsupported server option; fetch buffers its whole request.
-          (when (and ngit-tr--server-options (not (assoc "server-option" caps)))
-            (let ((ngit-tr--server-options nil))
-              (ngit-transport-write
-               conn (concat (ngit-tr--pkt "command=ls-refs\n")
-                            (ngit-tr--v2-capabilities conn)))))
-          (ngit-transport-write
-           conn (concat (ngit-tr--pkt "command=ls-refs\n")
-                        (ngit-tr--v2-capabilities conn) "0001"
-                        (ngit-tr--pkt "peel\n") (ngit-tr--pkt "symrefs\n")
-                        (if (member "unborn" (split-string (or (cdr (assoc "ls-refs" caps)) "") " " t))
-                            (ngit-tr--pkt "unborn\n") "")
-                        (mapconcat (lambda (prefix) (ngit-tr--pkt (concat "ref-prefix " prefix "\n")))
-                                   prefixes "") "0000"))
-          (let ((hexsz (if (equal offer "sha256") 64 40)) packet)
-            (while (stringp (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
-              (let* ((fields (split-string packet " " nil))
-                     (oid (pop fields)) (name (pop fields)) sym peeled)
-                (unless (and name (or (equal oid "unborn") (ngit-hex-p oid hexsz)))
-                  (ngit--die "fatal: invalid ls-refs response: %s" packet))
-                (dolist (field fields)
-                  (cond ((string-prefix-p "symref-target:" field) (setq sym (substring field 14)))
-                        ((and (not (equal oid "unborn")) (string-prefix-p "peeled:" field))
-                         (setq peeled (substring field 7))
-                         (unless (ngit-hex-p peeled hexsz)
-                           (ngit--die "fatal: invalid ls-refs response: %s" packet)))))
-                (when (or (not (equal oid "unborn")) (equal name "HEAD"))
-                  (push (list name (unless (equal oid "unborn") (downcase oid))
-                              sym (and peeled (downcase peeled))) refs))))
-            (unless (eq packet 'flush)
-              (ngit--die "fatal: expected flush after ref listing"))
-            (when (and (fboundp 'ngit-http-p) (ngit-http-p conn))
-              (ngit-http-response-end conn 'ls-refs)))
-          (when (and (not adopt) (seq-some #'cadr refs))
-            (ngit-tr--adopt-format offer 2))
-          (list (nreverse refs) caps 2))
+          (if ngit-tr--negotiate-only
+              (progn
+                (ngit-tr--adopt-format offer 2)
+                (list nil caps 2))
+            (unless (assoc "ls-refs" caps)
+              (ngit--die "fatal: server doesn't support 'ls-refs'"))
+            ;; ls-refs writes its command capabilities before rejecting an
+            ;; unsupported server option; fetch buffers its whole request.
+            (when (and ngit-tr--server-options (not (assoc "server-option" caps)))
+              (let ((ngit-tr--server-options nil))
+                (ngit-transport-write
+                 conn (concat (ngit-tr--pkt "command=ls-refs\n")
+                              (ngit-tr--v2-capabilities conn)))))
+            (ngit-transport-write
+             conn (concat (ngit-tr--pkt "command=ls-refs\n")
+                          (ngit-tr--v2-capabilities conn) "0001"
+                          (ngit-tr--pkt "peel\n") (ngit-tr--pkt "symrefs\n")
+                          (if (member "unborn" (split-string (or (cdr (assoc "ls-refs" caps)) "") " " t))
+                              (ngit-tr--pkt "unborn\n") "")
+                          (mapconcat (lambda (prefix) (ngit-tr--pkt (concat "ref-prefix " prefix "\n")))
+                                     prefixes "") "0000"))
+            (let ((hexsz (if (equal offer "sha256") 64 40)) packet)
+              (while (stringp (setq packet (ngit-tr--chomp
+                                           (ngit-tr--read conn nil ngit-tr--fetch-pack-rpc))))
+                (let* ((fields (split-string packet " " nil))
+                       (oid (pop fields)) (name (pop fields)) sym peeled)
+                  (unless (and name (or (equal oid "unborn") (ngit-hex-p oid hexsz)))
+                    (ngit--die "fatal: invalid ls-refs response: %s" packet))
+                  (dolist (field fields)
+                    (cond ((string-prefix-p "symref-target:" field) (setq sym (substring field 14)))
+                          ((and (not (equal oid "unborn")) (string-prefix-p "peeled:" field))
+                           (setq peeled (substring field 7))
+                           (unless (ngit-hex-p peeled hexsz)
+                             (ngit--die "fatal: invalid ls-refs response: %s" packet)))))
+                  (when (or (not (equal oid "unborn")) (equal name "HEAD"))
+                    (push (list name (unless (equal oid "unborn") (downcase oid))
+                                sym (and peeled (downcase peeled))) refs))))
+              (unless (eq packet 'flush)
+                (ngit--die "fatal: expected flush after ref listing"))
+              (when (and ngit-tr--fetch-pack-rpc
+                         (not (eq (ngit-tr--read conn nil t) 'response-end)))
+                (ngit--die "fatal: expected response end packet after ref listing"))
+              (when (and (fboundp 'ngit-http-p) (ngit-http-p conn))
+                (ngit-http-response-end conn 'ls-refs)))
+            (when (and (not adopt) (seq-some #'cadr refs))
+              (ngit-tr--adopt-format offer 2))
+            (list (nreverse refs) caps 2)))
       (when (equal (car lines) "version 1") (setq lines (cdr lines)))
       (append (ngit-tr--v0-refs lines)
               (list 0 (seq-filter (lambda (line) (string-prefix-p "shallow " line)) lines))))))
 
 (defun ngit-tr--short (ref)
+  (setq ref (ngit-refname-text ref))
   (cond ((string-prefix-p "refs/heads/" ref) (substring ref 11))
         ((string-prefix-p "refs/tags/" ref) (substring ref 10))
         ((string-prefix-p "refs/remotes/" ref) (substring ref 13)) (t ref)))
 
+(defun ngit-tr--rewrite-url (repo url kind)
+  (let (best replacement)
+    (dolist (entry (ngit-config-entries repo))
+      (let ((key (car entry)) (prefix (cdr entry)) (suffix (concat "." kind)))
+        (when (and (string-prefix-p "url." key) (string-suffix-p suffix key)
+                   (stringp prefix) (string-prefix-p prefix url)
+                   (> (length prefix) (length best)))
+          (setq best prefix replacement (substring key 4 (- (length suffix)))))))
+    (and best (concat replacement (substring url (length best))))))
+
 (defun ngit-tr--url (repo remote &optional push)
-  (or (and push (ngit-config-get repo (concat "remote." remote ".pushurl")))
-      (ngit-config-get repo (concat "remote." remote ".url")) remote))
+  (let ((pushurls (and push (ngit-tr--config-all repo (concat "remote." remote ".pushurl"))))
+        (url (ngit-config-get repo (concat "remote." remote ".url"))))
+    (or (car pushurls)
+        (and url (or (ngit-tr--rewrite-url repo url
+                                           (if push "pushinsteadof" "insteadof"))
+                     url))
+        remote)))
 
 (defun ngit-tr--display-url (url)
   "Remove HTTP credentials before writing URL to a diagnostic."
@@ -533,6 +669,9 @@ then lets a repository of another format go on."
         (if (equal spec "tag")
             (let ((name (pop specs)))
               (unless name
+                (unless fetch
+                  (dolist (earlier (reverse out))
+                    (ngit-tr--validate-refspec earlier nil)))
                 (ngit--die (if fetch "fatal: you need to specify a tag name"
                              "fatal: tag shorthand without <tag>")))
               (let ((ref (concat "refs/tags/" name)))
@@ -541,6 +680,8 @@ then lets a repository of another format go on."
     (nreverse out)))
 
 (autoload 'ngit-remote--names "ngit-remote")
+(autoload 'ngit-pull-fork-point "ngit-pull-fork")
+(autoload 'ngit-pull-fork-upstream "ngit-pull-fork")
 
 (defun ngit-tr--branch-remote (repo)
   "The remote configured for the current branch, or nil."
@@ -622,7 +763,8 @@ then lets a repository of another format go on."
           (and (or (not src-wild) (ngit-tr--refname-p src src-wild))
                (if dst (ngit-tr--refname-p dst dst-wild)
                  (ngit-tr--refname-p src src-wild)))))
-      (ngit--die "fatal: invalid refspec '%s'" spec))))
+      (ngit--die "fatal: invalid refspec '%s'"
+                 (replace-regexp-in-string "[\x01-\x08\x0b-\x1f\x7f]" "?" spec)))))
 
 (defun ngit-tr--fetch-dst (dst)
   (when (and dst (not (equal dst "")))
@@ -684,6 +826,40 @@ then lets a repository of another format go on."
            (ngit-tr--append-pack-base repo path oid)))))
     indexed))
 
+(defun ngit-tr--pack-keep-message ()
+  "Return the lock file message for a retained fetch pack."
+  (let ((host (cond ((file-readable-p "/proc/sys/kernel/hostname")
+                     (string-trim (ngit--read-file "/proc/sys/kernel/hostname")))
+                    ((fboundp 'system-name) (system-name))
+                    (t "localhost"))))
+    (format "fetch-pack %d on %s\n" (emacs-pid) host)))
+
+(defun ngit-tr--unpack-limit (repo)
+  (let* ((limit (ngit-config-int repo "fetch.unpackLimit" -1))
+         (limit (if (< limit 0) (ngit-config-int repo "transfer.unpackLimit" 100) limit)))
+    (if (< limit 0) 100 limit)))
+
+(defun ngit-tr--pack-count (path)
+  (let ((header (and (>= (ngit-native-file-size path) 12)
+                     (ngit-native-read-bytes path 0 12))))
+    (when (and header (string-prefix-p "PACK" header)) (ngit--be32 header 8))))
+
+(defun ngit-tr--unpack-received (repo path)
+  (let ((ngit-pack--thin-bases nil))
+    (dolist (record (ngit-pack--scan path nil repo))
+      (ngit-write-object repo (symbol-name (aref record 6)) (aref record 7)))))
+
+(defun ngit-tr--fetch-unpack-limit (repo)
+  (unless (or ngit-tr--clone ngit-tr--promisor ngit-tr--filter
+              ngit-tr--keep-received-pack ngit-tr--fetch-keep)
+    (ngit-tr--unpack-limit repo)))
+
+(defun ngit-tr--small-fetch-p (repo path)
+  (let ((limit (ngit-tr--fetch-unpack-limit repo)))
+    (when limit
+      (let ((count (ngit-tr--pack-count path)))
+        (and count (or (zerop limit) (< count limit)))))))
+
 (defun ngit-tr--install-pack (repo path &optional check)
   (let* ((dir (expand-file-name "objects/pack/" (ngit-repo-commondir repo)))
          (idx (concat path ".idx"))
@@ -704,34 +880,57 @@ then lets a repository of another format go on."
     ;; The mark must exist before the pack it protects does.
     (when ngit-tr--promisor
       (ngit-write-file (concat base ".promisor") ngit-tr--promisor))
-    (when shared
+    (when (or shared ngit-tr--keep-received-pack)
       (dolist (file (list path idx))
         (set-file-modes file (ngit-native-creation-mode #o444))
-        (ngit--adjust-shared-permissions file shared)))
-    (ngit-rename-file path (concat base ".pack") t)
-    (ngit-rename-file idx (concat base ".idx") t)
+        (when shared (ngit--adjust-shared-permissions file shared))))
+    (let* ((keep-path (and ngit-tr--keep-received-pack (concat base ".keep")))
+           (locked (and ngit-tr--keep-received-pack
+                        (condition-case nil
+                            (progn (ngit-write-file keep-path ngit-tr--keep-received-pack t)
+                                   (set-file-modes keep-path #o600) t)
+                          (file-already-exists nil))))
+           (final-index (concat base ".idx"))
+           installed)
+      (unwind-protect
+          (progn
+            (condition-case nil
+                (ngit-rename-file path (concat base ".pack"))
+              (file-already-exists nil))
+            (condition-case nil
+                (ngit-rename-file idx final-index)
+              (file-already-exists (ngit-delete-file idx)))
+            (ngit-pack--write-reverse-index repo final-index nil
+                                            (ngit-native-creation-mode #o444))
+            (setq installed t)
+            (when locked (setq ngit-tr--kept-pack (car indexed))))
+        (when (and locked (not installed))
+          (ngit-delete-file keep-path))))
     (aset repo 3 nil)
     (clrhash ngit-native--sizes)))
 
-(defun ngit-tr--fetch-header (conn adv wants progress stateless)
+(defun ngit-tr--fetch-header (conn adv wants progress stateless &optional defer-filter-warning)
   "Build the wants and capabilities replayed by stateless fetch rounds."
   (let ((v2 (= (nth 2 adv) 2)) (first t) parts)
     (when v2
       (push (ngit-tr--pkt "command=fetch") parts)
       (push (ngit-tr--v2-capabilities conn t) parts)
       (push "0001" parts)
-      (push (ngit-tr--pkt "thin-pack") parts)
+      (when ngit-tr--thin-pack (push (ngit-tr--pkt "thin-pack") parts))
       (unless progress (push (ngit-tr--pkt "no-progress") parts))
       (when (eq ngit-tr--include-tag t) (push (ngit-tr--pkt "include-tag") parts))
-      (push (ngit-tr--pkt "ofs-delta") parts))
+      (push (ngit-tr--pkt "ofs-delta") parts)
+      (when ngit-tr--uri-protocols
+        (push (ngit-tr--pkt (concat "packfile-uris " ngit-tr--uri-protocols)) parts)))
     (when (and ngit-tr--filter
                (not (if v2
                         (member "filter" (split-string (or (cdr (assoc "fetch" (nth 1 adv))) "") " " t))
                       (assoc "filter" (ngit-tr--capabilities (nth 1 adv))))))
-      (ngit-native-write-stderr "warning: filtering not recognized by server, ignoring\n")
-      ;; Git repeats it when it builds a v0 request.
-      (unless (or v2 (not ngit-tr--clone))
-        (ngit-native-write-stderr "warning: filtering not recognized by server, ignoring\n"))
+      ;; Legacy negotiation checks the capability both before and while
+      ;; constructing its request.
+      (unless defer-filter-warning
+        (dotimes (_ (if v2 1 2))
+          (ngit-native-write-stderr "warning: filtering not recognized by server, ignoring\n")))
       (setq ngit-tr--filter nil))
     (when (and ngit-tr--filter v2)
       (push (ngit-tr--pkt (concat "filter " ngit-tr--filter "\n")) parts))
@@ -749,7 +948,7 @@ then lets a repository of another format go on."
                           (when (and stateless (assoc "multi_ack_detailed" caps)
                                      (assoc "no-done" caps)) " no-done")
                           (when (assoc "side-band-64k" caps) " side-band-64k")
-                          (when (assoc "thin-pack" caps) " thin-pack")
+                          (when (and ngit-tr--thin-pack (assoc "thin-pack" caps)) " thin-pack")
                           (unless progress " no-progress")
                           (when (and (eq ngit-tr--include-tag t) (assoc "include-tag" caps)) " include-tag")
                           (when (assoc "ofs-delta" caps) " ofs-delta")
@@ -787,51 +986,59 @@ then lets a repository of another format go on."
       (push "0000" parts))
     (apply #'concat (nreverse parts))))
 
-(defun ngit-tr--negotiate-v2 (conn state header)
+(defun ngit-tr--negotiate-v2 (conn state header &optional ignored-filter)
   "Send fetch rounds until done or ready; leave CONN at pack sections."
   (let ((batch ngit-neg--initial-flush) (in-vain 0) seen-ack
-        (common (vector [] 0)) finished)
-    (while (not finished)
-      (let ((count 0) parts oid done packet ready)
-        (let ((slots (aref common 0)))
-          (dotimes (i (length slots))
-            (when (aref slots i)
-              (push (ngit-tr--pkt (concat "have " (aref slots i) "\n")) parts))))
-        (while (and (< count batch) (setq oid (ngit-neg-next state)))
-          (push (ngit-tr--pkt (concat "have " oid "\n")) parts)
-          (setq count (1+ count)))
-        (setq batch (ngit-neg-next-flush t batch) in-vain (+ in-vain count)
-              done (or (= count 0) (and seen-ack (>= in-vain ngit-neg--max-in-vain))))
-        (when done (push (ngit-tr--pkt "done\n") parts))
-        (ngit-transport-write conn (concat header (apply #'concat (nreverse parts)) "0000"))
-        (if done (setq finished t)
-          (setq packet (ngit-tr--chomp (ngit-tr--read conn)))
-          (ngit-tr--section-header packet "acknowledgments")
-          (while (stringp (setq packet (ngit-tr--read conn)))
-            (let ((line (ngit-tr--chomp packet)))
-              (cond
-               ((equal line "NAK") nil)
-               ((string-prefix-p "ACK " line)
-                ;; get_oid_hex accepts an OID prefix and ignores bad ACKs.
-                (when (and (>= (length line) (+ 4 ngit-hash-hex))
-                           (ngit-hex-p (substring line 4 (+ 4 ngit-hash-hex))
-                                       ngit-hash-hex))
-                  (setq oid (downcase (substring line 4 (+ 4 ngit-hash-hex))))
-                  (ngit-neg-ack state oid)
-                  (ngit-neg-common-add common oid)
-                  (setq seen-ack t in-vain 0)))
-               ((equal line "ready") (setq ready t))
-               (t (ngit--die "fatal: unexpected acknowledgment line: '%s'" line)))))
-          (unless (memq packet '(flush delim))
-            (ngit--die "fatal: error processing acks: %d" (ngit-tr--packet-status packet)))
-          (cond
-           (ready
-            (unless (eq packet 'delim)
-              (ngit--die "fatal: expected packfile to be sent after 'ready'"))
-            (setq finished t))
-           (t
-            (unless (eq packet 'flush)
-              (ngit--die "fatal: expected no other sections to be sent after no 'ready'")))))))))
+        (common (vector [] 0)) sent finished)
+    (catch 'ngit-tr--negotiated
+      (while (not finished)
+        (let ((count 0) parts oid done packet ready)
+          (let ((slots (aref common 0)))
+            (dotimes (i (length slots))
+              (when (aref slots i)
+                (push (ngit-tr--pkt (concat "have " (aref slots i) "\n")) parts))))
+          (while (and (< count batch) (setq oid (ngit-neg-next state)))
+            (push (ngit-tr--pkt (concat "have " oid "\n")) parts)
+            (setq count (1+ count)))
+          (setq batch (ngit-neg-next-flush t batch) in-vain (+ in-vain count)
+                done (or (= count 0) (and seen-ack (>= in-vain ngit-neg--max-in-vain))))
+          (when (and done (not ngit-tr--negotiate-only))
+            (push (ngit-tr--pkt "done\n") parts))
+          (when (and ngit-tr--negotiate-only done sent)
+            (throw 'ngit-tr--negotiated nil))
+          (setq sent t)
+          (when ignored-filter
+            (ngit-native-write-stderr "warning: filtering not recognized by server, ignoring\n"))
+          (ngit-transport-write conn (concat header (apply #'concat (nreverse parts)) "0000"))
+          (if (and done (not ngit-tr--negotiate-only)) (setq finished t)
+            (setq packet (ngit-tr--chomp (ngit-tr--read conn)))
+            (ngit-tr--section-header packet "acknowledgments")
+            (while (stringp (setq packet (ngit-tr--read conn)))
+              (let ((line (ngit-tr--chomp packet)))
+                (cond
+                 ((equal line "NAK") nil)
+                 ((string-prefix-p "ACK " line)
+                  ;; get_oid_hex accepts an OID prefix and ignores bad ACKs.
+                  (when (and (>= (length line) (+ 4 ngit-hash-hex))
+                             (ngit-hex-p (substring line 4 (+ 4 ngit-hash-hex))
+                                         ngit-hash-hex))
+                    (setq oid (downcase (substring line 4 (+ 4 ngit-hash-hex))))
+                    (ngit-neg-ack state oid)
+                    (ngit-neg-common-add common oid)
+                    (setq seen-ack t in-vain 0)))
+                 ((equal line "ready") (setq ready t))
+                 (t (ngit--die "fatal: unexpected acknowledgment line: '%s'" line)))))
+            (unless (memq packet '(flush delim))
+              (ngit--die "fatal: error processing acks: %d" (ngit-tr--packet-status packet)))
+            (cond
+             (ready
+              (unless (eq packet 'delim)
+                (ngit--die "fatal: expected packfile to be sent after 'ready'"))
+              (setq finished t))
+             (t
+              (unless (eq packet 'flush)
+                (ngit--die "fatal: expected no other sections to be sent after no 'ready'"))))))))
+    (aref common 0)))
 
 (defun ngit-tr--read-ack (conn)
   "Return (KIND . OID) for a v0 ACK or NAK."
@@ -841,10 +1048,13 @@ then lets a repository of another format go on."
      ((equal line "NAK") '(nak))
      ((and line (string-prefix-p "ACK " line) (>= (length line) (+ 4 ngit-hash-hex))
            (ngit-hex-p (substring line 4 (+ 4 ngit-hash-hex)) ngit-hash-hex))
-      (cons (cond ((string-suffix-p " common" line) 'common)
-                  ((string-suffix-p " ready" line) 'ready)
-                  ((string-suffix-p " continue" line) 'continue)
-                  (t 'ack)) (substring line 4 (+ 4 ngit-hash-hex))))
+      (let ((kind (cond ((string-suffix-p " common" line) 'common)
+                        ((string-suffix-p " ready" line) 'ready)
+                        ((string-suffix-p " continue" line) 'continue)
+                        (t 'ack)))
+            (oid (substring line 4 (+ 4 ngit-hash-hex))))
+        (when ngit-tr--fetch-pack-trace (funcall ngit-tr--fetch-pack-trace 'ack kind oid))
+        (cons kind oid)))
      (t (ngit--die "fatal: git fetch-pack: expected ACK/NAK, got '%s'" (or line ""))))))
 
 (defun ngit-tr--read-v0-shallows (conn)
@@ -860,6 +1070,7 @@ then lets a repository of another format go on."
          (multi (cond ((member "multi_ack_detailed" caps) 2)
                       ((member "multi_ack" caps) 1) (t 0)))
          (no-done (and stateless (= multi 2) (member "no-done" caps)))
+         (send (if ngit-tr--fetch-pack-rpc #'ngit-tr--rpc-write #'ngit-transport-write))
          (count 0) (flushes 0) (flush-at ngit-neg--initial-flush)
          (in-vain 0) got-continue got-ready got-ack
          (replay (if stateless header ""))
@@ -869,10 +1080,12 @@ then lets a repository of another format go on."
       (ngit-tr--read-v0-shallows conn))
     (catch 'negotiated
       (while (setq oid (ngit-neg-next state))
+        (when ngit-tr--fetch-pack-trace (funcall ngit-tr--fetch-pack-trace 'have oid))
         (setq request (concat request (ngit-tr--pkt (concat "have " oid "\n")))
               count (1+ count) in-vain (1+ in-vain))
         (when (>= count flush-at)
-          (ngit-transport-write conn (concat request "0000"))
+          (funcall send conn (concat request "0000"))
+          (when ngit-tr--fetch-pack-rpc (ngit-transport-write conn "0000"))
           (when stateless (ngit-tr--read-v0-shallows conn))
           (setq request replay flushes (1+ flushes)
                 flush-at (ngit-neg-next-flush stateless count))
@@ -896,7 +1109,9 @@ then lets a repository of another format go on."
             (when (or got-ready (and got-continue (> in-vain ngit-neg--max-in-vain)))
               (throw 'negotiated t)))))))
     (unless (and got-ready no-done)
-      (ngit-transport-write conn (concat request (ngit-tr--pkt "done\n")))
+      (when ngit-tr--fetch-pack-trace (funcall ngit-tr--fetch-pack-trace 'done))
+      (funcall send conn (concat request (ngit-tr--pkt "done\n")))
+      (when ngit-tr--fetch-pack-rpc (ngit-transport-write conn "0000"))
       (when stateless (ngit-tr--read-v0-shallows conn)))
     (unless got-ack (setq multi 0 flushes (1+ flushes)))
     (catch 'acked
@@ -955,8 +1170,8 @@ then lets a repository of another format go on."
         (when lock (ngit-unlock lock))))))
 
 (defun ngit-tr--pack-sections (conn refs)
-  "Consume optional v2 sections in order, then require the packfile header."
-  (let ((packet (ngit-tr--chomp (ngit-tr--read conn))))
+  "Consume v2 sections, require the packfile header and return any URI entries."
+  (let ((packet (ngit-tr--chomp (ngit-tr--read conn))) uris)
     (dolist (section '("shallow-info" "wanted-refs"))
       (when (equal packet section)
         (while (stringp (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
@@ -974,7 +1189,19 @@ then lets a repository of another format go on."
                      (if (equal section "shallow-info") "shallow info" "wanted refs")
                      (ngit-tr--packet-status packet)))
         (setq packet (ngit-tr--chomp (ngit-tr--read conn)))))
-    (ngit-tr--section-header packet "packfile")))
+    (when (and ngit-tr--uri-protocols (equal packet "packfile-uris"))
+      (while (stringp (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
+        (unless (and (> (length packet) (1+ ngit-hash-hex))
+                     (ngit-hex-p (substring packet 0 ngit-hash-hex) ngit-hash-hex)
+                     (= (aref packet ngit-hash-hex) ?\s))
+          (ngit--die "fatal: malformed packfile URI: %s" packet))
+        (push (cons (substring packet 0 ngit-hash-hex)
+                    (substring packet (1+ ngit-hash-hex))) uris))
+      (unless (eq packet 'delim)
+        (ngit--die "fatal: expected delimiter after packfile URIs"))
+      (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
+    (ngit-tr--section-header packet "packfile")
+    (nreverse uris)))
 
 (defun ngit-tr--receive (repo conn adv wants &optional check sought)
   (cond ((eq (aref conn 0) 'ngit-bundle) (ngit-clone-bundle-receive repo conn wants check))
@@ -993,20 +1220,28 @@ then lets a repository of another format go on."
 
 (defun ngit-tr--receive-wire (repo conn adv wants &optional check sought)
   "Negotiate WANTS and feed the resulting sideband pack to the installer."
-  (let* ((ngit--commit-table (make-hash-table :test 'equal))
+  (let* ((ngit-neg--trace-complete
+          (and ngit-tr--fetch-pack-trace
+               (lambda (oid) (funcall ngit-tr--fetch-pack-trace 'complete oid))))
+         (ngit--commit-table (make-hash-table :test 'equal))
          (before (ngit-shallow-oids repo))
-         (state (unless (or (null wants)
-                            (and (not ngit-tr--clone) (not before) (not ngit-tr--refetch)
+         (state (unless (or (and (null wants) (not ngit-tr--fetch-pack-trace))
+                            (and (not ngit-tr--clone) (not ngit-tr--refetch)
+                                 ;; Legacy advertisements reveal whether the server is shallow.
+                                 (or (not before) (and (/= (nth 2 adv) 2) (not (nth 3 adv))))
+                                 (not ngit-tr--fetch-pack-trace)
                                  (not (ngit-tr--deepening-p)) (ngit-tr--known-wants-p repo wants)))
                   ;; A refetch offers no haves, so the server sends everything.
-                  (if ngit-tr--refetch (vector repo (ngit--pq-new t) 0)
-                    (ngit-neg-init repo (car adv)))))
+                  (if ngit-tr--refetch (vector repo (ngit--pq-new t) 0 nil)
+                    (ngit-neg-init repo (car adv) ngit-tr--negotiation-tips))))
          (ngit-tr--shallow-oids (copy-sequence before))
          (seen (make-hash-table :test 'equal)) needed)
     (dolist (oid wants)
-      (when (and state oid (or ngit-tr--clone (not (gethash oid seen)))
-                 (or ngit-tr--refetch (ngit-tr--deepening-p) (not (ngit-neg-complete-p oid))))
+      (when (and state oid (or ngit-tr--clone ngit-tr--fetch-pack-rpc (not (gethash oid seen)))
+                 (or ngit-tr--refetch
+                     (ngit-tr--deepening-p) (not (ngit-neg-complete-p oid))))
         (puthash oid t seen) (push oid needed)))
+    (when ngit-tr--fetch-pack-trace (funcall ngit-tr--fetch-pack-trace 'wants needed))
     (if (null needed)
         (progn
           (when (and (/= (nth 2 adv) 2)
@@ -1014,22 +1249,30 @@ then lets a repository of another format go on."
             (ngit-transport-write conn "0000"))
           (when check (funcall check repo)))
       (let* ((v2 (= (nth 2 adv) 2))
-             (stateless (and (fboundp 'ngit-http-p) (ngit-http-p conn)))
+             (http (and (fboundp 'ngit-http-p) (ngit-http-p conn)))
+             (stateless (or http (and (not v2) ngit-tr--fetch-pack-rpc)))
              (progress (if ngit-tr--fetch-progress (eq ngit-tr--fetch-progress t)
                          (ngit-transport-tty-p)))
-             (header (ngit-tr--fetch-header conn adv (nreverse needed) progress stateless))
+             (uri-config
+              (and v2 (member "packfile-uris"
+                              (split-string (or (cdr (assoc "fetch" (nth 1 adv))) "") " " t))
+                   (ngit-config-get repo "fetch.uriprotocols")))
+             (ngit-tr--uri-protocols (and uri-config (not (string-empty-p uri-config)) uri-config))
+             (requested-filter ngit-tr--filter)
+             (header (ngit-tr--fetch-header conn adv (nreverse needed) progress stateless v2))
              (tmp (if check (make-temp-file "ngit-pull-")
                     (expand-file-name (concat "objects/pack/incoming-" (number-to-string (emacs-pid)))
-                                      (ngit-repo-commondir repo)))) fd)
-        (if v2 (ngit-tr--negotiate-v2 conn state header)
+                                      (ngit-repo-commondir repo)))) fd uris)
+        (if v2
+            (ngit-tr--negotiate-v2 conn state header (and requested-filter (not ngit-tr--filter)))
           (ngit-tr--negotiate-v0 conn state adv header stateless))
         (when v2
-          (ngit-tr--pack-sections
-           conn (or sought (seq-filter (lambda (ref) (member (nth 1 ref) wants)) (car adv)))))
+          (setq uris (ngit-tr--pack-sections
+                      conn (or sought (seq-filter (lambda (ref) (member (nth 1 ref) wants)) (car adv))))))
         (ngit-create-directory (file-name-directory tmp) t)
         (setq fd (ngit-pack--open-output tmp))
         (unwind-protect
-            (let (packet finished)
+            (let (packet finished (progress-tail ""))
               (while (not finished)
                 (setq packet (ngit-tr--read conn fd))
                 (cond
@@ -1039,58 +1282,129 @@ then lets a repository of another format go on."
                  ((stringp packet)
                   (let ((channel (aref packet 0)))
                     (cond ((= channel 1) (ngit-pack--write-bytes fd (substring packet 1)))
-                          ((= channel 2) (when progress (ngit-native-write-stderr (concat "remote: " (substring packet 1)))))
+                          ((= channel 2)
+                           (when progress
+                             (setq progress-tail
+                                   (ngit-tr--remote-output-fragment progress-tail (substring packet 1)))))
                           ((= channel 3) (ngit--die "fatal: %s" (substring packet 1)))
                           (t (ngit--die "fatal: protocol error in pack stream")))))))
-              (when (and v2 stateless) (ngit-http-response-end conn 'fetch))
+              (unless (string-empty-p progress-tail) (ngit-tr--display-remote-output progress-tail))
+              (when v2
+                (cond (http (ngit-http-response-end conn 'fetch))
+                      (ngit-tr--fetch-pack-rpc
+                       (unless (eq (ngit-tr--read conn nil t) 'response-end)
+                         (ngit--die "fatal: expected response end packet after packfile")))))
               (ngit-native-fd-close fd) (setq fd nil)
-              (ngit-tr--install-pack repo tmp check)
+              (if uris
+                  (let ((ngit-tr--keep-received-pack (ngit-tr--pack-keep-message)))
+                    (ngit-tr--install-pack repo tmp)
+                    (require 'ngit-pack-uris)
+                    (ngit-pack-uris-install repo uris)
+                    (when check (funcall check repo)))
+                (cond
+                 (ngit-tr--receive-pack-installer
+                  (funcall ngit-tr--receive-pack-installer repo tmp check))
+                 ((and (not check) (ngit-tr--small-fetch-p repo tmp))
+                  (ngit-tr--unpack-received repo tmp))
+                 (t (ngit-tr--install-pack repo tmp check))))
               (dolist (line (nth 3 adv))
                 (let ((oid (substring line 8)))
                   (unless (ngit-hex-p oid ngit-hash-hex)
                     (ngit--die "fatal: invalid shallow advertisement"))
                   (when (ngit-object-exists-p repo (ngit-unhex oid))
                     (ngit-tr--receive-shallow-line line))))
+              (unless (or ngit-tr--update-shallow ngit-tr--clone
+                          ngit-tr--depth ngit-tr--shallow-since ngit-tr--shallow-exclude
+                          (equal (sort (copy-sequence before) #'string<)
+                                 (sort (copy-sequence ngit-tr--shallow-oids) #'string<)))
+                (ngit--die "fatal: refusing to update .git/shallow"))
               (ngit-tr--write-shallow repo before ngit-tr--shallow-oids))
           (when fd (ngit-native-fd-close fd))
-          (when check
-            (ngit-native-close tmp)
-            (when (file-exists-p (concat tmp ".idx")) (ngit-delete-file (concat tmp ".idx"))))
+          (ngit-native-close tmp)
+          (remhash tmp ngit-native--sizes)
+          (when (file-exists-p (concat tmp ".idx"))
+            (ngit-delete-file (concat tmp ".idx")))
           (when (file-exists-p tmp) (ngit-delete-file tmp)))))))
 
+(declare-function ngit-for-each-ref--sort "ngit-for-each-ref" (repo rows keys &optional ignore-case))
+(declare-function ngit-for-each-ref--sort-spec "ngit-for-each-ref" (spec))
+(declare-function ngit--ref-format-validate "ngit-branch" (fmt &optional for-each-ref))
+
 (defun ngit-cmd-ls-remote (repo args)
-  (let (heads tags symrefs refs-only quiet exit-code names remote sort-key literal
+  (when (equal args '("-h")) (ngit--option-help "ls-remote"))
+  (let (heads tags symrefs refs-only quiet exit-code get-url names remote sort-key literal sort-descending
         (ngit-tr--upload-program nil)
         (ngit-tr--any-format t)
         (ngit-tr--server-options nil))
     (while args
-      (unless literal (setq args (ngit--short-options args "ls-remote" "qth" "" nil)))
+      (unless literal (setq args (ngit--short-options args "ls-remote" "qtbh" "o" nil)))
       (let ((a (pop args)))
+        (when (and (not literal) (string-prefix-p "--" a) (not (equal a "--")))
+          (let* ((separator (string-search "=" a))
+                 (name (substring a 2 separator))
+                 (positive (string-remove-prefix "no-" name))
+                 (negated (not (equal positive name)))
+                 (options '("quiet" "upload-pack" "tags" "branches" "heads" "refs"
+                            "get-url" "sort" "exit-code" "symref" "server-option"))
+                 (matches (unless (member positive options)
+                            (seq-filter (lambda (option) (string-prefix-p positive option)) options))))
+            (when (cdr matches)
+              (let ((choices (last matches 2))
+                    (prefix (if negated "--no-" "--")))
+                (ngit-native-write-stderr
+                 (format "error: ambiguous option: %s (could be %s%s or %s%s)\n"
+                         name prefix (car choices) prefix (cadr choices)))
+                (ngit--option-help "ls-remote")))
+            (when matches
+              (setq a (concat (if negated "--no-" "--") (car matches)
+                              (and separator (substring a separator)))))))
         (cond (literal (if remote (push (ngit-refname-bytes a) names) (setq remote a)))
               ((ngit--option-stop-p a) (setq literal t))
-              ((member a '("--heads" "-h" "--branches")) (setq heads t))
+              ((member a '("--heads" "-h" "-b" "--branches")) (setq heads t))
               ((member a '("--tags" "-t")) (setq tags t))
               ((equal a "--refs") (setq refs-only t))
               ((equal a "--symref") (setq symrefs t))
               ((equal a "--exit-code") (setq exit-code t))
               ((member a '("-q" "--quiet")) (setq quiet t))
-              ((equal a "--get-url") (setq sort-key 'url))
+              ((equal a "--get-url") (setq get-url t))
+              ((member a '("--no-heads" "--no-branches")) (setq heads nil))
+              ((equal a "--no-tags") (setq tags nil))
+              ((equal a "--no-symref") (setq symrefs nil))
+              ((equal a "--no-refs") (setq refs-only nil))
+              ((equal a "--no-quiet") (setq quiet nil))
+              ((equal a "--no-exit-code") (setq exit-code nil))
+              ((equal a "--no-get-url") (setq get-url nil))
+              ((equal a "--no-sort") (setq sort-key nil))
+              ((equal a "--no-upload-pack") (setq ngit-tr--upload-program nil))
               ((equal a "--upload-pack")
                (setq ngit-tr--upload-program (or (pop args) (ngit--option-missing "ls-remote" a))))
               ((string-prefix-p "--upload-pack=" a)
                (setq ngit-tr--upload-program (substring a 14)))
-              ((string-prefix-p "--sort=" a) nil)
+              ((or (equal a "--sort") (string-prefix-p "--sort=" a))
+               (let ((key (if (equal a "--sort")
+                              (or (pop args) (ngit--option-missing "ls-remote" a))
+                            (substring a 7))))
+                 (setq sort-descending (string-prefix-p "-" key)
+                       sort-key (string-remove-prefix "-" key))))
               ((or (member a '("-o" "--server-option" "--no-server-option"))
                    (string-prefix-p "--server-option=" a) (string-prefix-p "-o" a))
                (setq args (ngit-tr--parse-server-option a args)))
-              ((string-prefix-p "-" a) (ngit--die-with 129 "error: unknown option `%s'" a))
+              ((string-prefix-p "-" a)
+               (ngit--option-error "ls-remote" a "error: unknown option `%s'" a))
               ((null remote) (setq remote a)) (t (push (ngit-refname-bytes a) names)))))
     (setq ngit-tr--server-options (nreverse ngit-tr--server-options))
+    (when (and (stringp sort-key) (not (equal sort-key "refname")))
+      (require 'ngit-for-each-ref)
+      (require 'ngit-branch)
+      (ngit--ref-format-validate
+       (concat "%(" (aref (ngit-for-each-ref--sort-spec sort-key) 2) ")") t))
     (when (and repo (null remote) (ngit-tr--no-remote-p repo))
       (ngit--die "fatal: No remote configured to list refs from."))
     (let* ((implicit (null remote)) (remote (or remote (if repo (ngit-tr--default-remote repo) "origin")))
            (url (ngit-tr--url repo remote)))
-      (if (eq sort-key 'url) (progn (ngit--emit url "\n") 0)
+      (when (and (not get-url) (string-empty-p url))
+        (ngit--die "fatal: bad repository ''"))
+      (if get-url (progn (ngit--emit url "\n") 0)
         (let* ((ngit-tr--upload-program
                 (or ngit-tr--upload-program
                     (and repo (ngit-config-get repo (concat "remote." remote ".uploadpack")))))
@@ -1099,7 +1413,34 @@ then lets a repository of another format go on."
               (let* ((adv (ngit-tr--advertise
                            conn nil (append (and tags '("refs/tags/"))
                                             (and heads '("refs/heads/")))))
-                     (refs (car adv)))
+                     (refs (car adv))
+                     (sort-by-name (and sort-key (not get-url)))
+                     (separate-peeled (and (not refs-only) (or sort-by-name names))))
+                (when separate-peeled
+                  (setq refs
+                        (cl-mapcan (lambda (ref)
+                                     (cons ref (when (nth 3 ref)
+                                                 (list (list (concat (car ref) "^{}") (nth 3 ref))))))
+                                   refs)))
+                (when sort-by-name
+                  (setq refs
+                        (if (equal sort-key "refname")
+                            (sort refs (lambda (left right)
+                                         (if sort-descending (string> (car left) (car right))
+                                           (string< (car left) (car right)))))
+                          (condition-case failure
+                              (ngit-for-each-ref--sort
+                               repo refs (list (if sort-descending (concat "-" sort-key) sort-key)))
+                            (error
+                             (let ((missing
+                                    (seq-find (lambda (ref)
+                                                (and (cadr ref)
+                                                     (or (not repo)
+                                                         (not (ngit-object-exists-p repo (ngit-unhex (cadr ref)))))))
+                                              (append (cdr refs) (list (car refs))))))
+                               (if missing
+                                   (ngit--die "fatal: missing object %s for %s" (cadr missing) (car missing))
+                                 (signal (car failure) (cdr failure)))))))))
                 (unless (or (ngit-tr--inline-p conn)
                             (and (fboundp 'ngit-http-dumb-p) (ngit-http-dumb-p conn)))
                   (ngit-transport-write conn "0000"))
@@ -1117,7 +1458,8 @@ then lets a repository of another format go on."
                       (setq count (1+ count))
                       (when (and symrefs (nth 2 ref)) (ngit--emit "ref: " (nth 2 ref) "\t" name "\n"))
                       (ngit--emit oid "\t" name "\n")
-                      (when (and (nth 3 ref) (not refs-only)) (ngit--emit (nth 3 ref) "\t" name "^{}\n")))))
+                      (when (and (nth 3 ref) (not refs-only) (not separate-peeled))
+                        (ngit--emit (nth 3 ref) "\t" name "^{}\n")))))
                 (if (and exit-code (= count 0)) 2 0))
             (ngit-tr--finish-write conn)
             (ngit-tr--close conn)))))))
@@ -1244,7 +1586,8 @@ then lets a repository of another format go on."
   (let (bare branch no-checkout no-local no-hardlinks quiet source dest template no-tags single
         (ngit--shared-mode-fixed 'unset)
         shared references dissociate mirror origin separate ref-format parameters reject-shallow
-        unsupported literal local family sparse
+        unsupported literal local sparse bundle-uri bundle-settings
+        (ngit-transport--address-family nil)
         recurse shallow-submodules remote-submodules also-filter jobs
         (ngit-tr--fetch-progress nil)
         (ngit-tr--clone t)
@@ -1286,7 +1629,8 @@ then lets a repository of another format go on."
               ((equal a "--no-ref-format") (setq ref-format nil))
               ((equal a "--no-config") (setq parameters nil))
               ((equal a "--no-jobs") (setq jobs nil))
-              ((member a '("-4" "--ipv4" "-6" "--ipv6")) (setq family a))
+              ((member a '("-4" "--ipv4" "-6" "--ipv6"))
+               (setq ngit-transport--address-family (if (member a '("-4" "--ipv4")) 4 6)))
               ((member option '("-c" "--config" "--separate-git-dir" "--ref-format" "-j" "--jobs"))
                (let ((value (or (and equals (substring a (1+ equals))) (pop args)
                                 (ngit--option-missing "clone" option))))
@@ -1315,11 +1659,9 @@ then lets a repository of another format go on."
                      filters))
               ((equal a "--no-filter") (setq filters nil))
               ((equal option "--bundle-uri")
-               (unless equals
-                 (unless (pop args) (ngit--option-missing "clone" option)))
-               (push option unsupported))
-              ((equal a "--no-bundle-uri")
-               (setq unsupported (delete "--bundle-uri" unsupported)))
+               (setq bundle-uri (if equals (substring a (1+ equals))
+                                  (or (pop args) (ngit--option-missing "clone" option)))))
+              ((equal a "--no-bundle-uri") (setq bundle-uri nil))
               ((equal a "--no-tags") (setq no-tags t))
               ((equal a "--tags") (setq no-tags nil))
               ((equal a "--single-branch") (setq single t))
@@ -1376,6 +1718,8 @@ then lets a repository of another format go on."
       (ngit--die "fatal: options '--bare' and '--separate-git-dir' cannot be used together"))
     (when (and ref-format (not (equal ref-format "files")))
       (ngit--die "fatal: unknown ref storage format '%s'" ref-format))
+    (when (and bundle-uri (ngit-tr--deepening-p))
+      (ngit--die "fatal: options '--bundle-uri' and '--depth/--shallow-since/--shallow-exclude' cannot be used together"))
     (when unsupported (ngit--die "fatal: clone option '%s' is not supported" (car (last unsupported))))
     (when filters
       (require 'ngit-filter-spec)
@@ -1384,7 +1728,7 @@ then lets a repository of another format go on."
     ;; Set before connecting: a filtered request needs a real upload-pack.
     (setq ngit-tr--filter filter)
     (when (and also-filter filter)
-      (if recurse (ngit--die "ngit: --also-filter-submodules is not supported")
+      (unless recurse
         (ngit--die "fatal: the option '--also-filter-submodules' requires '--recurse-submodules'")))
     (let* ((resolved (let ((process-environment (copy-sequence process-environment)))
                        (when common (setenv "GIT_COMMON_DIR" common))
@@ -1439,7 +1783,8 @@ then lets a repository of another format go on."
                               (or worktree dest)
                               (if (string-empty-p dest) "No such file or directory" "Permission denied"))))))
             (unless quiet
-              (ngit-native-write-stderr (concat "Cloning into " (if bare "bare repository " "") "'" dest "'...\n")))
+              (ngit-native-write-stderr
+               (concat "Cloning into " (if bare "bare repository " "") "'" dest "'...\n")))
             (when (and also-filter (not filter))
               (ngit--die "fatal: the option '--also-filter-submodules' requires '--filter'"))
             (when (and (not separate) (not (file-directory-p gitdir))
@@ -1504,17 +1849,12 @@ then lets a repository of another format go on."
               (when (and (not (stringp resolved))
                          (string-match "^\\([A-Za-z][A-Za-z0-9+.-]*\\)\\(?:://\\|::\\)" transport-url))
                 (let ((helper (match-string 1 transport-url)))
-                  (unless (member helper '("file" "ssh" "http" "https"))
+                  (unless (member helper '("file" "ssh" "http" "https" "git" "ext" "fd"))
                     (ngit-native-write-stderr
                      (format "git: 'remote-%s' is not a git command. See 'git --help'.\n" helper))
                     (when (member helper '("foo" "fp" "ft"))
                       (ngit-native-write-stderr "\nThe most similar command is\n\tremote-ftp\n"))
                     (ngit--die "fatal: remote helper '%s' aborted session" helper))))
-              (when (and family
-                         (or (string-prefix-p "http://" transport-url)
-                             (string-prefix-p "https://" transport-url)
-                             (not (eq (car (ngit-transport--parse-url transport-url)) 'local))))
-                (ngit--die "fatal: requested clone transport options are unsupported"))
               (let ((ngit-transport--quiet quiet))
                 (setq conn (ngit-tr--open-upload repo transport-url))))
             (let* ((specs (ngit-config-get-all repo (concat "remote." origin ".fetch")))
@@ -1528,6 +1868,10 @@ then lets a repository of another format go on."
                                             (and branch (ngit-tr--ref-prefixes (list branch))))
                                           (unless no-tags '("refs/tags/"))
                                           (ngit-tr--ref-prefixes specs)))))
+                 (_bootstrap
+                  (when bundle-uri
+                    (require 'ngit-clone-bundle)
+                    (setq bundle-settings (ngit-clone-bundle-bootstrap repo bundle-uri))))
                  (refs (car adv))
                  ;; The repository was made before the server told its
                  ;; object format; record it now, as Git orders the config.
@@ -1555,7 +1899,8 @@ then lets a repository of another format go on."
                  (http-clone (and conn (fboundp 'ngit-http-p) (ngit-http-p conn)))
                  (dumb-http-clone (and http-clone (fboundp 'ngit-http-dumb-p) (ngit-http-dumb-p conn)))
                  (msg (concat "clone: from " (ngit-tr--display-url url)))
-                 (ngit-tr--clone t) (ngit-tr--include-tag (and single (not no-tags)))
+                 (ngit-tr--clone t)
+                 (ngit-tr--include-tag (and single (not no-tags) t))
                  wants packed loose-tags copied)
             (when (and head (nth 1 head) (null (nth 2 head))
                        (not (getenv "GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME"))
@@ -1669,7 +2014,8 @@ then lets a repository of another format go on."
                 (set-file-modes (ngit--config-file repo) #o600))
               (ngit-config-set-batch repo (nreverse writes))
               (when (= ngit-hash-raw 32)
-                (ngit-config-set repo "extensions.objectformat" "sha256")))
+                (ngit-config-set repo "extensions.objectformat" "sha256"))
+              (when bundle-settings (ngit-config-set-batch repo bundle-settings)))
             (dolist (ref (nreverse loose-tags))
               (ngit-ref-write repo (car ref) (nth 1 ref)))
             (when packed
@@ -1781,7 +2127,8 @@ then lets a repository of another format go on."
                         (ngit-submodule-clone-recurse
                          repo (list :quiet quiet :progress (eq ngit-tr--fetch-progress t)
                                     :shallow shallow-submodules :remote remote-submodules :jobs jobs
-                                    :single-branch single))))))
+                                    :single-branch single
+                                    :filter (and also-filter filter)))))))
             (ngit-transport-junk 'none)
             (when (and (null oid) copied (not quiet))
               (ngit-native-write-stderr "done.\n"))
@@ -1809,6 +2156,14 @@ A tag that is only the source of a refspec is still followed, as in git."
       (when (nth 2 item) (puthash (nth 2 item) t table)))
     table))
 
+(defun ngit-tr--prefetch-refspec (spec)
+  "Move SPEC below refs/prefetch/, or drop it when it has no ref to update."
+  (ngit-tr--validate-refspec spec t)
+  (pcase-let ((`(,src ,dst ,_force ,negative) (ngit-tr--refspec spec)))
+    (cond (negative spec)
+          ((and dst (not (string-prefix-p "refs/tags/" src)))
+           (concat "+" src ":refs/prefetch/" (string-remove-prefix "refs/" dst))))))
+
 (defun ngit-tr--fetch-map (refs specs tracking explicit tags)
   "Return (SOURCE OID DEST FORCE MERGE IGNORE-HEAD) entries in fetch order."
   (let (out seen)
@@ -1829,7 +2184,8 @@ A tag that is only the source of a refspec is still followed, as in git."
               (let ((dest (and dst (ngit-tr--expand dst capture))))
                 (when dest (ngit-tr--safe-ref dest))
                 (push (list name (nth 1 ref) dest force explicit) out)))))
-        (unless (or found wild) (ngit--die "fatal: couldn't find remote ref %s" src))))
+        (unless (or found wild)
+          (ngit--die "fatal: couldn't find remote ref %s" src))))
     (when tags
       (dolist (ref refs)
         (when (and (string-prefix-p "refs/tags/" (car ref))
@@ -1843,16 +2199,21 @@ A tag that is only the source of a refspec is still followed, as in git."
         (let ((ref (assoc name refs)))
           (dolist (track tracking)
             (let* ((p (ngit-tr--refspec track))
-                   (capture (ngit-tr--match (car p) name))
+                   (src (if (equal (car p) "") "HEAD" (car p)))
+                   (capture
+                    (unless (nth 3 p)
+                      (if (string-search "*" src) (ngit-tr--match src name)
+                        (equal name (car (ngit-tr--find refs src))))))
                    (dest (and capture (nth 1 p)
                               (ngit-tr--fetch-dst (ngit-tr--expand (nth 1 p) capture)))))
-              (when (and dest
-                         (not (seq-some
-                               (lambda (item)
-                                 (and (equal (car item) name)
-                                      (equal (nth 2 item) dest)))
-                               out)))
-                (ngit-tr--safe-ref dest)
+              (when (and capture
+                         (or (not dest)
+                             (not (seq-some
+                                   (lambda (item)
+                                     (and (equal (car item) name)
+                                          (equal (nth 2 item) dest)))
+                                   out))))
+                (when dest (ngit-tr--safe-ref dest))
                 (push (list name (nth 1 ref) dest (nth 2 p) nil t) out)))))))
     (setq out (seq-remove
                (lambda (item)
@@ -1901,10 +2262,22 @@ A tag that is only the source of a refspec is still followed, as in git."
         (push (nth 1 item) incoming)))
     (nreverse incoming)))
 
-(defun ngit-tr--display-fetch (url rows &optional width)
+(defun ngit-tr--fetch-compact-destination (source destination)
+  "Return Git's compact display form of SOURCE and DESTINATION."
+  (cond
+   ((equal source destination) "*")
+   ((and (string-suffix-p (concat "/" source) destination)
+         (> (length destination) (length source)))
+    (concat (substring destination 0 (- (length destination) (length source))) "*"))
+   (t destination)))
+
+(defun ngit-tr--display-fetch (url rows &optional width compact header-shown)
   (when rows
     (setq url (replace-regexp-in-string "/+\\'" "" url))
-    (ngit-native-write-stderr (concat "From " (ngit-tr--display-url (if (string-suffix-p ".git" url) (substring url 0 -4) url)) "\n"))
+    (unless header-shown
+      (ngit-native-write-stderr
+       (concat "From " (ngit-tr--display-url (if (string-suffix-p ".git" url) (substring url 0 -4) url))
+               "\n")))
     (let ((source-width (or width 10)) (summary-width 17))
       (dolist (row rows)
         (unless width (setq source-width (max source-width (ngit--display-width (nth 2 row)))))
@@ -1916,8 +2289,27 @@ A tag that is only the source of a refspec is still followed, as in git."
                (padding (make-string (max 0 (- source-width (string-bytes source))) ?\s)))
           (ngit-native-write-stderr
            (concat " " (car row) " " (ngit--pad-to (nth 1 row) summary-width) " "
-                   source padding " -> " (nth 3 row)
+                   source padding " -> " (if compact
+                                            (ngit-tr--fetch-compact-destination source (nth 3 row))
+                                          (nth 3 row))
                    (if (nth 4 row) (concat "  (" (nth 4 row) ")") "") "\n")))))))
+
+(defun ngit-tr--report-fetch (repo url rows width quiet porcelain &optional header-shown)
+  (unless quiet
+    (if porcelain
+        (dolist (row rows)
+          (ngit--emit (format "%s %s %s %s\n" (car row)
+                              (or (nth 5 row) ngit-hash-null)
+                              (or (nth 6 row) ngit-hash-null)
+                              (nth 7 row))))
+      (ngit-tr--display-fetch
+       url rows width (equal (ngit-config-get repo "fetch.output") "compact") header-shown))))
+
+(defun ngit-tr--warn-forced-updates ()
+  (ngit-native-write-stderr
+   (concat "warning: fetch normally indicates which branches had a forced update,\n"
+           "but that check has been disabled; to re-enable, use '--show-forced-updates'\n"
+           "flag or run 'git config fetch.showForcedUpdates true'\n")))
 
 (defun ngit-tr--fetch-remotes (repo all multiple remote specs)
   (let (names)
@@ -1960,14 +2352,17 @@ A tag that is only the source of a refspec is still followed, as in git."
       (ngit--die "fatal: parallel fetch is not supported on Windows"))
     (unless (or append no-write)
       (ngit-write-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
-    (if parallel
-        (progn
-          (require 'ngit-transport-fetch-parallel)
-          (unwind-protect
-              (ngit-tr--fetch-parallel remotes jobs quiet porcelain argv)
-            (aset repo 3 nil)
-            (aset repo 4 nil)))
-      (ngit-tr--fetch-sequential repo remotes quiet porcelain argv))))
+    (prog1
+        (if parallel
+            (progn
+              (require 'ngit-transport-fetch-parallel)
+              (unwind-protect
+                  (ngit-tr--fetch-parallel repo remotes jobs quiet porcelain argv)
+                (aset repo 3 nil)
+                (aset repo 4 nil)))
+          (ngit-tr--fetch-sequential repo remotes quiet porcelain argv))
+      (when ngit-tr--pulling
+        (setq ngit-tr--merge-heads (ngit-tr--fetched-merge-heads repo))))))
 
 (defun ngit-tr--fetch-sequential (repo remotes quiet porcelain argv)
   (let ((result 0))
@@ -1977,8 +2372,10 @@ A tag that is only the source of a refspec is still followed, as in git."
       (aset repo 4 nil)
       (unless (or quiet porcelain) (ngit--emit (format "Fetching %s\n" remote))
         (ngit--flush))
-      (let* ((ngit-tr--action "fetch")
+      (let* ((ngit-tr--action (if ngit-tr--pulling ngit-tr--action "fetch"))
              (ngit-tr--merge-heads nil)
+             (ngit-tr--pull-names nil)
+             (ngit-tr--pull-rebasing nil)
              (ngit--pack-order nil)
              (ngit--commit-table (make-hash-table :test 'equal))
              (ngit-object--hex-cache (make-hash-table :test 'equal))
@@ -2010,6 +2407,7 @@ A tag that is only the source of a refspec is still followed, as in git."
            ((string-prefix-p "refs/tags/" ref) "not setting upstream for a remote tag")
            (t "unknown branch type"))))
     (if warning (ngit-native-write-stderr (concat "warning: " warning "\n"))
+      ;; Git records the upstream in a dry run too.
       (require 'ngit-config-edit)
       (let ((key (concat "branch." (ngit-refname-text branch) ".")))
         (ngit-config-set repo (concat key "remote") remote)
@@ -2048,32 +2446,57 @@ A tag that is only the source of a refspec is still followed, as in git."
 (defvar ngit-tr--parser-command "fetch"
   "Whose usage text a bad fetch option shows: `pull' runs the fetch parser.")
 
+(declare-function ngit-maint-after-refetch "ngit-maint" (repo quiet))
+
+(defun ngit-tr--maintain-refetch (repo quiet)
+  "Run post-refetch maintenance, reporting a task failure without masking fetch."
+  (require 'ngit-maint)
+  (condition-case failure
+      (ngit-maint-after-refetch repo quiet)
+    (ngit-fatal
+     (ngit-native-write-stderr (concat (cadr failure) "\nerror: task 'gc' failed\n")))))
+
 (defun ngit-cmd-fetch (repo args)
   (when (equal args '("-h")) (ngit--option-help "fetch"))
-  (let ((ngit-tr--action
+  (let ((ngit-neg--algorithm (ngit-neg-algorithm repo))
+        (ngit-tr--action
          (if (equal ngit-tr--action "fetch")
              (or (getenv "GIT_REFLOG_ACTION")
-                 (concat "fetch" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) "")))
+                 (let ((entered (or ngit-cli--unexpanded-option-args args)))
+                   (concat "fetch" (when entered
+                                     (concat " " (mapconcat #'ngit-refname-bytes entered " "))))))
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
-        all multiple dry-run prune-tags porcelain upstream no-write refmap
-        atomic jobs keep update-head-ok progress
+        all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs prefetch
+        (ngit-tr--stdin-only nil)
+        atomic jobs keep update-head-ok progress negotiate-only show-forced-updates unshallow
+        (auto-maintenance t)
+        (ngit-transport--address-family nil)
         submodules submodules-default submodule-prefix (ngit-tr--fetch-tips nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
         (ngit-tr--shallow-since nil) (ngit-tr--shallow-exclude nil)
         (ngit-tr--upload-program nil)
         (ngit-tr--server-options nil)
-        (ngit-tr--filter-option nil) (ngit-tr--refetch nil))
+        (ngit-tr--filter-option nil) (ngit-tr--refetch nil)
+        (ngit-tr--update-shallow nil)
+        (ngit-tr--negotiation-tips nil))
     (while args
-      (setq args (ngit--short-options args "fetch" "pPtqvfamknu" "oj" nil))
+      (setq args (ngit--short-options args "fetch" "pPtqvfamknu46" "oj" nil))
       (let ((a (pop args)))
         (cond ((ngit--option-stop-p a)
                (unless remote (setq remote (pop args)))
                (setq specs (nconc (reverse args) specs) args nil))
+              ((member a '("-4" "--ipv4" "-6" "--ipv6"))
+               (setq ngit-transport--address-family (if (member a '("-4" "--ipv4")) 4 6)))
               ((member a '("--prune" "-p")) (setq prune t))
               ((equal a "--no-prune") (setq prune 'off))
+              ((equal a "--unshallow") (setq unshallow t))
               ((ngit-tr--shallow-option-p a)
-               (setq args (ngit-tr--shallow-option repo "fetch" a args)))
+               (let ((was-depth ngit-tr--depth)
+                     (was-relative ngit-tr--depth-relative))
+                 (setq args (ngit-tr--shallow-option repo "fetch" a args))
+                 (when (and was-depth (not (eq was-relative ngit-tr--depth-relative)))
+                   (ngit--die "fatal: options '--deepen' and '--depth' cannot be used together"))))
               ((equal a "--upload-pack")
                (setq ngit-tr--upload-program (or (pop args) (ngit--option-missing "fetch" a))))
               ((or (equal a "--filter") (string-prefix-p "--filter=" a))
@@ -2100,10 +2523,25 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((equal a "--no-porcelain") (setq porcelain nil))
               ((equal a "--set-upstream") (setq upstream t))
               ((equal a "--no-set-upstream") (setq upstream nil))
+              ((equal a "--stdin") (setq stdin-refspecs t))
+              ((equal a "--prefetch") (setq prefetch t))
+              ((equal a "--no-prefetch") (setq prefetch nil))
               ((equal a "--no-write-fetch-head") (setq no-write t))
               ((equal a "--write-fetch-head") (setq no-write nil))
               ((equal a "--atomic") (setq atomic t))
               ((equal a "--no-atomic") (setq atomic nil))
+              ((equal a "--update-shallow") (setq ngit-tr--update-shallow t))
+              ((equal a "--no-update-shallow") (setq ngit-tr--update-shallow nil))
+              ((equal a "--negotiate-only") (setq negotiate-only t))
+              ((equal a "--no-negotiate-only") (setq negotiate-only nil))
+              ((equal a "--show-forced-updates") (setq show-forced-updates t))
+              ((equal a "--no-show-forced-updates") (setq show-forced-updates 'off))
+              ((equal a "--negotiation-tip")
+               (push (or (pop args) (ngit--option-missing "fetch" a))
+                     ngit-tr--negotiation-tips))
+              ((string-prefix-p "--negotiation-tip=" a)
+               (push (substring a 18) ngit-tr--negotiation-tips))
+              ((equal a "--no-negotiation-tip") (setq ngit-tr--negotiation-tips nil))
               ;; Received objects are already stored as a pack.
               ((member a '("--keep" "-k")) (setq keep t))
               ((equal a "--no-keep") (setq keep nil))
@@ -2133,7 +2571,9 @@ A tag that is only the source of a refspec is still followed, as in git."
                       (value (if eq-pos (substring a (1+ eq-pos)) (pop args))))
                  (unless value (ngit--option-missing "fetch" a))
                  (if (string-prefix-p "--refmap" a)
-                     (push (ngit-refname-bytes value) refmap)
+                     (if (string-empty-p value)
+                         (setq refmap '(""))
+                       (push (ngit-refname-bytes value) refmap))
                    (unless (string-match-p "\\`[+-]?[0-9]+\\'" value)
                      (ngit--die-with 129 "error: option `jobs' expects a numerical value"))
                    (let ((count (string-to-number value)))
@@ -2145,7 +2585,9 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((member a '("--no-quiet" "--no-verbose")) (setq quiet nil verbose nil))
               ((member a '("-f" "--force")) (setq force t))
               ((member a '("-a" "--append")) (setq append t))
-              ((member a '("--no-auto-maintenance" "--no-auto-gc" "--no-write-commit-graph")) nil)
+              ((member a '("--no-auto-maintenance" "--no-auto-gc")) (setq auto-maintenance nil))
+              ((member a '("--auto-maintenance" "--auto-gc")) (setq auto-maintenance t))
+              ((equal a "--no-write-commit-graph") nil)
               ((or (member a '("-o" "--server-option" "--no-server-option"))
                    (string-prefix-p "--server-option=" a) (string-prefix-p "-o" a))
                (setq args (ngit-tr--parse-server-option a args)))
@@ -2156,11 +2598,30 @@ A tag that is only the source of a refspec is still followed, as in git."
                                        (string-remove-prefix "--" (string-remove-prefix "-" a)))
                    (ngit--die-with 129 "error: unknown option `%s'" a)))
               ((null remote) (setq remote a)) (t (push a specs)))))
-    (setq specs (nreverse specs)
-          ngit-tr--pull-names (cons remote specs)
+    (when (and negotiate-only (null ngit-tr--negotiation-tips))
+      (ngit--die "fatal: --negotiate-only needs one or more --negotiation-tip=*"))
+    (when unshallow
+      (when ngit-tr--depth
+        (ngit--die "fatal: options '--depth' and '--unshallow' cannot be used together"))
+      (ngit-tr--shallow-option repo "fetch" "--unshallow" nil))
+    (setq specs (nreverse specs))
+    (when stdin-refspecs
+      (setq ngit-tr--stdin-only (null specs)
+            specs (nconc specs (ngit-tr--stdin-ref-lines))))
+    ;; The fork point comes from the reflog as it is before the fetch.
+    (when ngit-tr--pull-rebasing
+      (setq ngit-tr--pull-fork (ngit-pull-fork-point repo remote specs)))
+    (setq ngit-tr--pull-names (cons remote specs)
           no-write (or dry-run no-write)
           ngit-tr--server-options (nreverse ngit-tr--server-options))
+    (when (and stdin-refspecs
+               (or multiple
+                   (and remote (ngit-tr--config-all repo (concat "remotes." remote)))))
+      (ngit--die "fatal: --stdin can only be used when fetching from one remote"))
     (let* ((configured-jobs (ngit-config-int repo "fetch.parallel" 1))
+           (check-forced (if (eq show-forced-updates 'off) nil
+                           (if show-forced-updates t
+                             (ngit-config-bool repo "fetch.showForcedUpdates" t))))
            (all (or (eq all t) (and (null all) (null remote)
                                      (ngit-config-bool repo "fetch.all" nil))))
            (remotes (ngit-tr--fetch-remotes repo all multiple remote specs))
@@ -2171,10 +2632,31 @@ A tag that is only the source of a refspec is still followed, as in git."
         (ngit--die "fatal: fetch.parallel cannot be negative"))
       (when (and porcelain (memq submodules '(yes on-demand)))
         (ngit--die "fatal: options '--porcelain' and '--recurse-submodules' cannot be used together"))
+      (when (and stdin-refspecs batch)
+        (ngit--die "fatal: --stdin can only be used when fetching from one remote"))
       (setq submodules (if porcelain 'no (or submodules (ngit-tr--fetch-recurse-config repo))))
+      (when (and negotiate-only
+                 (or batch multiple
+                     (and remote (ngit-tr--config-all repo (concat "remotes." remote)))
+                     (and (null remote) (ngit-tr--no-remote-p repo))))
+        (ngit--die "fatal: must supply remote when using --negotiate-only"))
+      (when (and (or batch all multiple) (stringp ngit-tr--filter-option))
+        (ngit--die "fatal: --filter can only be used with the remote configured in extensions.partialclone"))
+      (when (and ngit-tr--negotiation-tips
+                 (or negotiate-only (and (not (or batch all remote)) (ngit-tr--no-remote-p repo))))
+        (setq ngit-tr--negotiation-tips
+              (ngit-neg-resolve-tips repo (nreverse ngit-tr--negotiation-tips))))
+      (unless negotiate-only
+        (let ((bundle-uri (ngit-config-get repo "fetch.bundleuri")))
+          (when (and bundle-uri (not (string-empty-p bundle-uri)))
+            (require 'ngit-clone-bundle)
+            (ngit-clone-bundle-bootstrap repo bundle-uri t))))
       (cond
-       ;; An empty repository argument has no transport. FETCH_HEAD still
-       ;; follows the same write options as a fetch without a default remote.
+       (negotiate-only
+        (ngit-tr--fetch-negotiate-only
+         repo (or remote (and all (car remotes)) (ngit-tr--default-remote repo)) verbose))
+       ;; Without a default remote, or with an empty repository argument, there
+       ;; is nothing to do, which is no error.
        ((and (not (or batch all))
              (or (equal remote "") (and (null remote) (ngit-tr--no-remote-p repo))))
         (unless (or append no-write)
@@ -2183,31 +2665,41 @@ A tag that is only the source of a refspec is still followed, as in git."
        (batch
             (when atomic
               (ngit--die "fatal: --atomic can only be used when fetching from one remote"))
-            (ngit-tr--fetch-multiple
-             repo remotes (or jobs configured-jobs)
-             append no-write quiet porcelain
-             (append (when dry-run '("--dry-run"))
-                     (when prune (list (if (eq prune t) "--prune" "--no-prune")))
-                     (when prune-tags (list (if (eq prune-tags t) "--prune-tags" "--no-prune-tags")))
-                     (when update-head-ok '("--update-head-ok"))
-                     (when force '("--force"))
-                     (when keep '("--keep"))
-                     (ngit-tr--recurse-arguments submodules)
-                     (when submodules-default
-                       (list "--recurse-submodules-default" (symbol-name submodules-default)))
-                     (when submodule-prefix (list "--submodule-prefix" submodule-prefix))
-                     (cond (tags '("--tags")) (no-tags '("--no-tags")))
-                     (cond (quiet '("-q")) (verbose (make-list (min 2 verbose) "-v")))
-                     (when no-write '("--no-write-fetch-head"))
-                     (when porcelain '("--porcelain")))))
+            (let ((status
+                   (ngit-tr--fetch-multiple
+                    repo remotes (or jobs configured-jobs)
+                    append no-write quiet porcelain
+                    (append (when dry-run '("--dry-run"))
+                            (when prune (list (if (eq prune t) "--prune" "--no-prune")))
+                            (when prune-tags (list (if (eq prune-tags t) "--prune-tags" "--no-prune-tags")))
+                            (when update-head-ok '("--update-head-ok"))
+                            (when force '("--force"))
+                            (when ngit-transport--address-family
+                              (list (format "-%d" ngit-transport--address-family)))
+                            (when keep '("--keep"))
+                            (ngit-tr--recurse-arguments submodules)
+                            (when submodules-default
+                              (list "--recurse-submodules-default" (symbol-name submodules-default)))
+                            (when submodule-prefix (list "--submodule-prefix" submodule-prefix))
+                            (cond (tags '("--tags")) (no-tags '("--no-tags")))
+                            (cond (quiet '("-q")) (verbose (make-list (min 2 verbose) "-v")))
+                            (when no-write '("--no-write-fetch-head"))
+                            (when porcelain '("--porcelain"))))))
+              (when (and ngit-tr--refetch auto-maintenance)
+                (ngit-tr--maintain-refetch repo quiet))
+              status))
        (t
-        (let ((status
-               (ngit-tr--fetch-one
-                repo (or (and all (car remotes)) remote (ngit-tr--default-remote repo))
-                (ngit-tr--tag-refspecs specs t)
-                prune prune-tags tags no-tags quiet force append verbose dry-run
-                porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress))
-              (top (ngit-repo-toplevel repo)))
+        (let* ((ngit-tr--fetch-keep keep)
+               (status
+                (ngit-tr--fetch-one
+                 repo (or (and all (car remotes)) remote (ngit-tr--default-remote repo))
+                 (ngit-tr--tag-refspecs specs t)
+                 prune prune-tags tags no-tags quiet force append verbose dry-run
+                 porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress prefetch
+                 check-forced))
+               (top (ngit-repo-toplevel repo)))
+          (when (and (= status 0) ngit-tr--refetch auto-maintenance)
+            (ngit-tr--maintain-refetch repo quiet))
           ;; Nothing is loaded for a repository that shows no sign of submodules.
           (if (and (= status 0) (not (eq submodules 'no)) top
                    (or ngit-tr--fetch-tips (eq submodules 'yes)
@@ -2217,15 +2709,19 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (ngit-submodule-fetch
                  repo (nreverse ngit-tr--fetch-tips)
                  (list :mode submodules :default submodules-default
+                       :jobs (or jobs (ngit-config-int repo "submodule.fetchJobs" configured-jobs))
                        :prefix (if submodule-prefix (ngit-refname-bytes submodule-prefix) "")
                        :quiet quiet
                        :args (append
+                              (when jobs (list (format "--jobs=%d" jobs)))
                               (when dry-run '("--dry-run"))
                               (when prune (list (if (eq prune t) "--prune" "--no-prune")))
                               (when prune-tags
                                 (list (if (eq prune-tags t) "--prune-tags" "--no-prune-tags")))
                               (when update-head-ok '("--update-head-ok"))
                               (when force '("--force"))
+                              (when ngit-transport--address-family
+                                (list (format "-%d" ngit-transport--address-family)))
                               (when keep '("--keep"))
                               (ngit-tr--recurse-arguments submodules)
                               (cond (tags '("--tags")) (no-tags '("--no-tags")))
@@ -2233,9 +2729,56 @@ A tag that is only the source of a refspec is still followed, as in git."
                               (when (and no-write (not dry-run)) '("--no-write-fetch-head"))))))
             status)))))))
 
+(defun ngit-tr--negotiate-commits (repo url tips)
+  (let* ((ngit-neg--algorithm (or ngit-neg--algorithm (ngit-neg-algorithm repo)))
+         (ngit-tr--negotiate-only t)
+         (conn (ngit-tr--open-upload repo url)))
+    (unwind-protect
+        (let ((adv (ngit-tr--advertise conn)))
+          (unless (= (nth 2 adv) 2)
+            (ngit-native-write-stderr "warning: --negotiate-only requires protocol v2\n")
+            (ngit--die-with 255 ""))
+          (let ((header (concat (ngit-tr--pkt "command=fetch")
+                                (ngit-tr--v2-capabilities conn t)
+                                "0001" (ngit-tr--pkt "wait-for-done")))
+                (state (ngit-neg-init repo nil tips)))
+            (delq nil (append (ngit-tr--negotiate-v2 conn state header) nil))))
+      (ngit-tr--finish-write conn)
+      (ngit-tr--close conn))))
+
+(defun ngit-tr--fetch-negotiate-only (repo remote verbose)
+  (let ((ngit-tr--upload-program
+         (or ngit-tr--upload-program
+             (ngit-config-get repo (concat "remote." remote ".uploadpack"))))
+        (ngit-transport--verbose verbose))
+    (dolist (oid (ngit-tr--negotiate-commits
+                  repo (ngit-tr--url repo remote) ngit-tr--negotiation-tips))
+      (ngit--emit oid "\n"))
+    0))
+
+(defun ngit-tr--push-negotiate (repo url updates)
+  "Return common commits for the non-deletion UPDATES on URL."
+  (let (tips)
+    (dolist (update updates)
+      (unless (equal (aref update 2) ngit-hash-null)
+        (push (list nil (aref update 2)) tips)))
+    (when tips
+      (let ((ngit--commit-table (make-hash-table :test 'equal)))
+        (condition-case failure
+            (ngit-tr--negotiate-commits repo url tips)
+          (ngit-fatal
+           (unless (string-empty-p (cadr failure))
+             (ngit-native-write-stderr (concat (cadr failure) "\n")))
+           (ngit-native-write-stderr
+            "warning: push negotiation failed; proceeding anyway with push\n")
+           nil))))))
+
+(declare-function ngit-remote-ext--warn-bad-command "ngit-remote-ext" ())
+
 (defun ngit-tr--fetch-one
     (repo remote specs prune prune-tags tags no-tags quiet force append verbose
-          dry-run porcelain upstream no-write refmap atomic update-head-ok progress)
+          dry-run porcelain upstream no-write refmap atomic update-head-ok progress prefetch
+          check-forced)
     (let* ((ngit-transport--verbose verbose)
            (remote-key (concat "remote." remote "."))
            (url (let (first)
@@ -2246,13 +2789,18 @@ A tag that is only the source of a refspec is still followed, as in git."
            (prune (if prune (eq prune t)
                     (ngit-config-bool repo (concat remote-key "prune")
                                       (ngit-config-bool repo "fetch.prune" nil))))
-           (prune-tags (and (null specs)
+           ;; The implicit prune refspec is chosen before stdin is read.
+           (prune-tags (and (or (null specs) ngit-tr--stdin-only)
                             (if prune-tags (eq prune-tags t)
                               (ngit-config-bool repo (concat remote-key "pruneTags")
                                                 (ngit-config-bool repo "fetch.pruneTags" nil)))))
-           (tracking (append (ngit-tr--config-all repo (concat remote-key "fetch"))
-                             (when prune-tags '("refs/tags/*:refs/tags/*"))))
-           (explicit (not (null specs)))
+           (tag-refspec (when prune-tags '("refs/tags/*:refs/tags/*")))
+           (tracking (append (ngit-tr--config-all repo (concat remote-key "fetch")) tag-refspec))
+           (cli-specs specs)
+           (specs (if ngit-tr--stdin-only (append tag-refspec specs) specs))
+           (tracking (if prefetch (delq nil (mapcar #'ngit-tr--prefetch-refspec tracking)) tracking))
+           (requested (if prefetch (delq nil (mapcar #'ngit-tr--prefetch-refspec specs)) specs))
+           (explicit (not (null requested)))
            (conn nil) (updates nil) (deletions nil) (auto-tags nil)
            (promisor (and (ngit--partial-p repo)
                           (progn (require 'ngit-promisor)
@@ -2275,15 +2823,23 @@ A tag that is only the source of a refspec is still followed, as in git."
                        (ngit-tr--branch-merge repo branch)))
            (merge-only (and (not explicit) (not tracking) merge
                             (string-match-p "\\`https?://" url)))
-           (specs (or specs tracking (unless merge-only '("HEAD"))))
-           (fetch-head nil) (rows nil) (failed nil) (missing-tags nil) backfill unreceived written atomic-error
+           (specs (or requested tracking
+                      (unless (or merge-only (and prefetch cli-specs)) '("HEAD"))))
+           (fetch-head nil) (rows nil) (failed nil) (missing-tags nil)
+           backfill backfill-rows unreceived written atomic-error header-shown
            (source-width 10))
+      (when new-filter
+        (require 'ngit-promisor)
+        (ngit-config-set repo "core.repositoryformatversion" "1")
+        (ngit-config-set-batch repo (ngit-promisor-config remote new-filter))
+        (ngit-promisor-warn-invalid-name repo remote))
+      (when ngit-tr--negotiation-tips
+        (setq ngit-tr--negotiation-tips
+              (ngit-neg-resolve-tips repo (nreverse ngit-tr--negotiation-tips))))
       (unless (or tags no-tags)
         (let ((tagopt (ngit-config-get repo (concat "remote." remote ".tagOpt"))))
           (setq no-tags (equal tagopt "--no-tags") tags (equal tagopt "--tags"))))
       (dolist (spec specs) (ngit-tr--validate-refspec spec t))
-      (when (and refmap (not explicit))
-        (ngit--die "fatal: --refmap option is only meaningful with command-line refspec(s)"))
       (when explicit
         (dolist (spec (if refmap (remove "" refmap) tracking))
           (ngit-tr--validate-refspec spec t)))
@@ -2297,8 +2853,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                            (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
                         (let ((ngit-transport--quiet quiet))
                           (setq conn (ngit-tr--open-upload repo url)))
-                        (let ((prefixes (ngit-tr--ref-prefixes (if explicit specs tracking))))
-                          (when (and (not explicit) merge)
+                        (let ((prefixes (ngit-tr--ref-prefixes (or cli-specs tracking))))
+                          (when (and (not cli-specs) merge)
                             (setq prefixes (append prefixes (list merge))))
                           (when (and prefixes (or tags (not no-tags)))
                             (setq prefixes (append prefixes '("refs/tags/"))))
@@ -2311,7 +2867,27 @@ A tag that is only the source of a refspec is still followed, as in git."
                                      (lambda (a b) (string< (car a) (car b))))
                              refs))
                  (selected-specs (if merge-only (when (assoc merge refs) (list merge)) specs))
-                 (mapping (ngit-tr--fetch-map refs selected-specs (if refmap (remove "" refmap) tracking) explicit tags))
+                 (mapping
+                  (condition-case err
+                      (progn
+                        (when (and refmap (not explicit))
+                          (ngit--die "fatal: --refmap option is only meaningful with command-line refspec(s)"))
+                        (let ((mapping (ngit-tr--fetch-map refs selected-specs
+                                                          (or refmap tracking) explicit tags)))
+                          (unless (or update-head-ok (ngit-config-bool repo "core.bare" nil))
+                            (dolist (item mapping)
+                              (let* ((dest (nth 2 item))
+                                     (where (and dest (string-prefix-p "refs/heads/" dest)
+                                                 (ngit--branch-checked-out repo dest))))
+                                (when where
+                                  (ngit--die "fatal: refusing to fetch into branch '%s' checked out at '%s'"
+                                             dest (directory-file-name where))))))
+                          mapping))
+                    (ngit-fatal
+                     ;; An upload-pack still waiting for wants can report an
+                     ;; EOF of its own while we close the connection.
+                     (ngit-native-write-stderr (concat (cadr err) "\n"))
+                     (ngit--die-with (or (nth 2 err) 128) ""))))
                  (ngit-tr--include-tag
                   (and (not (or tags no-tags))
                        (seq-some (lambda (item) (and (nth 2 item) (not (nth 5 item)))) mapping)))
@@ -2322,13 +2898,12 @@ A tag that is only the source of a refspec is still followed, as in git."
                        (/= (length (nth 1 (car refs))) ngit-hash-hex))
               (ngit--die-with 1 "fatal: bad revision '%s'\nerror: %s did not send all necessary objects"
                              (nth 1 (car mapping)) (ngit-tr--display-url url)))
-            (unless (or update-head-ok (ngit-config-bool repo "core.bare" nil))
-              (dolist (item mapping)
-                (when (and (nth 2 item) (string-prefix-p "refs/heads/" (nth 2 item)))
-                  (let ((where (ngit--branch-checked-out repo (nth 2 item))))
-                    (when where
-                      (ngit--die "fatal: refusing to fetch into branch '%s' checked out at '%s'"
-                                 (nth 2 item) (directory-file-name where)))))))
+            (when (and append (not no-write))
+              (let ((fetch-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo))))
+                (unless (file-exists-p fetch-file)
+                  (condition-case nil
+                      (ngit-write-file fetch-file "" t)
+                    (file-already-exists nil)))))
             (setq wants (nreverse (mapcar #'cadr mapping)))
             ;; Follow tags whose advertised targets are already wanted or
             ;; present.  Other tags are discovered after receiving the pack.
@@ -2350,36 +2925,76 @@ A tag that is only the source of a refspec is still followed, as in git."
             (setq mapping
                   (append (seq-remove (lambda (item) (nth 5 item)) mapping)
                           (seq-filter (lambda (item) (nth 5 item)) mapping)))
-            (setq wants nil)
-            (dolist (item (sort (copy-sequence mapping) (lambda (a b) (string< (car a) (car b)))))
-              (push (nth 1 item) wants))
-            (setq wants (nreverse wants))
+            (let ((changed
+                   (when (and (ngit-tr--deepening-p) (not ngit-tr--refetch))
+                     (seq-remove
+                      (lambda (item)
+                        (let ((dest (nth 2 item)))
+                          (and dest (equal (ngit-resolve-ref repo dest) (nth 1 item)))))
+                      mapping))))
+              ;; During an update, a depth applies to the refs actually being
+              ;; fetched. With no changes, send all the tips to deepen them.
+              (setq wants
+                    (mapcar #'cadr
+                            (sort (copy-sequence (or changed mapping))
+                                  (lambda (a b) (string< (car a) (car b)))))))
             (dolist (item mapping)
               (when (and (nth 2 item) (not (equal (car item) "HEAD"))
                          (or verbose (not (equal (ngit-resolve-ref repo (nth 2 item)) (nth 1 item)))))
                 (setq source-width (max source-width (ngit--display-width (ngit-tr--short (car item)))))))
+            ;; Report prune candidates before negotiating the incoming pack.
+            (when prune
+              (let ((locals (ngit-tr--local-refs repo))
+                    (prune-specs (if explicit specs tracking))
+                    (mapped (ngit-tr--fetch-destinations mapping)))
+                (dolist (local locals)
+                  (let ((ref (car local)) sources)
+                    (unless (gethash ref mapped)
+                      (dolist (spec prune-specs)
+                        (unless (string-prefix-p "^" spec)
+                          (let* ((p (ngit-tr--refspec spec))
+                                 (dst (ngit-tr--fetch-dst (nth 1 p)))
+                                 (capture (and dst (ngit-tr--match dst ref))))
+                            (when capture (push (ngit-tr--expand (car p) capture) sources))))))
+                    (when (and sources
+                               (not (string-prefix-p "ref: " (or (ngit-read-ref repo ref) "")))
+                               (not (seq-some (lambda (source) (assoc source refs)) sources))
+                               (not (seq-some
+                                     (lambda (spec)
+                                       (and (string-prefix-p "^" spec)
+                                            (seq-some (lambda (source)
+                                                        (ngit-tr--match (substring spec 1) source))
+                                                      sources)))
+                                     prune-specs)))
+                      (cond (dry-run nil)
+                            (atomic (push (list ref (cadr local)) deletions))
+                            (t (ngit--delete-ref repo ref)))
+                      (push (list "-" "[deleted]" "(none)" (ngit-tr--short ref)
+                                  nil (cadr local) nil ref) rows))))))
+            (when rows
+              (ngit-tr--report-fetch repo url (nreverse rows) source-width quiet porcelain)
+              (when porcelain (ngit--flush))
+              (setq header-shown (not quiet) rows nil))
             (let ((needed (seq-some
                            (lambda (oid)
                              (and oid (or ngit-tr--refetch
                                           (not (ngit-object-exists-p repo (ngit-unhex oid))))))
                            wants)))
-              (when dry-run
-                (setq unreceived
-                      (seq-remove (lambda (oid)
-                                    (or (null oid) (ngit-object-exists-p repo (ngit-unhex oid))))
-                                  wants)))
               (ngit-tr--receive repo conn adv wants nil mapping)
-              (when (and new-filter (not dry-run)
-                         (ngit-config-get repo (concat remote-key "url")))
-                (require 'ngit-promisor)
-                (ngit-config-set repo "core.repositoryformatversion" "1")
-                (ngit-config-set-batch repo (ngit-promisor-config remote new-filter)))
+              (when (and (null wants) (ngit-tr--deepening-p))
+                (ngit--die-with 1 ""))
               ;; Git checks upload-pack's status when it requested a pack,
               ;; but accepts a complete advertisement for a no-op fetch.
               (when needed
                 (ngit-tr--finish-write conn)
                 (unless (= 0 (ngit-tr--close conn))
                   (ngit--die-with 1 "error: remote transport failed"))))
+            (when (and new-filter (string-prefix-p "/" remote) mapping (not dry-run))
+              (let ((missing (ngit-object-missing-edge repo wants)))
+                (when missing
+                  (ngit-promisor-warn-invalid-name repo remote)
+                  (ngit--die-with 1 "fatal: missing %s object '%s'\nerror: %s did not send all necessary objects"
+                                  (or (car missing) 'blob) (cdr missing) (ngit-tr--display-url url)))))
             ;; git walks every ref to check what it received, and stops at
             ;; one that names nothing, before any ref is updated.
             (when (and mapping (not dry-run))
@@ -2420,44 +3035,17 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (ngit-tr--finish-write conn)
                 (unless (= 0 (ngit-tr--close conn))
                   (ngit--die-with 1 "error: remote transport failed"))))
-            ;; What is not a commit, or not here in a dry run, is not for merging.
+            ;; Classify merge candidates after the pack is available, even in a dry run.
             (setq mapping
                   (mapcar (lambda (item)
                             (if (and (nth 4 item)
                                      (or dry-run (not (string-prefix-p "refs/heads/" (car item))))
-                                     (not (and (not (member (nth 1 item) unreceived))
-                                               (ngit-object-exists-p repo (ngit-unhex (nth 1 item)))
+                                     (not (and (ngit-object-exists-p repo (ngit-unhex (nth 1 item)))
                                                (ngit-peel repo (nth 1 item) 'commit t))))
                                 (append (seq-take item 4) (list nil) (nthcdr 5 item))
                               item))
                           mapping))
             (setq ngit-tr--merge-heads (ngit-tr--merge-candidates mapping explicit merge))
-            (when prune
-              (let ((locals (ngit-tr--local-refs repo))
-                    (prune-specs (if explicit specs tracking)))
-                (dolist (local locals)
-                  (let ((ref (car local)) sources)
-                    (dolist (spec prune-specs)
-                      (unless (string-prefix-p "^" spec)
-                        (let* ((p (ngit-tr--refspec spec))
-                               (dst (ngit-tr--fetch-dst (nth 1 p)))
-                               (capture (and dst (ngit-tr--match dst ref))))
-                          (when capture (push (ngit-tr--expand (car p) capture) sources)))))
-                    (when (and sources
-                               (not (string-prefix-p "ref: " (or (ngit-read-ref repo ref) "")))
-                               (not (seq-some (lambda (source) (assoc source refs)) sources))
-                               (not (seq-some
-                                     (lambda (spec)
-                                       (and (string-prefix-p "^" spec)
-                                            (seq-some (lambda (source)
-                                                        (ngit-tr--match (substring spec 1) source))
-                                                      sources)))
-                                     prune-specs)))
-                      (cond (dry-run nil)
-                            (atomic (push (list ref (cadr local)) deletions))
-                            (t (ngit--delete-ref repo ref)))
-                      (push (list "-" "[deleted]" "(none)" (ngit-tr--short ref)
-                                  nil (cadr local) nil ref) rows))))))
             ;; store_updated_refs visits merge entries before not-for-merge
             ;; entries, both for FETCH_HEAD and for the displayed updates.
             (let ((for-merge
@@ -2465,15 +3053,16 @@ A tag that is only the source of a refspec is still followed, as in git."
                      (and (not (nth 5 item))
                           (or (nth 4 item)
                               (and (not explicit) (member (car item) (list merge "HEAD"))))))))
-              (setq mapping (append (seq-filter for-merge mapping)
-                                    (seq-remove for-merge mapping)
-                                    backfill)))
+              (setq mapping
+                    (append (seq-filter for-merge mapping)
+                            (seq-remove for-merge mapping) backfill)))
             (dolist (item mapping)
               ;; Git does not look for more tags after a failed update.
               (unless (and (or failed atomic-error) (memq item backfill))
                 (let* ((src (car item)) (oid (nth 1 item)) (dest (nth 2 item))
                        (old (and dest (ngit-resolve-ref repo dest)))
-                       (mergep (or (nth 4 item) (and (not explicit) (equal src merge))
+                       (mergep (or (nth 4 item)
+                                   (and (not explicit) (equal src merge))
                                    (and (not explicit) (equal src "HEAD"))))
                        (tag (string-prefix-p "refs/tags/" src))
                        (dest-tag (and dest (string-prefix-p "refs/tags/" dest)))
@@ -2504,7 +3093,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                                                   ((string-prefix-p "refs/heads/" src) "storing head")
                                                   (t "storing ref"))))
                    (dest-tag (setq code "t" summary "[tag update]" message "updating tag"))
-                   ((ngit-tr--ff-p repo old oid)
+                   ((or (not check-forced) (ngit-tr--ff-p repo old oid))
                     (setq code " " summary (concat (ngit-abbrev repo old) ".." (ngit-abbrev repo oid)) message "fast-forward"))
                    ((or force (nth 3 item))
                     (setq code "+" summary (concat (ngit-abbrev repo old) "..." (ngit-abbrev repo oid))
@@ -2524,16 +3113,20 @@ A tag that is only the source of a refspec is still followed, as in git."
                       (if atomic (push (list dest oid old message) updates)
                         (ngit--write-ref repo dest oid old message))))
                   (when code
-                    (push (list code summary short (if dest (ngit-tr--short dest) "FETCH_HEAD") reason old oid (or dest "FETCH_HEAD")) rows)))))
+                    (let ((row (list code summary short
+                                     (if dest (ngit-tr--short dest) "FETCH_HEAD")
+                                     reason old oid (or dest "FETCH_HEAD"))))
+                      (if (and (not check-forced) (memq item backfill))
+                          (push row backfill-rows)
+                        (push row rows)))))))
             (setq rows (nreverse rows))
-            (unless quiet
-              (if porcelain
-                  (dolist (row rows)
-                    (ngit--emit (format "%s %s %s %s\n" (car row)
-                                        (or (nth 5 row) ngit-hash-null)
-                                        (or (nth 6 row) ngit-hash-null)
-                                        (nth 7 row))))
-                (ngit-tr--display-fetch url rows source-width)))
+            (ngit-tr--report-fetch repo url rows source-width quiet porcelain header-shown)
+            (unless check-forced
+              (ngit-tr--warn-forced-updates)
+              (when backfill
+                (ngit-tr--report-fetch repo url (nreverse backfill-rows) source-width
+                                       quiet porcelain (or header-shown rows))
+                (ngit-tr--warn-forced-updates)))
             (setq fetch-head (nreverse fetch-head))
             (when (and atomic-error (not failed))
               (ngit-native-write-stderr atomic-error)
@@ -2541,7 +3134,7 @@ A tag that is only the source of a refspec is still followed, as in git."
             (when (and atomic (not failed) (not dry-run))
               (require 'ngit-transport-fetch-atomic)
               (ngit-tr--atomic-fetch-refs repo (nreverse updates) (nreverse deletions)))
-            (when (and upstream (not dry-run) (not failed))
+            (when (and upstream (not failed))
               (ngit-tr--fetch-upstream repo remote branch mapping))
             (unless (or no-write (and atomic failed))
               (ngit-write-file
@@ -2549,6 +3142,12 @@ A tag that is only the source of a refspec is still followed, as in git."
              (apply #'concat (mapcar #'cdr
                                      (append (seq-filter #'car fetch-head)
                                              (seq-remove #'car fetch-head)))) nil append))
+            ;; A tag backfill with every object already present disconnects
+            ;; the second helper before it has entered its transport mode.
+            (when (and backfill (not missing-tags) (not failed)
+                       (not (ngit-tr--deepening-p)) (string-prefix-p "ext::" url))
+              (require 'ngit-remote-ext)
+              (ngit-remote-ext--warn-bad-command))
             (if failed 1 0))
         (when conn
           (ngit-tr--finish-write conn)
@@ -2566,6 +3165,15 @@ A tag that is only the source of a refspec is still followed, as in git."
                   (ngit-native-write-stderr
                    (concat "error: " value ": 'preserve' superseded by 'merges'\n")))
                 (ngit--die "fatal: invalid value for '%s': '%s'" key value)))))))
+
+(defun ngit-tr--fetched-merge-heads (repo)
+  "Return the object names that FETCH_HEAD of REPO marks for merging."
+  (let ((file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo))) (heads nil))
+    (when (file-exists-p file)
+      (dolist (line (split-string (ngit--read-file file) "\n" t))
+        (when (string-match "\\`\\([0-9a-f]+\\)\t\t" line)
+          (push (match-string 1 line) heads))))
+    (delete-dups (nreverse heads))))
 
 (defun ngit-tr--pull-up-to-date (repo quiet)
   "Finish a merges pull whose existing linear commits need no replay."
@@ -2618,12 +3226,12 @@ A tag that is only the source of a refspec is still followed, as in git."
 (defun ngit-cmd-pull (repo args)
   (let ((fetch-args nil) (merge-args nil) (rebase nil) (rebase-set nil) ff-option
         (rebase-args nil) (verbosity 0) autostash submodules
-        (action (concat "pull" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) ""))))
+        (action (or (getenv "GIT_REFLOG_ACTION")
+                    (concat "pull" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) "")))))
     (require 'ngit-cli-options)
     (setq args (ngit-cli-options--normalize-long-prefixes "pull" args))
     (while args
-      (setq args (ngit--short-options args "pull" "qrnv" "osX"
-                                     '((?S . "--gpg-sign"))))
+      (setq args (ngit--short-options args "pull" "qnvaftpk46" "osXj" '((?r) (?S . "--gpg-sign"))))
       (let ((a (pop args)))
         (cond ((equal a "-h") (ngit--option-help "pull"))
               ((ngit--option-stop-p a)
@@ -2671,6 +3279,22 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((member a '("--rebase=merges" "--rebase=m")) (setq rebase 'merges rebase-set t))
               ((member a '("--rebase=interactive" "--rebase=i")) (setq rebase 'interactive rebase-set t))
               ((or (equal a "--no-rebase") (equal a "--rebase=false")) (setq rebase nil rebase-set t))
+              ((and (string-prefix-p "-r" a) (> (length a) 2))
+               (push (concat "--rebase=" (substring a 2)) args))
+              ((string-prefix-p "--rebase=" a)
+               (let ((value (substring a 9)))
+                 (setq rebase-set t
+                       rebase
+                       (cond ((equal value "merges") 'merges)
+                             ((equal value "interactive") 'interactive)
+                             (t (condition-case nil
+                                    (and (ngit--config-boolean-value value "--rebase") t)
+                                  (ngit-fatal
+                                   (when (member value '("preserve" "p"))
+                                     (ngit-native-write-stderr
+                                      (concat "error: " value ": 'preserve' superseded by 'merges'\n")))
+                                   (ngit--die-with 129 "error: invalid value for '%s': '%s'"
+                                                   "--rebase" value))))))))
               ((equal a "--autostash") (setq autostash 'yes))
               ((equal a "--no-autostash") (setq autostash 'no))
               ((member a '("--ff-only" "--ff" "--no-ff")) (setq ff-option a))
@@ -2725,6 +3349,7 @@ A tag that is only the source of a refspec is still followed, as in git."
     (when rebase (ngit-tr--check-pull-worktree repo autostash))
     (let ((ngit-tr--action action) (ngit-tr--merge-heads nil)
           (ngit-tr--pulling t) (ngit-tr--pull-names nil)
+          (ngit-tr--pull-rebasing rebase) (ngit-tr--pull-fork nil)
           (ngit-tr--pull-rebase-mode (and (memq rebase '(merges interactive))
                                          (not (equal ff-option "--ff-only")) rebase)))
       (let ((status
@@ -2764,8 +3389,9 @@ A tag that is only the source of a refspec is still followed, as in git."
                               (not (ngit-tr--ff-p repo incoming head)))))))
             ;; pull.c refuses a divergent --ff-only before invoking merge,
             ;; so this failure must not publish merge's ORIG_HEAD either.
+            (when (and several (equal ff-option "--ff-only"))
+              (ngit--die "fatal: Cannot fast-forward to multiple branches."))
             (when (and diverged (equal ff-option "--ff-only"))
-              (when several (ngit--die "fatal: Cannot fast-forward to multiple branches."))
               (ngit--die
                (concat
                 (if (ngit-config-bool repo "advice.diverging" t)
@@ -2797,6 +3423,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                   (if (and rebase (not (member "--ff-only" merge-args))
                            (not (ngit-tr--ff-p repo head incoming)))
                       (if (and (eq ngit-tr--pull-rebase-mode 'merges)
+                               (equal incoming (ngit-pull-fork-upstream
+                                                repo ngit-tr--pull-fork head incoming))
                                (ngit-tr--ff-p repo incoming head))
                           (ngit-tr--pull-up-to-date repo (or (member "-q" merge-args) (member "--quiet" merge-args)))
                         (ngit-cmd-rebase repo (append (reverse rebase-args)
@@ -2804,7 +3432,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                                                             ((eq rebase 'interactive) '("--interactive")))
                                                       (list "--onto" incoming
                                                             (if autostash "--autostash" "--no-autostash")
-                                                            incoming))))
+                                                            (ngit-pull-fork-upstream
+                                                             repo ngit-tr--pull-fork head incoming)))))
                     (ngit-tr--pull-merge repo (append (nreverse merge-args) (list "FETCH_HEAD"))
                                          autostash))))
               (setenv "GIT_REFLOG_ACTION" old-action))))))))
@@ -2855,13 +3484,57 @@ A tag that is only the source of a refspec is still followed, as in git."
           (t (let ((oid (ngit-rev-try repo src)))
                (and oid (cons src oid)))))))
 
-(defun ngit-tr--push-errors (errors url)
-  (when errors
-    (ngit--die-with 1 "%s\nerror: failed to push some refs to '%s'"
-                    (mapconcat #'identity (nreverse errors) "\n")
-                    (ngit-tr--display-url url))))
+(defvar ngit-tr--send-pack-mode nil
+  "Non-nil while adapting push transport for the send-pack command.")
+(defvar ngit-tr--send-pack-remote nil
+  "Remote used for send-pack tracking updates, when explicitly named.")
+(defvar ngit-tr--send-pack-rpc nil
+  "Standard input and output connection for a stateless send-pack request.")
 
-(defun ngit-tr--push-check-sources (repo specs refs url)
+(defun ngit-tr--rpc-write (conn bytes)
+  "Send request BYTES to CONN as outer stateless RPC packets."
+  (let ((position 0) (size (length bytes)))
+    (while (< position size)
+      (let ((end (min size (+ position 65516))))
+        (ngit-transport-write conn (ngit-tr--pkt (substring bytes position end)))
+        (setq position end)))))
+
+(defvar ngit-tr--send-pack-status nil
+  "Optional send-pack handler for the receive-pack refs and status records.")
+
+(declare-function ngit-remote-ext--bad-command "ngit-remote-ext" (command))
+(declare-function ngit-remote-fd--parse "ngit-remote-fd" (url))
+
+(defun ngit-tr--unconnected-helper (repo url)
+  "Check the remote helper transport for URL before local ref validation."
+  (cond
+   ((string-prefix-p "ext::" url)
+    (ngit-transport-check-allowed repo "ext")
+    'ext)
+   ((string-prefix-p "fd::" url)
+    (ngit-transport-check-allowed repo "fd")
+    (require 'ngit-remote-fd)
+    (condition-case err
+        (ngit-remote-fd--parse (substring url 4))
+      (ngit-fatal (ngit--die "%s\nfatal: remote helper 'fd' aborted session" (cadr err))))
+    'fd)))
+
+(defun ngit-tr--push-errors (errors url &optional helper)
+  (when errors
+    (let ((message (mapconcat #'identity (nreverse errors) "\n")))
+      (if ngit-tr--send-pack-mode
+          (progn
+            (ngit-native-write-stderr (concat message "\n"))
+            (ngit--die-with 255 ""))
+        (let ((text (format "%s\nerror: failed to push some refs to '%s'"
+                            message (ngit-tr--display-url url))))
+          (unless helper (ngit--die-with 1 "%s" text))
+          (ngit-native-write-stderr (concat text "\n"))
+          (pcase helper
+            ('ext (require 'ngit-remote-ext) (ngit-remote-ext--bad-command ""))
+            ('fd (ngit--die-with 1 "fatal: Bad command: "))))))))
+
+(defun ngit-tr--push-check-sources (repo specs refs url &optional helper)
   (let (errors)
     (dolist (spec specs)
       (when (ngit-tr--push-explicit-p spec)
@@ -2870,7 +3543,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                  (push (format "error: src refspec %s matches more than one" src) errors))
                 ((null match)
                  (push (format "error: src refspec %s does not match any" src) errors))))))
-    (ngit-tr--push-errors errors url)))
+    (ngit-tr--push-errors errors url helper)))
 
 (defun ngit-tr--push-map (repo refs parsed local-refs all url mirror prune follow)
   "Build updates as [SOURCE DEST NEW OLD FORCE REASON]."
@@ -3282,47 +3955,32 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                  (ngit--die-with 1 "error: remote failed to report status for %s" dst))) expected)
     (list (or failed (seq-some (lambda (u) (consp (aref u 5))) updates)) reports)))
 
-(defun ngit-tr--push-default-remote (repo branch)
-  (or (and branch (ngit-config-get repo (concat "branch." (ngit-refname-text branch) ".remote")))
-      (let (names)
-        (dolist (entry (ngit-config-entries repo))
-          (when (string-match "\\`remote\\.\\(.+\\)\\.[^.]+\\'" (car entry))
-            (cl-pushnew (match-string 1 (car entry)) names :test #'equal)))
-        (if (and names (null (cdr names))) (car names) "origin"))))
+(defun ngit-tr--push-default-remote (repo)
+  (let (names)
+    (dolist (entry (ngit-config-entries repo))
+      (when (string-match "\\`remote\\.\\(.+\\)\\.[^.]+\\'" (car entry))
+        (cl-pushnew (match-string 1 (car entry)) names :test #'equal)))
+    (when names (if (cdr names) "origin" (car names)))))
 
-(defun ngit-tr--push-cert-packets (repo url nonce caps updates atomic quiet push-options)
-  "Return push-certificate pkt-lines for UPDATES and negotiated NONCE."
+(defun ngit-tr--push-cert-packets (repo url nonce options lines capabilities)
+  "Return the packet lines of a certificate for the update LINES pushed to URL.
+NONCE comes from the receiving end, OPTIONS are the push options, and
+CAPABILITIES are those of the first packet of the push."
   (require 'ngit-sign)
   (require 'ngit-commit)
   (let* ((identity (ngit-sign--push-identity repo))
-         (stamp (ngit--now-date))
-         (command-lines nil) (prefix nil) (payload nil) (signature nil))
-    (dolist (update updates)
-      (unless (or (aref update 5) (eq (aref update 5) 'uptodate))
-        (push (concat (aref update 3) " " (aref update 2) " " (aref update 1))
-              command-lines)))
-    (setq command-lines (nreverse command-lines)
-          prefix (list "certificate version 0.1"
-                       (concat "pusher " (car identity) " " stamp)
-                       (concat "pushee " url)
-                       (concat "nonce " nonce) "")
-          payload (concat (mapconcat #'identity (append prefix command-lines) "\n") "\n")
-          signature (ngit-sign--gpg repo payload (cadr identity) 'push))
-    (let* ((capability-list
-            (delq nil
-                  (list (if (member "report-status-v2" caps) "report-status-v2" "report-status")
-                        (and (member "side-band-64k" caps) "side-band-64k")
-                        (and (member "quiet" caps) (or quiet (not (ngit-transport-tty-p))) "quiet")
-                        (and atomic "atomic") (and push-options "push-options")
-                        (and (member (concat "object-format=" ngit-hash-name) caps)
-                             (concat "object-format=" ngit-hash-name))
-                        (and (seq-some (lambda (cap) (string-prefix-p "agent=" cap)) caps)
-                             ngit-tr--agent))))
-           (lines (append (list (concat "push-cert\0 " (mapconcat #'identity capability-list " ")))
-                          (append prefix command-lines)
-                          (split-string (string-trim-right signature "\n") "\n")
-                          (list "push-cert-end"))))
-      (mapcar (lambda (line) (ngit-tr--pkt (concat line "\n"))) lines))))
+         (body (concat "certificate version 0.1\n"
+                       "pusher " (car identity) " " (ngit--now-date) "\n"
+                       "pushee " url "\n"
+                       (unless (string-empty-p nonce) (concat "nonce " nonce "\n"))
+                       (mapconcat (lambda (option) (concat "push-option " option "\n")) options "")
+                       "\n" (mapconcat (lambda (line) (concat line "\n")) lines "")))
+         (signature (ngit-sign--gpg repo body (cadr identity) 'push)))
+    (append
+     (list (ngit-tr--pkt (concat "push-cert\0 " capabilities)))
+     (mapcar (lambda (line) (ngit-tr--pkt (concat line "\n")))
+             (split-string (string-trim-right (concat body signature) "\n") "\n"))
+     (list (ngit-tr--pkt "push-cert-end\n")))))
 
 (defun ngit-tr--push-configured-src (repo refs spec configured upstream-mode)
   "Apply configured destinations to an explicit source-only SPEC."
@@ -3347,14 +4005,51 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                (and merge (concat spec ":" merge))))
         spec)))
 
+(defvar ngit-tr--push-url-override nil)
+(defvar ngit-tr--last-push-remote nil)
 (defun ngit-cmd-push (repo args)
+  "Push to every configured push URL for the selected remote."
+  (let* ((ngit-tr--last-push-remote nil)
+         (status (ngit-tr--push-single repo args))
+         (urls (and (not ngit-tr--send-pack-mode) ngit-tr--last-push-remote
+                    (ngit-tr--config-all
+                     repo (concat "remote." ngit-tr--last-push-remote ".pushurl"))))
+         (result status))
+    (dolist (url (cdr urls))
+      (let ((ngit-tr--push-url-override url))
+        (when (/= (ngit-tr--push-single repo args) 0) (setq result 1))))
+    result))
+
+(defun ngit-tr--signed-argument (value)
+  "Return the signed push mode selected by VALUE."
+  (if (and (stringp value) (equal (downcase value) "if-asked"))
+      'if-asked
+    (condition-case nil
+        (if (ngit--config-boolean-value value "push.gpgSign") t 'off)
+      (error (ngit--die "fatal: bad signed argument: %s" value)))))
+
+(defun ngit-tr--push-capabilities (caps sideband quiet atomic options)
+  (concat (if (member "report-status-v2" caps) "report-status-v2" "report-status")
+          (when sideband " side-band-64k")
+          (when (and (member "quiet" caps) (or quiet (not (ngit-transport-tty-p)))) " quiet")
+          (when atomic " atomic")
+          (when options " push-options")
+          (when (seq-some (lambda (cap) (string-prefix-p "object-format=" cap)) caps)
+            (concat " object-format=" ngit-hash-name))
+          (when (seq-some (lambda (cap) (string-prefix-p "agent=" cap)) caps)
+            (concat " agent=" ngit-tr--agent))))
+
+(defun ngit-tr--push-single (repo args)
   (when (equal args '("-h")) (ngit--option-help "push"))
-  (let (remote specs force tags all delete upstream quiet verbose no-verify push-options
+  (let (remote specs force tags all delete upstream quiet verbose no-verify push-options push-options-set
                 atomic leases lease-all repo-option mirror prune dry-run porcelain
-                signed recurse progress family receive-program
+                signed recurse progress receive-program
                 (ngit-transport--verbose nil)
+                (ngit-tr--agent ngit-tr--agent)
+                (ngit-transport--address-family nil)
                 (includes (ngit-config-bool repo "push.useforceifincludes" nil))
-                (follow (ngit-config-bool repo "push.followtags" nil)))
+                (follow (and (not ngit-tr--send-pack-mode)
+                             (ngit-config-bool repo "push.followtags" nil))))
     (while args
       (setq args (ngit--short-options args "push" "fduqvn46" "o" nil))
       (let ((a (pop args)))
@@ -3366,6 +4061,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                (setq receive-program (or (pop args) (ngit--option-missing "push" a))))
               ((string-prefix-p "--receive-pack=" a) (setq receive-program (substring a 15)))
               ((string-prefix-p "--exec=" a) (setq receive-program (substring a 7)))
+              ((member a '("--no-receive-pack" "--no-exec")) (setq receive-program nil))
               ((equal a "--no-force") (setq force nil))
               ((equal a "--atomic") (setq atomic t))
               ((equal a "--no-atomic") (setq atomic nil))
@@ -3401,18 +4097,13 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               ((member a '("--thin" "--no-thin")) nil)
               ((member a '("--progress" "--no-progress"))
                (setq progress (if (equal a "--progress") t 'off)))
-              ((member a '("--ipv4" "-4" "--ipv6" "-6")) (setq family a))
-              ((member a '("--no-ipv4" "--no-ipv6")) (setq family nil))
+              ((member a '("--ipv4" "-4" "--ipv6" "-6"))
+               (setq ngit-transport--address-family (if (member a '("-4" "--ipv4")) 4 6)))
+              ((member a '("--no-ipv4" "--no-ipv6")) (setq ngit-transport--address-family nil))
               ((equal a "--signed") (setq signed t))
               ((equal a "--no-signed") (setq signed 'off))
               ((string-prefix-p "--signed=" a)
-               (let ((value (substring a 9)))
-                 (setq signed
-                       (if (equal (downcase value) "if-asked") 'if-asked
-                         (condition-case nil
-                             (if (ngit--config-boolean-value value "signed") t 'off)
-                           (ngit-fatal
-                            (ngit--die-with 128 "fatal: bad signed argument: %s" value)))))))
+               (setq signed (ngit-tr--signed-argument (substring a 9))))
               ((equal a "--recurse-submodules")
                (unless args (ngit--option-missing "push" a))
                (setq recurse (pop args)))
@@ -3422,7 +4113,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               ((equal a "--no-set-upstream") (setq upstream nil))
               ((equal a "--no-verbose") (setq verbose nil))
               ((equal a "--no-quiet") (setq quiet nil))
-              ((equal a "--no-push-option") (setq push-options nil))
+              ((equal a "--no-push-option") (setq push-options nil push-options-set t))
               ((member a '("--delete" "-d")) (setq delete t))
               ((member a '("--set-upstream" "-u")) (setq upstream t))
               ((member a '("--quiet" "-q")) (setq quiet t verbose nil))
@@ -3431,8 +4122,10 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               ((equal a "--verify") (setq no-verify nil))
               ((member a '("-o" "--push-option"))
                (unless args (ngit--option-missing "push" a))
+               (setq push-options-set t)
                (push (pop args) push-options))
               ((string-prefix-p "--push-option=" a)
+               (setq push-options-set t)
                (push (substring a 14) push-options))
               ((and (not (equal a "-")) (string-prefix-p "-" a))
                (when (and (null args) (equal a "--repo"))
@@ -3442,19 +4135,32 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                    (ngit--die-with 129 "error: unknown option `%s'" a)))
               ((null remote) (setq remote a)) (t (push a specs)))))
     (let* ((branch (ngit-tr--branch repo))
-           (default-remote (ngit-tr--push-default-remote repo branch))
-           (explicit-remote (or remote repo-option))
-           (remote (or explicit-remote (and branch (ngit-config-get repo (concat "branch." (ngit-refname-text branch) ".pushremote")))
-                       (ngit-config-get repo "remote.pushdefault") default-remote))
-           (url (ngit-tr--url repo remote t))
-           (specs (ngit-tr--tag-refspecs (nreverse specs) nil))
-           (mirror (or mirror (ngit-config-bool repo (concat "remote." remote ".mirror") nil)))
+           (branch-key (and (not ngit-tr--send-pack-mode) branch
+                            (concat "branch." (ngit-refname-text branch) ".")))
+           (branch-remote (and branch-key (ngit-config-get repo (concat branch-key "remote"))))
+           (default-remote (unless ngit-tr--send-pack-mode
+                             (or branch-remote (ngit-tr--push-default-remote repo))))
+           (selected-remote (or remote repo-option
+                                (and branch-key (ngit-config-get repo (concat branch-key "pushremote")))
+                                (ngit-config-get repo "remote.pushdefault") branch-remote))
+           (remote (or selected-remote default-remote "origin"))
+           (url (if ngit-tr--send-pack-mode remote
+                  (or ngit-tr--push-url-override (ngit-tr--url repo remote t))))
+           (tracking-remote (if ngit-tr--send-pack-mode ngit-tr--send-pack-remote remote))
+           (specs (if ngit-tr--send-pack-mode (nreverse specs)
+                    (ngit-tr--tag-refspecs (nreverse specs) nil)))
+           (mirror-option mirror)
+           (mirror (or mirror-option
+                       (and (not ngit-tr--send-pack-mode)
+                            (ngit-config-bool repo (concat "remote." remote ".mirror") nil))))
            (mode (ngit-config-get repo "push.default"))
-           (configured (mapcar #'ngit-refname-bytes
-                               (ngit-tr--config-all repo (concat "remote." remote ".push"))))
+           (configured (unless ngit-tr--send-pack-mode
+                         (mapcar #'ngit-refname-bytes
+                                 (ngit-tr--config-all repo (concat "remote." remote ".push")))))
            (auto (ngit-config-bool repo "push.autosetupremote" nil))
-           (conn nil) failed sent transport-failed updates parsed-specs local-refs rows started reports
+           (conn nil) failed sent transport-failed unpacked updates parsed-specs local-refs rows started abort-request reports
            tracking-messages upstream-updates atomic-rejected)
+      (setq ngit-tr--last-push-remote remote)
       (when (and mode (not (member mode '("nothing" "matching" "simple" "upstream" "tracking" "current"))))
         (let* ((entry (car (last (seq-filter (lambda (e) (equal (car e) "push.default"))
                                              (ngit-config-entries repo)))))
@@ -3464,33 +4170,29 @@ REPORTS maps each update to its ordered report-status-v2 option records."
           (require 'ngit-diff-options)
           (ngit-diff-options--config-fatal "push.default" (if (consp origin) (car origin) origin) (cdr-safe origin))))
       (let ((options (delq nil (list (and delete "'--delete'") (and tags "'--tags'")
-                                     (and all "'--all/--branches'") (and mirror "'--mirror'")))))
+                                     (and all "'--all/--branches'") (and mirror-option "'--mirror'")))))
         (when (cdr options)
           (ngit--die "fatal: options %s%s and %s cannot be used together"
                      (mapconcat #'identity (butlast options) ", ")
                      (if (cddr options) "," "") (car (last options)))))
       (when (and delete (null specs))
         (ngit--die "fatal: --delete doesn't make sense without any refs"))
-      (unless (or explicit-remote (equal remote ".")
+      (when (and (not ngit-tr--send-pack-mode) (equal remote ""))
+        (ngit--die "fatal: bad repository ''"))
+      (unless (or selected-remote (equal remote ".")
                   (ngit-config-get repo (concat "remote." remote ".pushurl"))
                   (ngit-config-get repo (concat "remote." remote ".url")))
         (ngit--die "fatal: No configured push destination.\nEither specify the URL from the command-line or configure a remote repository using\n\n    git remote add <name> <url>\n\nand then push using the remote name\n\n    git push <name>\n"))
+      (unless ngit-tr--send-pack-mode
+        (dolist (spec specs) (ngit-tr--validate-refspec spec nil)))
       (when (and specs (or all mirror))
         (ngit--die "fatal: %s can't be combined with refspecs" (if all "--all" "--mirror")))
       (unless signed
-        (let ((configured (ngit-config-get repo "push.gpgsign")))
-          (when (and (stringp configured) (equal (downcase configured) "if-asked"))
-            (setq signed 'if-asked))))
-      (when (and (not signed) (ngit-config-bool repo "push.gpgsign" nil))
-        (setq signed t))
+        (setq signed (ngit-tr--signed-argument (ngit-config-get repo "push.gpgsign"))))
       (setq recurse (and (or recurse (ngit-config-get repo "push.recursesubmodules")
                              (ngit-config-get repo "submodule.recurse"))
                          (progn (require 'ngit-submodule-push)
                                 (ngit-submodule-push-mode repo recurse))))
-      (when (or (eq progress t)
-                (and family (or (string-match-p "\\`https?://" url)
-                                (not (eq (car (ngit-transport--parse-url url)) 'local)))))
-        (ngit--die "fatal: requested push transport options are unsupported"))
       (if specs
           (when (and (not delete) (or configured (member mode '("upstream" "tracking"))))
             (let ((parsed (mapcar #'ngit-tr--refspec configured)))
@@ -3509,17 +4211,22 @@ REPORTS maps each update to its ordered report-status-v2 option records."
          (t
           (unless branch
             (ngit--die "fatal: You are not currently on a branch.\nTo push the history leading to the current (detached HEAD)\nstate now, use\n\n    git push %s HEAD:<name-of-remote-branch>\n" remote))
-          (let* ((merge (ngit-tr--branch-merge repo branch))
-                 (same (equal remote default-remote))
+          (let* ((merges (ngit-config-get-all repo (concat "branch." (ngit-refname-text branch) ".merge")))
+                 (merge (and merges (ngit-refname-bytes (car merges))))
+                 (same (or (not default-remote) (equal remote default-remote)))
                  (upstream-mode (member mode '("upstream" "tracking")))
+                 (check-upstream (or upstream-mode (and same (member mode '(nil "simple")))))
                  (head (concat "refs/heads/" branch)))
             (when (and upstream-mode (not same))
               (ngit--die "fatal: You are pushing to remote '%s', which is not the upstream of\nyour current branch '%s', without telling me what to push\nto update which remote branch." remote branch))
-            (when (and same (not auto) (null merge)
-                       (or upstream-mode (null mode) (equal mode "simple")))
+            (when (and check-upstream (cdr merges))
+              (ngit--die "fatal: The current branch %s has multiple upstream branches, refusing to push." branch))
+            (when (and check-upstream (not auto) (null merge))
               (ngit--die "fatal: The current branch %s has no upstream branch.\nTo push the current branch and set the remote as upstream, use\n\n    git push --set-upstream %s %s\n\nTo have this happen automatically for branches without a tracking\nupstream, see 'push.autoSetupRemote' in 'git help config'.\n" branch remote branch))
             (when (and same (member mode '(nil "simple")) merge (not (equal merge head)))
-              (ngit--die "fatal: The upstream branch of your current branch does not match\nthe name of your current branch.  To push to the upstream branch\non the remote, use\n\n    git push %s HEAD:%s\n\nTo push to the branch of the same name on the remote, use\n\n    git push %s HEAD\n\nTo choose either option permanently, see push.default in 'git help config'.\n\nTo avoid automatically configuring an upstream branch when its name\nwon't match the local branch, see option 'simple' of branch.autoSetupMerge\nin 'git help config'." remote (ngit-tr--short merge) remote))
+              (ngit--die "fatal: The upstream branch of your current branch does not match\nthe name of your current branch.  To push to the upstream branch\non the remote, use\n\n    git push %s HEAD:%s\n\nTo push to the branch of the same name on the remote, use\n\n    git push %s HEAD\n\n%sTo avoid automatically configuring an upstream branch when its name\nwon't match the local branch, see option 'simple' of branch.autoSetupMerge\nin 'git help config'.\n"
+                         remote (ngit-tr--short merge) remote
+                         (if mode "" "To choose either option permanently, see push.default in 'git help config'.\n\n")))
             (when (and auto (null merge)) (setq upstream t))
             (setq specs (list (concat head ":" (if (and merge upstream-mode) merge head))))))))
       (when delete
@@ -3530,54 +4237,76 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                 (ngit-tr--validate-refspec refspec nil)
                                 refspec))
                             specs)))
-      (dolist (spec specs) (ngit-tr--validate-refspec spec nil))
       (setq ngit-transport--verbose verbose)
-      (when verbose
+      (when (and verbose (not ngit-tr--send-pack-mode))
         (ngit-native-write-stderr (concat "Pushing to " (ngit-tr--display-url url) "\n")))
       (setq local-refs (or local-refs (ngit-tr--local-refs repo))
             parsed-specs (mapcar #'ngit-tr--refspec
                                  (or (if tags (cons "refs/tags/*" specs) specs) '(":"))))
-      (ngit-tr--push-check-sources repo parsed-specs local-refs url)
+      (unless ngit-tr--send-pack-mode
+        (ngit-tr--push-check-sources repo parsed-specs local-refs url
+                                     (ngit-tr--unconnected-helper repo url)))
       (let ((ngit-transport--quiet quiet))
-        (setq conn (ngit-tr--open-service
-                    repo url "git-receive-pack"
-                    (or receive-program
-                        (ngit-config-get repo (concat "remote." remote ".receivepack")))
-                    "receive-pack")))
+        (setq conn (or ngit-tr--send-pack-rpc
+                       (ngit-tr--open-service
+                        repo url "git-receive-pack"
+                        (or receive-program
+                            (unless ngit-tr--send-pack-mode
+                              (ngit-config-get repo (concat "remote." remote ".receivepack"))))
+                        "receive-pack"))))
+      (when (and (fboundp 'ngit-http-p) (ngit-http-p conn))
+        (setq ngit-tr--agent ngit-tr--http-agent))
       (unwind-protect
           (let* ((adv (ngit-tr--advertise conn t)) (refs (car adv))
                  (caps (nth 1 adv))
                  (sideband (member "side-band-64k" caps))
-                 (first t) wants haves (parts nil))
+                 (nonce (unless (eq signed 'off)
+                          (seq-some
+                           (lambda (cap)
+                             (cond ((equal cap "push-cert") "")
+                                   ((string-prefix-p "push-cert=" cap) (substring cap 10))))
+                           caps)))
+                 (first t) wants haves parts certificate-lines certificate-capabilities)
+            (unless push-options-set
+              (setq push-options (reverse (ngit-tr--config-all repo "push.pushoption"))))
             (setq push-options (nreverse push-options))
-            (let ((nonce (seq-some (lambda (cap)
-                                     (and (string-prefix-p "push-cert=" cap)
-                                          (substring cap 10)))
-                                   caps)))
-              (when (and signed (not (eq signed 'off)) nonce)
-                (require 'ngit-sign)
-                (ngit-sign--validate-config repo 'push))
-              (cond
-               ((eq signed 'if-asked)
-                (if nonce (setq signed nonce)
-                  (ngit-native-write-stderr
-                   "warning: not sending a push certificate since the receiving end does not support --signed push\n")
-                  (setq signed nil)))
-               ((eq signed t)
-                (if nonce (setq signed nonce)
-                  (ngit--die "fatal: the receiving end does not support --signed push\nfatal: the remote end hung up unexpectedly")))))
-            (when (and atomic (not (member "atomic" caps)))
-              (ngit--die "fatal: the receiving end does not support --atomic push\nfatal: the remote end hung up unexpectedly"))
-            (when (and push-options (not (member "push-options" caps)))
-              (ngit--die "fatal: the receiving end does not support push options"))
-            (setq updates (ngit-tr--push-map repo refs parsed-specs local-refs all url mirror prune follow))
-            (when (and (null refs) (null updates) (fboundp 'ngit-http-p) (ngit-http-p conn))
+            (when nonce
+              (require 'ngit-sign)
+              (ngit-sign--validate-config repo 'push))
+            (when ngit-tr--send-pack-mode
+              (setq abort-request t)
+              (ngit-tr--push-check-sources repo parsed-specs local-refs url))
+            (setq updates (ngit-tr--push-map repo refs parsed-specs local-refs all url mirror prune follow)
+                  abort-request nil)
+            (when (and (null refs) (null updates)
+                       (or (not ngit-tr--send-pack-mode)
+                           (seq-some (lambda (spec) (member spec '(":" "+:"))) specs)))
               (ngit-native-write-stderr
-               "No refs in common and none specified; doing nothing.\nPerhaps you should specify a branch.\n"))
-            (ngit-tr--push-validate repo remote updates (or force mirror) (nreverse leases) lease-all includes)
+               "No refs in common and none specified; doing nothing.\nPerhaps you should specify a branch.\n")
+              (cond
+               ((and (fboundp 'ngit-http-p) (ngit-http-p conn)))
+               ((not ngit-tr--send-pack-mode)
+                (setq abort-request t)
+                (ngit-tr--finish-write conn)
+                (ngit-tr--close conn)
+                (ngit--die-with 1 "error: failed to push some refs to '%s'" (ngit-tr--display-url url)))
+               ((and (not ngit-tr--send-pack-rpc)
+                     (equal (ngit-transport--protocol url) "file"))
+                (ngit--die "fatal: the remote end hung up unexpectedly"))))
+            (when (and (not (eq signed 'off)) (not nonce))
+              (if (eq signed t)
+                  (progn
+                    (setq abort-request t)
+                    (ngit-native-write-stderr "fatal: the receiving end does not support --signed push\n")
+                    (ngit--die-with 128 ""))
+                (ngit-native-write-stderr
+                 "warning: not sending a push certificate since the receiving end does not support --signed push\n")))
+            (ngit-tr--push-validate repo remote updates
+                                    (or force (and mirror (not ngit-tr--send-pack-mode)))
+                                    (nreverse leases) lease-all includes)
             (dolist (update updates)
               (when (stringp (aref update 5)) (setq failed (or failed (aref update 5)))))
-            (when (and (not no-verify)
+            (when (and (not ngit-tr--send-pack-mode) (not no-verify)
                        (ngit-hook-exists-p repo "pre-push"))
               (let (hook-lines)
                 (dolist (update updates)
@@ -3601,6 +4330,16 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               (when (eq recurse 'only)
                 (dolist (update updates)
                   (unless (aref update 5) (aset update 5 'skipped)))))
+            (when (ngit-config-bool repo "push.negotiate" nil)
+              (setq haves (ngit-tr--push-negotiate repo url updates)))
+            (let ((unsupported
+                   (cond ((and atomic (not (member "atomic" caps))) "--atomic push")
+                         ((and push-options (not (member "push-options" caps))) "push options"))))
+              (when unsupported
+                (setq abort-request t)
+                (ngit-native-write-stderr
+                 (format "fatal: the receiving end does not support %s\n" unsupported))
+                (ngit--die "")))
             (when (and atomic failed)
               (setq atomic-rejected t)
               (let* ((rejected (seq-find (lambda (u) (stringp (aref u 5))) updates))
@@ -3616,42 +4355,52 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (dolist (update updates)
               (unless (or dry-run (aref update 5))
                 (setq sent t)
-                (unless (stringp signed)
-                  (push (ngit-tr--pkt
-                         (concat (aref update 3) " " (aref update 2) " " (aref update 1)
-                                 (if first
-                                     (concat "\0 " (if (member "report-status-v2" caps) "report-status-v2" "report-status")
-                                             (if sideband " side-band-64k" "")
-                                             (if (and (member "quiet" caps)
-                                                      (or quiet (not (ngit-transport-tty-p)))) " quiet" "")
-                                             (if atomic " atomic" "")
-                                             (if push-options " push-options" "")
-                                             (if (member (concat "object-format=" ngit-hash-name) caps)
-                                                 (concat " object-format=" ngit-hash-name) "")
-                                             (if (seq-some (lambda (cap) (string-prefix-p "agent=" cap)) caps)
-                                                 (concat " agent=" (if (and (fboundp 'ngit-http-p) (ngit-http-p conn))
-                                                                       ngit-tr--http-agent ngit-tr--agent))
-                                                ""))
-                                   ""))) parts))
+                (let* ((line (concat (aref update 3) " " (aref update 2) " " (aref update 1)))
+                       (features (when first
+                                   (ngit-tr--push-capabilities caps sideband quiet atomic push-options))))
+                  (if nonce
+                      (progn
+                        (when first (setq certificate-capabilities features))
+                        (push line certificate-lines))
+                    (push (ngit-tr--pkt (if first (concat line "\0 " features) line)) parts)))
                 (setq first nil)
                 (unless (equal (aref update 2) ngit-hash-null) (push (aref update 2) wants))))
-            (when (and sent (stringp signed))
+            (when sent
+              (dolist (option push-options)
+                (when (or (string-search "\n" option) (string-search "\0" option))
+                  (ngit--die "fatal: push options must not have new line characters"))))
+            (when certificate-lines
               (setq parts
-                    (reverse (ngit-tr--push-cert-packets
-                              repo url signed caps updates atomic quiet push-options))))
+                    (nreverse
+                     (ngit-tr--push-cert-packets
+                      repo (ngit-tr--display-url url) nonce push-options
+                      (nreverse certificate-lines) certificate-capabilities))
+                    abort-request nil))
             (push "0000" parts)
             (when (and sent push-options)
               (dolist (option push-options)
-                (when (or (string-search "\n" option) (string-search "\0" option))
-                  (ngit--die "fatal: push options must not have new line characters"))
                 (push (ngit-tr--pkt option) parts))
               (push "0000" parts))
             ;; Atomic preflight rejection closes the connection before any
             ;; request is sent, including the flush packet.
             (unless atomic-rejected
-              (ngit-transport-write conn (apply #'concat (nreverse parts))))
+              (let ((commands
+                     (concat (when sent
+                               (mapconcat (lambda (oid) (ngit-tr--pkt (concat "shallow " oid)))
+                                          (ngit-shallow-oids repo) ""))
+                             (apply #'concat (nreverse parts)))))
+                (if ngit-tr--send-pack-rpc
+                    (when sent (ngit-tr--rpc-write conn commands))
+                  (ngit-transport-write conn commands))))
             (setq started t)
             (when wants
+              ;; Git's pack includes the local tips of rejected ref updates
+              ;; when another update still needs an object transfer.
+              (when failed
+                (dolist (update updates)
+                  (when (and (stringp (aref update 5))
+                             (not (equal (aref update 2) ngit-hash-null)))
+                    (push (aref update 2) wants))))
               ;; An autoload would read the source file.
               (require 'ngit-native-codec-stream)
               ;; Exclude only advertised histories actually present locally.
@@ -3668,19 +4417,38 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                        reachable))
                          (base (expand-file-name (concat "objects/pack/push-" (number-to-string (emacs-pid))) (ngit-repo-commondir repo)))
                          (sha nil) path)
-                    (setq sha (ngit-pack-write repo reachable base 0 0 t 'stream)
-                          path (concat base "-" sha ".pack"))
-                    (unwind-protect (ngit-transport-send-file conn path)
+                    (let* ((show-progress (or (eq progress t)
+                                              (and (not progress) (not quiet) (ngit-transport-tty-p))))
+                           (started (and show-progress (float-time)))
+                           (ngit-pack--observe-output
+                            (when show-progress
+                              (lambda (pack-path records reused)
+                                (ngit-tr--push-pack-progress pack-path records reused started)))))
+                      (setq sha (ngit-pack-write repo reachable base 0 0 t 'stream)
+                            path (concat base "-" sha ".pack")))
+                    (unwind-protect (ngit-transport-send-file conn path (and ngit-tr--send-pack-rpc #'ngit-tr--pkt)
+                                                    (and ngit-tr--send-pack-rpc 65516))
                       (ngit-native-close path)
                       (ngit-delete-file path))))))
-            (ngit-tr--finish-write conn)
+            (if ngit-tr--send-pack-rpc
+                (ngit-transport-write conn "0000")
+              (ngit-tr--finish-write conn))
             (when sent
-              (let ((status (ngit-tr--push-status (ngit-tr--push-report conn sideband) updates)))
+              (let* ((complete nil)
+                     (report
+                      (unwind-protect
+                          (prog1 (ngit-tr--push-report conn sideband ngit-tr--send-pack-rpc)
+                            (setq complete t))
+                        (when (and ngit-tr--send-pack-rpc (or complete ngit-tr--send-pack-status))
+                          (ngit-transport-write conn "0000"))))
+                     (status (ngit-tr--push-status report updates)))
                 (setq transport-failed (car status) failed (or failed transport-failed)
+                      unpacked (equal (car report) "unpack ok")
                       reports (nth 1 status))))
-            (let ((status (ngit-tr--close conn)))
-              (unless (or atomic-rejected (= status 0))
-                (ngit--die-with 1 "error: remote transport failed")))
+            (unless ngit-tr--send-pack-rpc
+              (let ((status (ngit-tr--close conn)))
+                (unless (or atomic-rejected (= status 0))
+                  (ngit--die-with 1 "error: remote transport failed"))))
             (dolist (u updates)
               (dolist (report (or (and reports (gethash u reports)) '(nil)))
                 (let* ((ref (or (and report (aref report 0)) (aref u 1)))
@@ -3706,8 +4474,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                   (when code
                     (push (list code summary (if (and porcelain (not (member src '("" "(delete)")))) (aref u 0) src)
                                 (if porcelain ref dst) suffix) rows))
-                  (when (and (not dry-run) (or (null reason) (eq reason 'uptodate)))
-                    (dolist (spec (ngit-tr--config-all repo (concat "remote." remote ".fetch")))
+                  (when (and tracking-remote (not dry-run) (or (null reason) (eq reason 'uptodate)))
+                    (dolist (spec (ngit-tr--config-all repo (concat "remote." tracking-remote ".fetch")))
                       (let* ((p (ngit-tr--refspec spec)) (capture (ngit-tr--match (car p) ref)))
                         (when (and capture (nth 1 p) (not (nth 3 p)))
                           (let ((tracking (ngit-tr--expand (nth 1 p) capture)))
@@ -3723,7 +4491,10 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                 (aref u 0))))
                   (when (string-prefix-p "refs/heads/" source)
                     (push (cons (substring source 11) (aref u 1)) upstream-updates)))))
-            (when (or (not quiet) failed)
+            (when ngit-tr--send-pack-status
+              (funcall ngit-tr--send-pack-status refs updates))
+            (when (and (not ngit-tr--send-pack-status)
+                       (or ngit-tr--send-pack-mode (not quiet) failed))
               (when rows
                     (funcall (if porcelain #'ngit--emit #'ngit-native-write-stderr) (concat "To " (ngit-tr--display-url url) "\n"))
                     (let ((abbrev 7) width)
@@ -3764,17 +4535,20 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (dolist (tracking (nreverse tracking-messages))
               (ngit-native-write-stderr (format "updating local tracking ref '%s'\n" tracking)))
             (cond
-             ((and porcelain (not transport-failed)) (ngit--emit "Done\n"))
-             ((and (not porcelain) (not quiet) (not failed)
+             ((and porcelain (or unpacked (not transport-failed))) (ngit--emit "Done\n"))
+             ((and (not porcelain) (or ngit-tr--send-pack-mode (not quiet)) (not failed)
                    (seq-every-p (lambda (u) (memq (aref u 5) '(uptodate skipped))) updates))
               (ngit-native-write-stderr "Everything up-to-date\n")))
             (when failed
-              (ngit-native-write-stderr (concat "error: failed to push some refs to '" (ngit-tr--display-url url) "'\n"))
-              (ngit-tr--push-advice repo updates branch))
+              (unless ngit-tr--send-pack-mode
+                (ngit-native-write-stderr (concat "error: failed to push some refs to '" (ngit-tr--display-url url) "'\n"))
+                (ngit-tr--push-advice repo updates branch)))
             (if failed 1 0))
-        (unless (or started (eq (aref conn 9) 'failed)) (ngit-transport-write conn "0000"))
-        (ngit-tr--finish-write conn)
-        (ngit-tr--close conn)))))
+        (unless ngit-tr--send-pack-rpc
+          (unless (or started abort-request (eq (aref conn 9) 'failed))
+            (ngit-transport-write conn "0000"))
+          (ngit-tr--finish-write conn)
+          (ngit-tr--close conn))))))
 
 (provide 'ngit-transport)
 ;;; ngit-transport.el ends here

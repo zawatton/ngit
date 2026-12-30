@@ -1757,13 +1757,27 @@ have to cross objects that were only promised."
         (setq count (1+ count))))
     (>= count (max 16 (* 5 power)))))
 
+(defvar ngit-maint--after-refetch nil
+  "Whether auto GC is being run after a fetch without negotiation.")
+
+(defun ngit-maint-after-refetch (repo quiet)
+  "Consolidate the pack written by a refetch when auto maintenance permits."
+  (when (and (ngit-config-bool repo "maintenance.auto" t)
+             (ngit-config-bool repo "maintenance.gc.enabled" t))
+    (let ((ngit-maint--after-refetch t))
+      (ngit-cmd-gc repo (if (or quiet (ngit-config-bool repo "gc.autodetach" t))
+                            '("--auto" "--quiet")
+                          '("--auto"))))))
+
 (defun ngit-maint--auto-needed (repo)
   "Return `packs', `loose' or nil using git gc's automatic thresholds."
   (let* ((auto (ngit-config-int repo "gc.auto" 6700))
-         (pack-limit (ngit-config-int repo "gc.autopacklimit" 50)))
+         (pack-limit (ngit-config-int repo "gc.autopacklimit" 50))
+         (count-packs (and (> auto 0) (> pack-limit 0))))
+    (when (and count-packs ngit-maint--after-refetch) (setq pack-limit 1))
     (when (> auto 0)
       (cond
-       ((and (> pack-limit 0) (> (length (ngit-repo-packs repo)) pack-limit)) 'packs)
+       ((and count-packs (> (length (ngit-repo-packs repo)) pack-limit)) 'packs)
        (t
         (let* ((dir (expand-file-name "objects/17" (ngit-repo-commondir repo)))
                (limit (/ (+ auto 255) 256)) (count 0))
@@ -1840,7 +1854,8 @@ have to cross objects that were only promised."
             ((string-prefix-p "--max-cruft-size=" a)
              (setq max-cruft-size (ngit-maint--parse-cruft-size (substring a 17) t)))
             (t (ngit--die-with 129 ngit-maint--gc-usage))))
-    (let ((need (and auto (not (ngit--partial-p repo)) (ngit-maint--auto-needed repo))))
+    (let ((need (and auto (or ngit-maint--after-refetch (not (ngit--partial-p repo)))
+                     (ngit-maint--auto-needed repo))))
       ;; Automatic collection is optional; a partial clone skips it.
       (unless (and auto (or (null need)
                             (/= 0 (ngit-hook-run repo "pre-auto-gc"))))

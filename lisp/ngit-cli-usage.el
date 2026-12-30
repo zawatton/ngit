@@ -18,6 +18,19 @@
      "usage: git credential-cache--daemon [--debug] <socket-path>\n\n    --[no-]debug          print debugging messages to stderr\n\n")
     ("credential-cache"
      "usage: git credential-cache [<options>] <action>\n\n    --[no-]timeout <n>    number of seconds to cache credentials\n    --[no-]socket <path>  path of cache-daemon socket\n\n")
+    ("daemon"
+     "usage: git daemon [--verbose] [--syslog] [--export-all]\n"
+     "           [--timeout=<n>] [--init-timeout=<n>] [--max-connections=<n>]\n"
+     "           [--strict-paths] [--base-path=<path>] [--base-path-relaxed]\n"
+     "           [--user-path | --user-path=<path>]\n"
+     "           [--interpolated-path=<path>]\n"
+     "           [--reuseaddr] [--pid-file=<file>]\n"
+     "           [--(enable|disable|allow-override|forbid-override)=<service>]\n"
+     "           [--access-hook=<path>]\n"
+     "           [--inetd | [--listen=<host_or_ipaddr>] [--port=<n>]\n"
+     "                      [--detach] [--user=<user> [--group=<group>]]\n"
+     "           [--log-destination=(stderr|syslog|none)]\n"
+     "           [<directory>...]\n")
     ("range-diff"
      "usage: git range-diff [<options>] <old-base>..<old-tip> <new-base>..<new-tip>\n"
      "   or: git range-diff [<options>] <old-tip>...<new-tip>\n"
@@ -3584,6 +3597,8 @@
 
 (defconst ngit-cli--captured-usage-streams
   '(
+    ("daemon" . stderr)
+    ("ls-remote" . stdout)
     ("am" . stderr)
     ("apply" . stdout)
     ("format-patch" . stdout)
@@ -3692,6 +3707,11 @@
 
 (defconst ngit-cli--completion-options
   '(
+    ("daemon" "--verbose" "--syslog" "--export-all" "--timeout=" "--init-timeout="
+     "--max-connections=" "--strict-paths" "--base-path=" "--base-path-relaxed"
+     "--user-path" "--interpolated-path=" "--reuseaddr" "--pid-file=" "--enable="
+     "--disable=" "--allow-override=" "--forbid-override=" "--access-hook=" "--inetd"
+     "--listen=" "--port=" "--detach" "--user=" "--group=" "--log-destination=")
     ("check-mailmap" "--stdin" "--mailmap-file=" "--mailmap-blob=" "--no-stdin" "--no-mailmap-file" "--no-mailmap-blob")
     ("for-each-repo" "--config=" "--keep-going" "--no-keep-going")
     ("hook run" "--ignore-missing" "--no-ignore-missing" "--to-stdin=")
@@ -4340,6 +4360,8 @@
         (ngit-native-write-stderr usage)))
     (ngit--die-with 129 "")))
 
+(defvar ngit-send-pack--long-options)
+
 (defun ngit-cli--completion-option-names (command)
   "Return Git's static long-option completion names for COMMAND."
   (setq command (or (cdr (assoc command '(("init-db" . "init")
@@ -4350,6 +4372,8 @@
               (delete "--git-completion-helper-all"
                       (copy-sequence (cdr (assoc command ngit-cli--completion-options))))
             (cdr (assoc command ngit-cli--completion-options)))
+          (when (and (equal command "send-pack") (boundp 'ngit-send-pack--long-options))
+            (mapcar (lambda (name) (concat "--no-" name)) ngit-send-pack--long-options))
           (when (member command '("log" "show" "stash list"))
             ngit-cli--log-option-names)
           ;; rev-parse deliberately has no parse-options completion helper:
@@ -4371,19 +4395,23 @@
               "--shared-index-path" "--local-env-vars" "--path-format="
               "--prefix=" "--output-object-format="))))
 
+(defvar ngit-send-pack--usage-text)
+
 (defun ngit-cli--option-error-usage (command)
   "Return the usage text Git appends to an unknown-option error."
   (if (equal command "annotate")
       (replace-regexp-in-string "^usage: git blame" "usage: git annotate"
                                 (ngit-cli--option-error-usage "blame") t t)
     (let ((entry (assoc command ngit-cli--option-error-usages)))
-    (if entry (apply #'concat (cdr entry))
-      (ngit-cli--usage-text command)))))
+      (cond (entry (apply #'concat (cdr entry)))
+            ((and (equal command "send-pack") (boundp 'ngit-send-pack--usage-text))
+             ngit-send-pack--usage-text)
+            (t (ngit-cli--usage-text command))))))
 
 (defun ngit-cli--option-catalogue-text (command)
   "Return static option synopsis text used to recognize Git-known options."
-  (if (equal command "annotate")
-      (ngit-cli--option-error-usage "annotate")
+  (if (member command '("annotate" "send-pack"))
+      (ngit-cli--option-error-usage command)
     (if (equal command "stash list")
       (ngit-cli--usage-text "log")
     (let ((entry (assoc command ngit-cli--option-error-usages)))

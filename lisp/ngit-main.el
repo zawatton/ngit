@@ -38,6 +38,8 @@
     ("column" "ngit-column")
     ("check-mailmap" "ngit-check-mailmap" "ngit-mailmap")
     ("for-each-repo" "ngit-for-each-repo")
+    ("send-pack" "ngit-transport-kernel" "ngit-transport-delta" "ngit-transport-index" "ngit-transport-process" "ngit-negotiate" "ngit-transport" "ngit-send-pack")
+    ("fetch-pack" "ngit-transport-kernel" "ngit-transport-delta" "ngit-transport-index" "ngit-transport-process" "ngit-negotiate" "ngit-transport" "ngit-fetch-pack")
     ("hook" "ngit-hook-command" "ngit-hook")
     ("request-pull" "ngit-request-pull")
     ("help" "ngit-help" "ngit-command-list")

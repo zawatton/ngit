@@ -437,14 +437,9 @@ verification records can vary with the signing time, including when two
 clients sign identical commit data. =gpg.ssh.defaultKeyCommand= invokes
 one executable with arguments parsed using Git's quoting rules.
 
-OAuth login flows, Windows console credential prompts, git:// transports,
+OAuth login flows, Windows console credential prompts,
 shallow fetch and WebDAV push over dumb HTTP,
-partial fetch, packfile-uris, bundle-uri and object-info,
-=--force-if-includes= pushes,
-in partial clones, =repack -a= only combines promisor packs and non-=a= repack only packs locally reachable loose objects,
-=sparse:oid= filters on ngit's server, =--also-filter-submodules=,
-push.default=matching/nothing, parallel submodule fetches
-(=fetch --jobs= runs them one after another), strategy-specific
+IPv6 in the native HTTP transport, exact Git daemon log formatting, strategy-specific
 rename thresholds, custom merge
 drivers,
 rerere, the same choices of deltas and order of objects inside a pack
@@ -454,9 +449,23 @@ them anew only in a small repository, of up to 256 KiB of packs and 1,000
 loose objects; in a larger one they keep the deltas it has, which are
 better).
 
-Repack can choose a different delta layout from Git. Pack names depend on
-the encoded pack, so commands that read pack names on stdin require names
-from the current object store. Maintenance runs tasks synchronously.
+Partial clone and fetch support object filters. Smart HTTP(S) supports
+packfile URIs, and clone accepts local and HTTP(S) bundle URIs and bundle
+lists. Fetch can run remote and submodule fetches in parallel. In a partial
+clone, =repack -a= combines promisor packs separately and ordinary repack
+packs locally reachable loose objects.
+
+Native =git://= clients and daemon listeners support IPv4 and IPv6.
+Upload-pack negotiates protocol versions 0, 1 and 2. Upload-archive is
+available directly and over =git://=. Archive sideband packet boundaries
+can differ from Git's, and tar archives of bare tree expressions use the
+invocation time when no =--mtime= is supplied. Parallel remote fetches can
+append their =FETCH_HEAD= entries in different orders.
+
+Pack generation can choose different deltas and object order from Git.
+Pack names and progress statistics reflect the encoded pack. Commands
+that read pack names on stdin require names from the current object store.
+Maintenance runs tasks synchronously.
 A split commit-graph replacement selected by reachability can carry
 forward cached tree IDs. History paths and tree formatting read the
 tree IDs from commit objects.

@@ -28,9 +28,8 @@
               (ngit--die "fatal: '%s' filter reported error" command))))
       (unless done (ngit-transport-abort conn)))))
 
-(defun ngit-archive-remote--exchange (argv args write)
-  (let* ((conn (ngit-transport--spawn argv (ngit-transport--env 0) default-directory))
-         (done nil))
+(defun ngit-archive-remote--exchange-conn (conn args write)
+  (let ((done nil))
     (unwind-protect
         (progn
           (dolist (arg args)
@@ -59,6 +58,10 @@
                   (_ (ngit--die "fatal: git archive: unknown sideband channel"))))))
           (prog1 (ngit-transport-close conn) (setq done t)))
       (unless done (ngit-transport-abort conn)))))
+
+(defun ngit-archive-remote--exchange (argv args write)
+  (ngit-archive-remote--exchange-conn
+   (ngit-transport--spawn argv (ngit-transport--env 0) default-directory) args write))
 
 (defun ngit-archive-remote--local-repo (path run)
   "Run RUN in local remote PATH using the remote's Git environment."
@@ -99,6 +102,11 @@
        (if exec
            (ngit-archive-remote--local-exec (cadr parsed) exec args write)
          (ngit-archive-remote--local-repo (cadr parsed) run)))
+      ('git
+       (ngit-transport-check-allowed repo "git")
+       (require 'ngit-transport-git)
+       (ngit-archive-remote--exchange-conn
+        (ngit-git-transport-open parsed "git-upload-archive" 0) args write))
       ('ssh (ngit-archive-remote--exchange
              (ngit-transport--ssh-command repo (cdr parsed) (or exec "git-upload-archive") 0)
              args write)))))

@@ -3,6 +3,8 @@
 (require 'ngit-pack-server)
 
 (declare-function ngit-tr--adopt-format "ngit-transport" (name version))
+(declare-function ngit-tr--fetch-unpack-limit "ngit-transport" (repo))
+
 (defun ngit-tr--inline-open (path)
   (ngit-hash-preserve
    (let* ((process-environment (ngit-transport--env 2))
@@ -73,7 +75,7 @@
               (setq pack-temp nil)
               (ngit-rename-file idx-temp (concat final ".idx") t)
               (setq idx-temp nil)
-              t)
+              (concat final ".idx"))
           (when pack-temp (ngit-delete-file pack-temp))
           (when idx-temp (ngit-delete-file idx-temp)))))))
 
@@ -86,6 +88,8 @@
          ;; Read the setting before the service environment, which has no -c
          ;; values, could leave REPO's configuration in the cache without them.
          (_shared (ngit-repo-shared-mode repo))
+         (unpack-limit (ngit-tr--fetch-unpack-limit repo))
+         (client-environment process-environment)
          (process-environment (aref conn 2)))
     (when needs
       (dolist (oid needs)
@@ -101,10 +105,19 @@
              (objects (if (eq ngit-tr--include-tag t)
                           (ngit-upload--include-tags source objects (aref conn 3))
                         objects)))
-        (unless (and ngit-object--binary-closure (eq objects (car ngit-object--closure))
-                     (ngit-tr--inline-copy-pack source repo base ngit-object--binary-closure))
-          (ngit-pack-write source objects base nil nil
-                           (eq objects (car ngit-object--closure)) repo))
+        (if (and unpack-limit (or (zerop unpack-limit) (< (length objects) unpack-limit)))
+            (dolist (oid objects)
+              (let ((object (ngit-read-object source (ngit-unhex oid))))
+                (ngit-write-object repo (symbol-name (car object)) (cdr object))))
+          (let ((index
+                 (or (and ngit-object--binary-closure (eq objects (car ngit-object--closure))
+                          (ngit-tr--inline-copy-pack source repo base ngit-object--binary-closure))
+                     (concat base "-"
+                             (ngit-pack-write source objects base nil nil
+                                              (eq objects (car ngit-object--closure)) repo)
+                             ".idx"))))
+            (let ((process-environment client-environment))
+              (ngit-pack--write-reverse-index repo index nil (ngit-native-creation-mode #o444)))))
         (aset repo 3 nil)
         (clrhash ngit-native--sizes)))))
 

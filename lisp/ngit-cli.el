@@ -103,6 +103,8 @@ already written what precedes the failure."
 
 (defvar ngit-cli--option-retry-args nil
   "Argv of the command being re-run with expanded long-option prefixes.")
+(defvar ngit-cli--unexpanded-option-args nil
+  "Original argv during a retry with expanded option prefixes.")
 (defvar ngit-cli--option-dispatch-command nil
   "Name of the command whose parser may request a prefix retry.")
 
@@ -923,6 +925,11 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-merge-tree "ngit-merge-tree-cmd")
 (autoload 'ngit-cmd-submodule "ngit-submodule")
 (autoload 'ngit-cmd-bundle "ngit-bundle")
+(autoload 'ngit-cmd-remote-ext "ngit-remote-ext")
+(autoload 'ngit-cmd-remote-fd "ngit-remote-fd")
+(autoload 'ngit-cmd-daemon "ngit-daemon")
+(autoload 'ngit-cmd-send-pack "ngit-send-pack")
+(autoload 'ngit-cmd-fetch-pack "ngit-fetch-pack")
 
 (declare-function ngit-update-index-command "ngit-update-index" (repo args))
 
@@ -938,11 +945,16 @@ Each object is also verified against its SHA-1 before it is printed."
   (ngit-show-ref-run repo args))
 
 (declare-function ngit-upload-pack "ngit-upload-pack" (args))
+(declare-function ngit-cmd-upload-archive "ngit-upload-archive" (_repo args))
 (declare-function ngit-receive-pack "ngit-receive-pack" (args))
 
 (defun ngit-cli-upload-pack (_repo args)
   (require 'ngit-upload-pack)
   (ngit-upload-pack args))
+
+(defun ngit-cli-upload-archive (repo args)
+  (require 'ngit-upload-archive)
+  (ngit-cmd-upload-archive repo args))
 
 (defun ngit-cli-receive-pack (_repo args)
   (require 'ngit-receive-pack)
@@ -1050,9 +1062,15 @@ Each object is also verified against its SHA-1 before it is printed."
     ("fetch" . ngit-cmd-fetch)
     ("pull" . ngit-cmd-pull)
     ("push" . ngit-cmd-push)
+    ("send-pack" . ngit-cmd-send-pack)
+    ("fetch-pack" . ngit-cmd-fetch-pack)
     ("remote" . ngit-cmd-remote)
     ("ls-remote" . ngit-cmd-ls-remote)
+    ("daemon" . ngit-cmd-daemon)
+    ("remote-ext" . ngit-cmd-remote-ext)
+    ("remote-fd" . ngit-cmd-remote-fd)
     ("upload-pack" . ngit-cli-upload-pack)
+    ("upload-archive" . ngit-cli-upload-archive)
     ("receive-pack" . ngit-cli-receive-pack)
     ("test-cat-all" . ngit-cmd-test-cat-all)
     ("rev-parse" . ngit-cmd-rev-parse)
@@ -1424,7 +1442,8 @@ before status prints anything."
                       0)
                   (let* ((ngit-command-name (car cmd))
                          (ngit--quote-policy-repo
-                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack" "http-backend" "http-fetch" "credential-cache--daemon" "column"))
+                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "upload-archive" "receive-pack" "http-backend" "http-fetch" "credential-cache--daemon" "column"
+                                                      "remote-ext" "remote-fd"))
                                   (and (equal (car cmd) "submodule") (equal (cadr args) "-h"))
                                   (and (equal (car cmd) "rev-parse")
                                        (member (cadr args)
@@ -1434,7 +1453,7 @@ before status prints anything."
                                         '("credential" "credential-cache" "credential-store" "ls-remote" "merge-file" "grep" "shortlog"
                                           "index-pack" "verify-pack" "config" "diff"
                                           "archive" "check-ref-format" "var"
-                                          "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "mailsplit" "mailinfo" "patch-id" "get-tar-commit-id"
+                                          "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "daemon" "mailsplit" "mailinfo" "patch-id" "get-tar-commit-id"
                                           "diagnose" "bugreport"))
                                 ;; Only "not a repository" is optional.
                                 (condition-case err (ngit-discover)
@@ -1465,9 +1484,9 @@ before status prints anything."
                     (condition-case retry
                         (funcall (cdr cmd) ngit--quote-policy-repo cmd-args)
                       (ngit-option-prefix-retry
-                       (setq cmd-args (car (cdr retry))
-                             ngit-cli--option-retry-args nil)
-                       (funcall (cdr cmd) ngit--quote-policy-repo cmd-args)))
+                       (let ((ngit-cli--unexpanded-option-args cmd-args)
+                             (ngit-cli--option-retry-args nil))
+                         (funcall (cdr cmd) ngit--quote-policy-repo (cadr retry)))))
                   (ngit--flush))))))))
       (error
        (when (and (eq (car err) 'ngit-dubious-ownership)

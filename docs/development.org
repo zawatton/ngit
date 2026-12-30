@@ -290,20 +290,37 @@ networking disabled and image pulls disabled.
   and indexing, repack/gc/prune/pack-refs/reflog, and fsck.
 - =lisp/ngit-remote.el= (init, remotes), =lisp/ngit-transport.el= (smart
   protocol client, fetch/pull/push and clone) with
-  =ngit-transport-process.el= (local and ssh subprocesses),
+  =lisp/ngit-transport-git.el= (IPv4 and IPv6 git:// client sockets) and
+  =lisp/ngit-daemon.el= (IPv4 and IPv6 listeners, inetd mode and a worker per
+  accepted connection).
+  Daemon repository discovery enforces the configured base even with a relaxed
+  fallback and the worker hands the opened repository to the chosen service.
+  =ngit-transport-process.el= (local and SSH subprocesses),
+  =ngit-remote-ext.el= and =ngit-remote-fd.el= (helper commands and transport URLs)
+  share the stdio protocol and duplex copying in =ngit-remote-helper.el=.
   =ngit-http-backend.el= serves CGI requests using the native upload-pack
   and receive-pack implementations and the repository's dumb HTTP resources.
   =ngit-http-dumb.el= reads static HTTP advertisements and walks their object
   graphs. =ngit-http-fetch.el= is the cold command entry point for that walker.
   =ngit-http-cookie.el= loads on demand for configured cookie files and
   saves private Netscape-format jars.
-  =ngit-transport-http.el= (smart HTTP(S) discovery and RPCs),
+  =ngit-transport-http.el= handles smart HTTP(S) discovery and RPCs.
+  =ngit-pack-uris.el= downloads and verifies packs named in a protocol v2
+  response. Clone reads local and HTTP(S) bundles and bundle lists through
+  =ngit-clone-bundle.el= and stores their branch tips under =refs/bundles/=.
+  =ngit-transport-fetch-parallel.el= and =ngit-submodule-fetch.el= schedule
+  concurrent fetches through the same transport process interface.
   =ngit-http-wire.el= (HTTP/1.1, proxies and TLS through GnuTLS; libcurl
   only on Windows),
-  =ngit-negotiate.el= (Git's default fetch negotiator),
+  =ngit-negotiate.el= (consecutive, skipping and noop fetch negotiation),
   =ngit-pack-server.el=, =ngit-upload-pack.el=, =ngit-upload-shallow.el=
-  and =ngit-receive-pack.el= (the serving side for local and =file://=
-  remotes on Linux), =ngit-transport-inline.el= (fetching from a local
+  and =ngit-receive-pack.el= (the serving side for =git://=, local, and
+  =file://= remotes on Linux). Upload-pack handles legacy multi-ACK and
+  protocol v2 discovery, request replay and readiness. The standalone
+  =ngit-upload-archive.el= entry point shares its packet service with the
+  daemon. Receive-pack quarantines objects before ref
+  updates and supports OpenPGP push certificates through
+  =ngit-push-certificate.el=. =ngit-transport-inline.el= (fetching from a local
   repository in the same process), =ngit-clone-local.el= (linking or
   copying objects for a path clone),
   =ngit-transport-index.el= (received-pack indexing),
@@ -936,6 +953,10 @@ filenames and pack encodings may differ.
 
 * Tests
 
+The wire comparisons use fresh repositories and a reference Git on PATH.
+Use a child subreaper in containers whose init leaves orphaned test
+processes.
+
 #+begin_src sh
 sh test/compare.sh SUITE   # basic rev cat all-objects deltas worktree ls-tree log
                            # index attr-config diff status status-long
@@ -960,6 +981,15 @@ python3 test/option-table-worktree.py [WORD]   # options of add, reset, rm, chec
 python3 test/worktree-random.py [NGIT] --seeds 1,2 [--seconds 60]  # random option mixes of the same work-tree commands, SHA-1 and SHA-256
 python3 test/option-table-inspect.py [WORD]   # options of branch, tag, ls-files, blame, name-rev, status, clean, gc and apply --reject
 python3 test/inspect-random.py --seeds 1,2 [--seconds 60]  # random option mixes of the listing commands, SHA-1 and SHA-256
+python3 test/wire-random.py NGIT --seeds S --seconds N [--workers 4]  # git:// operations on loopback and ext::/fd:: helpers
+python3 test/wire-peer-random.py NGIT SEED COUNT [WORKERS]  # compare command and repository state after each step
+python3 test/wire-plumbing-options.py NGIT [COMMAND...]  # manual option tables with streams, status and changed files
+python3 test/wire-daemon-options.py NGIT  # daemon command-line compatibility
+python3 test/wire-daemon-paths.py NGIT  # daemon path rejection and timeout probes
+python3 test/wire-daemon-archive.py NGIT  # upload-archive over git://
+python3 test/wire-pack-uris.py NGIT  # packfile URI downloads from loopback HTTP
+python3 test/wire-clone-bundle.py NGIT  # HTTP bundle URI clone and fetch
+python3 test/wire-signed-push.py NGIT  # cross-client/server OpenPGP sends
 python3 test/small-random.py bin/ngit --seeds S --seconds N  # small command aliases and compatibility options over SHA-1/SHA-256, comparing output and repository state to Git
 python3 test/small-hand.py bin/ngit  # 186 explicit synopsis and option cases over SHA-1/SHA-256; reports only documented scoped differences
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories

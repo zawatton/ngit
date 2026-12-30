@@ -665,6 +665,11 @@
   (and (aref state 16) (equal (aref state 12) (nth 1 (ngit-http--url url)))
        (aref state 16)))
 
+(defun ngit-http--download-p (resource)
+  "Return non-nil when RESOURCE is a file named by a server or the user.
+Files of a dumb repository have the RESOURCE t instead."
+  (memq resource '(packfile download)))
+
 (defun ngit-http--windows-request (state url post &optional payload resource)
   "Perform one request, with bounded manual redirects only for discovery."
   (let ((redirects 0) (done nil) (challenged nil) retried result)
@@ -736,13 +741,17 @@
               (ngit-http--check (ngit-http--call "curl_easy_getinfo" handle #x200002 (nl-ffi-memory-address info)) "status")
               (let* ((status (ptr-read-u64 (nl-ffi-memory-address info) 0))
                      (headers (ngit-http--header-values head))
-                     (location (cdr (assoc "location" headers))))
+                     (location (cdr (assoc "location" headers)))
+                     (redirect (memq status '(301 302 303 307 308)))
+                     (read-redirect-body
+                      (and redirect (eq resource 'packfile)
+                           (not (eq t (ngit-http--follow config))))))
                 (when jar (ngit-http-cookie-receive jar url headers))
                 (cond
-                 ((memq status '(301 302 303 307 308))
+                 ((and redirect (not read-redirect-body))
                   (let ((follow (ngit-http--follow config)))
-                    (unless (and follow (or (and (not post) (not resource)) (eq follow t)))
-                      (ngit-http--status-error state status post)))
+                    (unless (and follow (or (and (not post) (not (eq resource t))) (eq follow t)))
+                      (ngit-http--status-error state status post resource)))
                   (when post (ngit-transport--fail "fatal: HTTP RPC redirect refused"))
                   (unless (and location (< redirects 5))
                     (ngit-transport--fail "fatal: HTTP redirect limit or missing location"))
@@ -788,10 +797,10 @@
                     (ngit-credential-set-challenges context headers))
                   (ngit-credential-fill context t)
                   (aset state 18 t))
-                 ((and resource (= status 404)) (setq result (cons nil url) done t))
-                 ((/= status 200)
-                  (unless custom-auth (ngit-http--show-error-body state body headers used))
-                  (ngit-http--status-error state status post))
+                 ((and (eq resource t) (= status 404)) (setq result (cons nil url) done t))
+                 ((and (/= status 200) (not read-redirect-body))
+                  (unless (or custom-auth (ngit-http--download-p resource)) (ngit-http--show-error-body state body headers used))
+                  (ngit-http--status-error state status post resource))
                  (t
                   (when used
                     (ngit-credential-clear-challenges context)
@@ -828,6 +837,8 @@
   (let ((base (aref state (if original 17 1))))
     (concat (substring base 0 (string-match "[?#]" base)) "/")))
 
+(define-error 'ngit-http-download-failed "HTTP download was refused")
+
 (defun ngit-http--show-error-body (state body headers sent-auth)
   (when (string-prefix-p "text/plain" (downcase (or (cdr (assoc "content-type" headers)) "")))
     (let* ((owner (nl-ffi-memory-allocate 65536))
@@ -856,7 +867,9 @@
                            "\n"))))))
         (nl-ffi-memory-release owner)))))
 
-(defun ngit-http--status-error (state status post)
+(defun ngit-http--status-error (state status post &optional resource)
+  (when (ngit-http--download-p resource)
+    (signal 'ngit-http-download-failed (list status)))
   (let ((base (ngit-http--diagnostic-url state t)))
     (cond
      (post
@@ -879,7 +892,8 @@
           (ngit-transport--fail "fatal: invalid smart HTTP response content type"))))))
 
 (defun ngit-http--request (state url post &optional payload resource)
-  "Perform a smart HTTP request, keeping credential state bound to its origin."
+  "Perform an HTTP request, keeping credential state bound to its origin.
+With RESOURCE, download a file outside the smart HTTP discovery endpoints."
   (if (ngit-windows-p)
       (ngit-http--windows-request state url post payload resource)
     (let ((redirects 0) challenged retried response)
@@ -926,18 +940,22 @@
           (unwind-protect
               (let* ((result (ngit-http-wire-request (aref state 10) url method headers payload opts))
                      (status (nth 0 result))
-                     (received (nth 1 result)))
+                     (received (nth 1 result))
+                     (redirect (memq status '(301 302 303 307 308)))
+                     (read-redirect-body
+                      (and redirect (eq resource 'packfile)
+                           (not (eq t (ngit-http--follow config))))))
                 (setq body (nth 2 result))
                 (when jar (ngit-http-cookie-receive jar url received))
                 (ngit-http--trace (format "<= Recv header: HTTP/1.1 %d" status))
                 (dolist (entry received)
                   (ngit-http--trace (concat "<= Recv header: " (car entry) ": [redacted]")))
                 (cond
-                 ((memq status '(301 302 303 307 308))
+                 ((and redirect (not read-redirect-body))
                   (let ((follow (ngit-http--follow config))
                         (location (cdr (assoc "location" received))))
-                    (unless (and follow location (or (and (not post) (not resource)) (eq follow t)))
-                      (ngit-http--status-error state status post))
+                    (unless (and follow location (or (and (not post) (not (eq resource t))) (eq follow t)))
+                      (ngit-http--status-error state status post resource))
                     (when (>= redirects 20)
                       (ngit-transport--fail "fatal: maximum HTTP redirects followed"))
                     (let* ((old (ngit-http--url url))
@@ -978,8 +996,9 @@
                     (ngit-credential-set-challenges context received)
                     (ngit-credential-reject context))
                   (when (or auth custom-auth challenged (aref state 15) (and post (nth 2 payload)))
-                    (unless custom-auth (ngit-http--show-error-body state body received auth))
-                    (ngit-http--status-error state status post))
+                    (unless (or custom-auth (ngit-http--download-p resource))
+                      (ngit-http--show-error-body state body received auth))
+                    (ngit-http--status-error state status post resource))
                   (setq challenged t)
                   (unless (or post resource retried)
                     (unless (ngit-credential--complete context)
@@ -989,10 +1008,11 @@
                     (ngit-credential-set-challenges context received))
                   (ngit-credential-fill context t)
                   (aset state 18 t))
-                 ((and resource (= status 404)) (setq response (cons nil url)))
-                 ((/= status 200)
-                  (unless custom-auth (ngit-http--show-error-body state body received auth))
-                  (ngit-http--status-error state status post))
+                 ((and (eq resource t) (= status 404)) (setq response (cons nil url)))
+                 ((and (/= status 200) (not read-redirect-body))
+                  (unless (or custom-auth (ngit-http--download-p resource))
+                    (ngit-http--show-error-body state body received auth))
+                  (ngit-http--status-error state status post resource))
                  (t
                   (when auth
                     (ngit-credential-clear-challenges context)
@@ -1108,6 +1128,27 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
                          (seq-remove (lambda (item) (member (car item) '("protocol" "host" "path" "wwwauth[]")))
                                      (aref previous 1))))
            (aset state 7 context)))))))
+
+(declare-function ngit-pack--write-pointer "ngit-pack" (fd addr len))
+
+(defun ngit-http-download (repo url path &optional kind)
+  "Download URL into PATH using REPO's HTTP and credential settings.
+A KIND of packfile uses the redirect rules for pack URI downloads."
+  (let* ((parts (ngit-http--url url))
+         (state (ngit-http--state repo url "git-upload-pack"))
+         (body (car (ngit-http--request state (car parts) nil nil (or kind 'download)))) fd)
+    (unwind-protect
+        (progn
+          (setq fd (ngit-native-fd-open path #o1101 #o600))
+          (when (< fd 0)
+            (ngit-transport--fail "fatal: could not write HTTP download: %s"
+                                  (ngit-transport--errno-string (- fd))))
+          (ngit-native--with-memory (buffer 65536)
+            (let ((address (nl-ffi-memory-address buffer)) count)
+              (while (> (setq count (ngit-http--call "fread" address 1 65536 body)) 0)
+                (ngit-pack--write-pointer fd address count)))))
+      (when (and fd (>= fd 0)) (ngit-native-fd-close fd))
+      (ngit-http--check (ngit-http--call "fclose" body) "response close"))))
 
 (defun ngit-http-open (repo url service)
   "Open HTTP SERVICE and retain its discovery advertisement."

@@ -5,6 +5,9 @@
 
 (declare-function ngit-upload--oid "ngit-upload-pack" (oid))
 
+(define-error 'ngit-upload-shallow-no-commits "No commits selected for shallow requests")
+(define-error 'ngit-upload-shallow-invalid-exclusion "Ambiguous deepen-not argument")
+
 (defun ngit-upload-shallow--arg (repo arg state)
   (cond
    ((string-prefix-p "shallow " arg)
@@ -26,7 +29,7 @@
                                          (cdr (ngit-rev--rule-ref repo rule name)))
                                        ngit--ref-rules)))))
       (unless (= (length oids) 1)
-        (error "fatal: ambiguous deepen-not: %s" name))
+        (signal 'ngit-upload-shallow-invalid-exclusion (list arg)))
       (setq state (plist-put state :exclude (cons (car oids) (plist-get state :exclude))))))
    ((equal arg "deepen-relative") (setq state (plist-put state :relative t)))
    (t (error "%s" (format "fatal: invalid shallow argument '%s'" arg))))
@@ -77,8 +80,12 @@
                       repo (ngit-upload-shallow--commits repo exclude) server)))
          selected boundaries updates extra)
     (when (and depth (or since exclude))
-      (error "fatal: deepen cannot be combined with deepen-since or deepen-not"))
+      (error "fatal: git upload-pack: deepen and deepen-since (or deepen-not) cannot be used together"))
     (when (or requested server)
+      (when (and (equal depth #x7fffffff) (null server))
+        ;; A complete server can remove every client boundary it knows, even
+        ;; when the requested refs do not reach all of those commits.
+        (setq roots (append roots client) depth nil))
       (when relative
         (let* ((tips (ngit-upload-shallow--commits repo (delq nil (mapcar #'cadr refs))))
                (reachable (ngit-upload-shallow--ancestry repo tips (append server client))))
@@ -86,7 +93,7 @@
                 depth (1+ depth))))
       (setq selected (ngit-upload-shallow--ancestry repo roots server depth since excluded))
       (when (and (or since exclude) (= 0 (hash-table-count selected)))
-        (error "fatal: no commits selected for shallow requests"))
+        (signal 'ngit-upload-shallow-no-commits nil))
       (maphash (lambda (oid entry)
                  (when (or (member oid server)
                            (if depth

@@ -676,18 +676,24 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
           (vector (car obj) nil position (or (nth 2 delta) 0) hex (length (cdr obj)))
           (cdr packed))))
 
+(defconst ngit-pack--delta-min-size 50
+  "Minimum size of a full object considered for new deltas.")
+
 (defun ngit-pack--emit-materialized (fd repo hex offset recent window depth level
                                         &optional object)
   "Write HEX as a full object or an OFS delta; return (RECORD CANDIDATE SIZE)."
   (let* ((obj (or object (ngit-read-object repo (ngit-unhex hex))))
          (type (car obj)) (data (cdr obj)) (data-size (length data))
+         (delta-limit (- (/ data-size 2) ngit-hash-raw))
          (best nil) (best-base nil)
          (candidates recent) (left window))
-    (while (and candidates (> left 0) (> depth 0)
+    (while (and candidates (> left 0) (> depth 0) (> delta-limit 0)
+                (>= data-size ngit-pack--delta-min-size)
                 (<= data-size ngit-pack--delta-search-limit)
                 (<= data-size ngit-pack--delta-work-left))
       (let* ((c (car candidates)) (candidate-size (aref c 5)))
         (when (and (eq type (aref c 0)) (< (aref c 3) depth)
+                   (>= candidate-size ngit-pack--delta-min-size)
                    (<= candidate-size ngit-pack--delta-search-limit))
           (let ((cost (+ data-size candidate-size)))
             (when (and (aref c 1)
@@ -695,7 +701,7 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
               (setq ngit-pack--delta-work-left (- ngit-pack--delta-work-left cost))
               (let ((d (ngit-pack--create-delta
                         (aref c 1) data
-                        (if best (1- (length best)) (1- data-size)))))
+                        (if best (1- (length best)) delta-limit))))
                 (when (and d (or (null best) (< (length d) (length best))))
                   (setq best d best-base c))))))
         (setq candidates (cdr candidates) left (1- left))))
@@ -843,6 +849,9 @@ With FULL-ONLY, discard old deltas and reuse only compressed full objects."
                 len (+ (length head) size))))
       (list (vector (ngit-unhex hex) crc position) nil len))))
 
+(defvar ngit-pack--observe-output nil
+  "Optional function receiving the written pack, index records and reuse count.")
+
 (defun ngit-pack-write (repo hex-list base-name &optional window depth trusted destination)
   "Pack HEX-LIST and write BASE-NAME-SHA.pack/.idx; return SHA.
 WINDOW defaults to 10 and DEPTH to 50.  The exact unique input set is
@@ -865,7 +874,7 @@ for one whose index is not needed either."
                    ('temporary nil) ('stream repo) (_ (or destination repo))))
          (shared (ngit-repo-shared-mode target))
          (tmp (concat base-name "-tmp-" (number-to-string (emacs-pid))))
-         (fd nil) (position 12) records recent
+         (fd nil) (position 12) records recent reused
          (ngit-pack--hash-stream nil)
          (ngit-pack--payload-temp 'deferred)
          (ngit-pack--delta-work-left ngit-pack--delta-work-budget)
@@ -1057,6 +1066,8 @@ for one whose index is not needed either."
                         (when raw-start
                           (ngit-pack--copy-range path fd raw-start (- raw-end raw-start))))
                     (nl-ffi-memory-release header-owner)))))))
+          (when ngit-pack--observe-output
+            (setq reused (hash-table-count out-offset)))
           ;; Objects not owned by a source pack (normally loose objects).
           (dolist (hex ordered)
             (unless (gethash hex out-offset)
@@ -1102,6 +1113,8 @@ for one whose index is not needed either."
               (when shared (ngit--adjust-shared-permissions tmp shared))
               (unless (file-exists-p pack-path) (ngit-rename-file tmp pack-path))
               (when (file-exists-p tmp) (ngit-delete-file tmp))
+              (when ngit-pack--observe-output
+                (funcall ngit-pack--observe-output pack-path records reused))
               (unless (eq destination 'stream)
                 (let ((idx-tmp (concat idx-path ".tmp-" (number-to-string (emacs-pid)))))
                   (ngit-write-file idx-tmp (ngit-pack--idx-bytes records sum) nil nil
@@ -1156,6 +1169,13 @@ for one whose index is not needed either."
 (defvar ngit-pack--index-staged-input nil
   "Private input spool for an index-pack writing to the object store.")
 
+(defun ngit-pack--format-bytes (size)
+  (cond ((>= size 1073741824) (format "%.2f GiB" (/ size 1073741824.0)))
+        ((>= size 1048576) (format "%.2f MiB" (/ size 1048576.0)))
+        ((>= size 1024) (format "%.2f KiB" (/ size 1024.0)))
+        ((= size 1) "1 byte")
+        (t (format "%d bytes" size))))
+
 (defun ngit-pack--check-index-input-limit (position)
   (when (and ngit-pack--index-input-limit (> position ngit-pack--index-input-limit))
     (when ngit-pack--index-staged-input
@@ -1172,13 +1192,9 @@ for one whose index is not needed either."
         (unwind-protect
             (ngit-pack--copy-range input fd 0 prefix)
           (ngit-native-fd-close fd))))
-    (let ((limit ngit-pack--index-input-limit))
-      (ngit--die "fatal: pack exceeds maximum allowed size (%s)"
-                 (cond ((>= limit 1073741824) (format "%.2f GiB" (/ limit 1073741824.0)))
-                       ((>= limit 1048576) (format "%.2f MiB" (/ limit 1048576.0)))
-                       ((>= limit 1024) (format "%.2f KiB" (/ limit 1024.0)))
-                       ((= limit 1) "1 byte")
-                       (t (format "%d bytes" limit)))))))
+    (ngit--die "fatal: pack exceeds maximum allowed size (%s)"
+               (ngit-pack--format-bytes ngit-pack--index-input-limit))))
+
 
 (defun ngit-pack--inflate-index-entry (path offset size)
   (condition-case failure
@@ -1426,7 +1442,8 @@ resolving or installing objects."
 
 (defun ngit-pack--write-reverse-index (repo idx-path &optional force mode)
   "Write IDX-PATH's reverse index if its pack does not already have one.
-Do nothing when pack.writeReverseIndex is false, unless FORCE."
+Do nothing when pack.writeReverseIndex is false, unless FORCE.
+Use MODE for the new file when supplied."
   (let* ((pack (ngit--open-pack idx-path))
          (count (aref pack 2))
          (reverse-path (concat (file-name-sans-extension idx-path) ".rev")))

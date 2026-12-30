@@ -113,7 +113,8 @@ This agrees with the parsed alist without parsing the other lines."
 
 (defun ngit--ref-file (repo name)
   "Return the loose file that would hold ref NAME."
-  (let ((per-worktree (or (not (string-prefix-p "refs/" name))
+  (let* ((name (ngit-refname-bytes name))
+         (per-worktree (or (not (string-prefix-p "refs/" name))
                           (string-prefix-p "refs/bisect/" name)
                           (string-prefix-p "refs/worktree/" name)
                           (string-prefix-p "refs/rewritten/" name))))

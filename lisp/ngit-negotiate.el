@@ -7,6 +7,7 @@
 ;;; Code:
 
 (require 'ngit-log)
+(require 'ngit-match)
 
 (defconst ngit-neg--common 4)
 (defconst ngit-neg--advertised 8)
@@ -30,7 +31,10 @@
   (unless (ngit--has c mark)
     (ngit--set c mark)
     (ngit-parse-commit-object (aref state 0) c)
-    (ngit--pq-put (aref state 1) c)
+    (let ((skipping (aref state 3)))
+      (if (and skipping (aref skipping 3))
+          (aset skipping 1 (cons c (aref skipping 1)))
+        (ngit--pq-put (aref state 1) c)))
     (unless (ngit--has c ngit-neg--common)
       (aset state 2 (1+ (aref state 2))))))
 
@@ -63,10 +67,53 @@
        ((eq (car object) 'commit)
         (ngit-parse-commit-object repo (ngit-commit oid)))))))
 
-(defun ngit-neg-init (repo refs)
+(defun ngit-neg-resolve-tips (repo revisions)
+  "Resolve REVISIONS before starting fetch; a vector may contain no matches."
+  (let (tips refs)
+    (dolist (revision revisions)
+      (if (ngit--glob-special-p revision 0)
+          (let ((pattern (ngit-refname-bytes revision)) matched)
+            (unless refs (setq refs (ngit-list-refs repo)))
+            (dolist (ref refs)
+              (when (ngit-wildmatch pattern (car ref))
+                (push ref tips)
+                (setq matched t)))
+            (unless matched
+              (ngit-native-write-stderr
+               (format "warning: ignoring --negotiation-tip=%s because it does not match any refs\n"
+                       revision))))
+        (let ((oid (condition-case nil
+                       (ngit-rev-parse repo revision)
+                     (ngit-rev-unknown-name nil))))
+          (unless oid
+            (ngit--die "fatal: %s is not a valid object" revision))
+          (push (list revision oid) tips))))
+    (vconcat (nreverse tips))))
+
+(defvar ngit-neg--trace-complete nil)
+
+(defvar ngit-neg--algorithm nil
+  "Negotiation algorithm chosen by the calling command, if already read.")
+
+(defun ngit-neg-algorithm (repo)
+  "Return the fetch negotiator selected in REPO's configuration."
+  (let* ((value (ngit-config-get repo "fetch.negotiationAlgorithm"))
+         (name (and value (downcase value))))
+    (cond ((or (null value) (equal name "default"))
+           (if (ngit-config-bool repo "feature.experimental" nil) 'skipping 'consecutive))
+          ((equal name "consecutive") 'consecutive)
+          ((equal name "skipping") 'skipping)
+          ((equal name "noop") 'noop)
+          (t (ngit--die "fatal: unknown fetch negotiation algorithm '%s'" value)))))
+
+(defun ngit-neg-init (repo refs &optional selected-tips)
   "Mark complete local history and advertised common refs, then seed tips."
-  (let ((state (vector repo (ngit--pq-new t) 0))
-        (complete (ngit--pq-new t)) (tips (ngit-list-refs repo))
+  (let* ((algorithm (or ngit-neg--algorithm (ngit-neg-algorithm repo)))
+         (state (vector repo (ngit--pq-new t) 0
+                        (when (eq algorithm 'skipping)
+                          (vector nil nil (make-hash-table :test 'eq) nil))))
+        (complete (ngit--pq-new t))
+        (tips (if selected-tips (append selected-tips nil) (ngit-list-refs repo)))
         (cutoff 0) c)
     (dolist (ref refs)
       (let ((oid (nth 1 ref)))
@@ -82,27 +129,75 @@
     (while (and (> cutoff 0) (> (aref complete 1) 0)
                 (>= (ngit--c-date (cdr (aref (aref complete 0) 0))) cutoff))
       (setq c (ngit--pq-get complete))
+      (when ngit-neg--trace-complete (funcall ngit-neg--trace-complete (ngit--c-hex c)))
       (dolist (p (ngit--c-parents c))
         (unless (ngit--has p ngit-neg--complete)
           (ngit-parse-commit-object repo p)
           (ngit--set p ngit-neg--complete)
           (ngit--pq-put complete p))))
-    (dolist (ref refs)
-      (setq c (ngit-neg--peel repo (nth 1 ref)))
-      (when (and c (ngit--has c ngit-neg--complete) (not (ngit--has c ngit-neg--seen)))
-        (ngit-neg--push state c (logior ngit-neg--advertised ngit-neg--seen))
-        (ngit-neg--mark-common state c t t)))
-    (dolist (ref tips)
-      (setq c (ngit-neg--peel repo (nth 1 ref)))
-      (when c (ngit-neg--push state c ngit-neg--seen)))
+    (unless (eq algorithm 'noop)
+      (dolist (ref refs)
+        (setq c (ngit-neg--peel repo (nth 1 ref)))
+        (when (and c (ngit--has c ngit-neg--complete) (not (ngit--has c ngit-neg--seen)))
+          (ngit-neg--push state c (logior ngit-neg--advertised ngit-neg--seen))
+          (ngit-neg--mark-common state c t t)))
+      (dolist (ref tips)
+        (setq c (ngit-neg--peel repo (nth 1 ref)))
+        (when c (ngit-neg--push state c ngit-neg--seen))))
     state))
 
 (defun ngit-neg-complete-p (oid)
   (let ((c (gethash oid ngit--commit-table)))
     (and c (ngit--has c ngit-neg--complete))))
 
-(defun ngit-neg-next (state)
-  "Return the next have, ordered by commit date with stable ties."
+(defun ngit-neg--skip-pop (state queue)
+  "Dequeue the next commit from QUEUE, seeding from STATE on first use."
+  (unless (aref queue 3)
+    (let (tips commit)
+      (while (setq commit (ngit--pq-get (aref state 1)))
+        (push commit tips))
+      (aset queue 0 (nreverse tips))
+      (aset queue 3 t)))
+  (unless (aref queue 0)
+    (aset queue 0 (nreverse (aref queue 1)))
+    (aset queue 1 nil))
+  (let ((commit (car (aref queue 0))))
+    (aset queue 0 (cdr (aref queue 0)))
+    commit))
+
+(defun ngit-neg--next-skipping (state queue)
+  "Offer haves along each history path at progressively wider intervals."
+  (let ((distances (aref queue 2)) result commit)
+    (while (and (not result) (> (aref state 2) 0)
+                (setq commit (ngit-neg--skip-pop state queue)))
+      (ngit--set commit ngit-neg--popped)
+      (let* ((interval (gethash commit distances))
+             (stride (or (car interval) 0))
+             (remaining (or (cdr interval) 0))
+             (common (ngit--has commit ngit-neg--common))
+             (mark-common (or common (ngit--has commit ngit-neg--advertised)))
+             (parents (ngit--c-parents commit))
+             (next-stride (if (zerop remaining) (1+ (/ (* stride 3) 2)) stride))
+             (next-remaining (if (zerop remaining) next-stride (1- remaining))))
+        (unless common
+          (aset state 2 (1- (aref state 2)))
+          (when (or (zerop remaining)
+                    (not (seq-some (lambda (parent) (not (ngit--has parent ngit-neg--popped)))
+                                   parents)))
+            (setq result (ngit--c-hex commit))))
+        (dolist (parent parents)
+          (unless (ngit--has parent ngit-neg--seen)
+            (puthash parent (cons next-stride next-remaining) distances)
+            (ngit-neg--push state parent (if mark-common
+                                            (logior ngit-neg--common ngit-neg--seen)
+                                          ngit-neg--seen)))
+          (when mark-common (ngit-neg--mark-common state parent t nil)))))
+    result))
+
+(cl-defun ngit-neg-next (state)
+  "Return the next have selected by STATE's negotiator."
+  (when (aref state 3)
+    (cl-return-from ngit-neg-next (ngit-neg--next-skipping state (aref state 3))))
   (let (result c mark)
     (while (and (not result) (> (aref state 2) 0)
                 (setq c (ngit--pq-get (aref state 1))))
