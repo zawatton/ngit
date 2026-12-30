@@ -408,6 +408,49 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def mapped_ipv6_transport_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    host = rng.choice(["::ffff:127.0.0.1", "::ffff:7f00:1"])
+    address = f"git://[{host}]:{port}/repo.git"
+    server = subprocess.Popen(
+        [git, "daemon", "--listen=127.0.0.1", f"--port={port}",
+         f"--base-path={root}", "--export-all", "--enable=receive-pack"],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if not listener_ready(port, server):
+            raise RuntimeError("IPv4 loopback listener did not start")
+        protocol = rng.choice(["0", "1", "2"])
+        command = rng.choice(["ls-remote", "clone", "fetch", "push"])
+        family = rng.choice([[], ["-4"], ["-6"]]) if command != "ls-remote" else []
+        states = []
+        for executable, label in ((git, "ref"), (ngit, "ngit")):
+            cwd = root
+            if command == "ls-remote":
+                options = ["--symref", address]
+            elif command == "clone":
+                cwd = os.path.join(root, label + "-clone")
+                os.mkdir(cwd)
+                options = ["-q", *family, address, "checkout"]
+            elif command == "fetch":
+                cwd = os.path.join(root, label + "-fetch")
+                options = [*family, address, "HEAD"]
+            else:
+                cwd = os.path.join(root, "work")
+                options = ["--dry-run", *family, address, "HEAD:refs/heads/ipv6-probe"]
+            result = run([executable, "-c", f"protocol.version={protocol}", command, *options], env, cwd=cwd)
+            states.append((result.returncode, result.stdout, result.stderr))
+        expected, actual = states
+        return (expected == actual,
+                f"IPv4-mapped {command} protocol={protocol} family={family!r} "
+                f"Git={expected!r} ngit={actual!r}", "git-mapped-ipv6")
+    finally:
+        server.terminate()
+        server.wait(timeout=5)
+
+
 def skipping_negotiator_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     server = os.path.join(root, "repo.git")
@@ -1438,6 +1481,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 191 == 0:
+            return mapped_ipv6_transport_case(root, rng, ngit, git, home)
         if seed % 181 == 0:
             return skipping_negotiator_case(root, rng, ngit, git, home)
         if seed % 179 == 0:
