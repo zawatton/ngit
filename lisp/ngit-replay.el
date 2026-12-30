@@ -35,42 +35,72 @@
                  "'git <command> [<revision>...] -- [<file>...]'")
          range)))))
 
-(defun ngit-replay--rewrite (repo commits base)
-  "Replay COMMITS in order on BASE and return (NEW-TIP . MAP).
-MAP maps original commit ids to rewritten ids.  No ref or worktree is
-changed; only commit and merge objects are written."
-  (let ((tip base) (map nil))
+(defun ngit-replay--rewrite (repo commits base refs)
+  "Replay COMMITS on BASE and return the last rewritten commit.
+REFS groups the references to report by their original object IDs."
+  (let ((tip base) (rewritten (make-hash-table :test 'equal)))
     (dolist (hex commits)
       (let* ((raw (cdr (ngit-read-object repo (ngit-unhex hex))))
              (c (ngit-seq-commit-object repo hex))
-             (parent (car (ngit-commit-parents repo hex)))
-             (base-tree (or (and parent (ngit-seq-tree repo parent))
-                            (ngit-unhex ngit-hash-empty-tree)))
-             (ours-tree (ngit-seq-tree repo tip))
-             (theirs-tree (ngit-seq-tree repo hex))
-             (ngit-merge-in-memory t)
-             (ngit-merge-ancestor-label (concat "parent of " (ngit-abbrev repo hex)))
-             (result (ngit-merge-trees repo base-tree ours-tree theirs-tree
-                                       (ngit-abbrev repo tip) (ngit-abbrev repo hex)))
-             (tree (plist-get result :tree)))
+             (parents (ngit-commit-parents repo hex))
+             (parent (car parents))
+             (new-parent (or (gethash parent rewritten) base)))
         (unless parent
           (ngit--die-with 128 "fatal: replaying down to root commit is not supported yet!"))
-        (when (or (plist-get result :conflicted) (plist-get result :conflicts))
-          (ngit--die-with 1 ""))
-        (let* ((author (and (string-match "\\(?:\\`\\|\n\\)author \\(.*\\)\n" raw)
-                            (match-string 1 raw)))
-               (message (and (string-match "\n\n" raw)
-                             (substring raw (match-end 0))))
-               (body (concat "tree " (ngit-hex tree) "\n"
-                             (when tip (concat "parent " tip "\n"))
-                             "author " author "\n"
-                             "committer " (ngit-ident repo "COMMITTER") "\n\n"
-                             (or message (ngit--c-message c))))
-               (new (ngit-hex (ngit-write-object repo "commit"
-                                                 (ngit-i18n-commit-object repo body)))))
-          (push (cons hex new) map)
-          (setq tip new))))
-    (cons tip (nreverse map))))
+        (when (cdr parents)
+          (ngit--die-with 128 "fatal: replaying merge commits is not supported yet!"))
+        (let* ((base-tree (ngit-seq-tree repo parent))
+               (ours-tree (ngit-seq-tree repo new-parent))
+               (theirs-tree (ngit-seq-tree repo hex))
+               (ngit-merge-in-memory t)
+               (ngit-merge-ancestor-label (concat "parent of " (ngit-abbrev repo hex)))
+               (result (ngit-merge-trees repo base-tree ours-tree theirs-tree
+                                         (ngit-abbrev repo new-parent) (ngit-abbrev repo hex)))
+               (tree (plist-get result :tree)))
+          (when (or (plist-get result :conflicted) (plist-get result :conflicts))
+            (ngit--die-with 1 ""))
+          (let* ((author (and (string-match "\\(?:\\`\\|\n\\)author \\(.*\\)\n" raw)
+                              (match-string 1 raw)))
+                 (message (and (string-match "\n\n" raw)
+                               (substring raw (match-end 0))))
+                 (body (concat "tree " (ngit-hex tree) "\n"
+                               "parent " new-parent "\n"
+                               "author " author "\n"
+                               "committer " (ngit-ident repo "COMMITTER") "\n\n"
+                               (or message (ngit--c-message c))))
+                 (new (ngit-hex (ngit-write-object repo "commit"
+                                                   (ngit-i18n-commit-object repo body)))))
+            (puthash hex new rewritten)
+            (dolist (ref (and refs (gethash hex refs)))
+              (princ (format "update %s %s %s\n" ref new hex)))
+            (setq tip new)))))
+    tip))
+
+(defun ngit-replay--sources (ranges)
+  "Return the positive tip revisions from RANGES, in argument order."
+  (let (sources)
+    (dolist (range ranges (nreverse sources))
+      (unless (string-prefix-p "^" range)
+        (let ((parts (split-string range "\\.\\.\\.?" nil)))
+          (push (if (equal (car (last parts)) "") "HEAD" (car (last parts))) sources))))))
+
+(defun ngit-replay--refs (repo sources contained)
+  "Group source branch refs by their object IDs, in descending refname order."
+  (let ((refs (make-hash-table :test 'equal)))
+    (if contained
+        (dolist (row (ngit-list-refs repo "refs/heads/" nil))
+          (push (car row) (gethash (cadr row) refs)))
+      (dolist (source sources)
+        (let* ((resolved (ngit-dwim-ref repo source))
+               (ref (car resolved))
+               (old (cdr resolved)))
+          (when (equal ref "HEAD")
+            (let ((raw (ngit-read-ref repo "HEAD")))
+              (setq ref (and raw (string-prefix-p "ref: " raw) (substring raw 5)))))
+          (when (and ref (string-prefix-p "refs/heads/" ref))
+            (cl-pushnew ref (gethash old refs) :test #'equal))))
+      (maphash (lambda (old branches) (puthash old (sort branches #'string>) refs)) refs))
+    refs))
 
 (defun ngit-cmd-replay (repo args)
   "Run the experimental replay plumbing command."
@@ -117,47 +147,25 @@ changed; only commit and merge objects are written."
                      repo (if (string-prefix-p "refs/" target) target
                             (concat "refs/heads/" target)))))
       (ngit--die "fatal: argument to --advance must be a reference"))
-    (when (and (equal mode "--onto")
-               (seq-some (lambda (range) (not (string-match-p "\\.\\." range))) ranges))
-      (ngit--die-with 128 "fatal: replaying down to root commit is not supported yet!"))
     (dolist (range ranges) (ngit-replay--range-error repo range))
-    (let* ((commits (ngit-seq-commits repo ranges nil "replay"))
-           (start (if (equal mode "--onto")
-                      (ngit-seq-resolve repo target)
-                    (ngit-seq-resolve repo target)))
-           (rewritten (ngit-replay--rewrite repo commits start))
-           (tip (car rewritten)) (mapping (cdr rewritten)))
-      (cond
-       ((equal mode "--advance")
-        (let* ((ref (if (string-prefix-p "refs/" target) target
-                      (concat "refs/heads/" target)))
-               (old (ngit-resolve-ref repo ref)))
-          (unless old (ngit--die "fatal: branch '%s' not found" target))
-          (princ (format "update %s %s %s\n" ref tip old))))
-       (contained
-        (dolist (row (ngit-list-refs repo nil nil))
-          (let* ((ref (car row)) (old (cadr row)) (new (cdr (assoc old mapping))))
-            (when new (princ (format "update %s %s %s\n" ref new old))))))
-       (t
-        (let* ((range (car ranges))
-               (parts (and range (split-string range "\\.\\.\\.?" nil)))
-               (tip-name (and parts (car (last parts))))
-               (candidate-ref (and tip-name
-                                   (if (string-prefix-p "refs/" tip-name) tip-name
-                                     (concat "refs/heads/" tip-name))))
-               (ref (and candidate-ref (ngit-resolve-ref repo candidate-ref)
-                         candidate-ref))
-               (old (and ref (ngit-resolve-ref repo ref)))
-               (new (and old (or (cdr (assoc old mapping))
-                                 (and tip (ngit--c-hex tip))))))
-          (unless ref
-            (let* ((raw (ngit-read-ref repo "HEAD"))
-                   (head-ref (and raw (string-prefix-p "ref: " raw) (substring raw 5)))
-                   (head-old (and head-ref (ngit-resolve-ref repo head-ref))))
-              (setq ref head-ref old head-old new (and old (cdr (assoc old mapping))))))
-          (when (and ref old new)
-            (princ (format "update %s %s %s\n" ref new old))))))
-      0))))
+    (let* ((sources (ngit-replay--sources ranges))
+           (advance (equal mode "--advance"))
+           (start (ngit-seq-resolve repo target)))
+      (unless sources (ngit--die "fatal: need some commits to replay"))
+      (when (and advance (cdr sources))
+        (ngit--die "fatal: cannot advance target with multiple sources because ordering would be ill-defined"))
+      (let ((commits (if (seq-some #'ngit-seq--range-arg-p ranges)
+                         (ngit-seq-commits repo ranges nil "replay")
+                       (ngit--die "fatal: replaying down to root commit is not supported yet!"))))
+        (unless commits (ngit--die-with 1 ""))
+        (let* ((refs (unless advance (ngit-replay--refs repo sources contained)))
+               (tip (ngit-replay--rewrite repo commits start refs)))
+          (when advance
+            (let ((ref (if (string-prefix-p "refs/" target) target
+                         (concat "refs/heads/" target))))
+              (princ (format "update %s %s %s\n" ref tip start)))))))
+    0)))
+
 
 (provide 'ngit-replay)
 ;;; ngit-replay.el ends here

@@ -117,7 +117,7 @@
             (ngit--rv-max-count -1) (ngit--rv-skip 0) (ngit--rv-grep nil)
             (ngit--rv-no-walk nil) (ngit--rv-reverse nil) (ngit--rv-rewrite-parents nil)
             (ngit--rv-simplify-history nil) (ngit--rv-dense t) c)
-        (ngit-walk-prepare repo pending)
+        (ngit-walk-prepare repo (if (equal action "replay") (nreverse pending) pending))
         (while (setq c (ngit-walk-next)) (push (ngit--c-hex c) out)))
       (if revert (nreverse out) out)))))
 
