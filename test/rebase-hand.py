@@ -591,7 +591,7 @@ def compare_layouts(git, ngit, root, env, command):
                         if layout == "linked":
                             worktree = holder / "linked"
                             git_ok(git, repo, env, "worktree", "add", "-qb", "review", str(worktree))
-                        cwd = worktree / "subdir"
+                        cwd = worktree / (".subdir" if layout == "linked" else "subdir")
                         cwd.mkdir()
                         (cwd / "é file").write_text("subdirectory file\n", encoding="utf-8")
                     stdin = None
