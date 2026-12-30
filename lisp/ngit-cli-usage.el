@@ -3657,6 +3657,7 @@
     ("merge" . stderr)
     ("cherry-pick" . stdout)
     ("revert" . stdout)
+    ("pull" . stdout)
     ("fetch" . stdout)
     ("push" . stdout)
     ("clone" . stdout)

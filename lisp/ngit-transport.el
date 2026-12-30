@@ -2120,8 +2120,10 @@ A tag that is only the source of a refspec is still followed, as in git."
         (ngit--die "fatal: options '--porcelain' and '--recurse-submodules' cannot be used together"))
       (setq submodules (if porcelain 'no (or submodules (ngit-tr--fetch-recurse-config repo))))
       (cond
-       ;; Without a default remote there is nothing to do, which is no error.
-       ((and (not (or batch all remote)) (ngit-tr--no-remote-p repo))
+       ;; An empty repository argument has no transport. FETCH_HEAD still
+       ;; follows the same write options as a fetch without a default remote.
+       ((and (not (or batch all))
+             (or (equal remote "") (and (null remote) (ngit-tr--no-remote-p repo))))
         (unless (or append no-write)
           (ngit-write-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
         0)
@@ -2552,11 +2554,16 @@ A tag that is only the source of a refspec is still followed, as in git."
   (let ((fetch-args nil) (merge-args nil) (rebase nil) (rebase-set nil) ff-option
         (rebase-args nil) (verbosity 0) autostash submodules
         (action (concat "pull" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) ""))))
+    (require 'ngit-cli-options)
+    (setq args (ngit-cli-options--normalize-long-prefixes "pull" args))
     (while args
       (setq args (ngit--short-options args "pull" "qrnv" "osX"
                                      '((?S . "--gpg-sign"))))
       (let ((a (pop args)))
-        (cond ((member a '("-q" "--quiet")) (setq verbosity (if (> verbosity 0) -1 (1- verbosity))))
+        (cond ((equal a "-h") (ngit--option-help "pull"))
+              ((ngit--option-stop-p a)
+               (setq fetch-args (append (reverse args) (cons a fetch-args)) args nil))
+              ((member a '("-q" "--quiet")) (setq verbosity (if (> verbosity 0) -1 (1- verbosity))))
               ((member a '("-v" "--verbose")) (setq verbosity (if (< verbosity 0) 1 (1+ verbosity))))
               ;; Options of the merge or rebase that follows the fetch.
               ((member a '("--squash" "--no-squash" "--commit" "--no-commit" "--edit"
