@@ -4,6 +4,7 @@
 Usage: sign-random.py NGIT --seeds S[,S2|A-B] [--seconds N] [--keep]
 """
 import argparse
+import importlib.util
 import os
 import random
 import shlex
@@ -13,6 +14,11 @@ import sys
 import tempfile
 import time
 import zlib
+
+_http_fixture_spec = importlib.util.spec_from_file_location(
+    "sign_smart_http_fixture", os.path.join(os.path.dirname(__file__), "smart-http-fixture.py"))
+_http_fixture = importlib.util.module_from_spec(_http_fixture_spec)
+_http_fixture_spec.loader.exec_module(_http_fixture)
 
 
 def run(argv, cwd, env):
@@ -374,6 +380,9 @@ def one(seed, case, ngit, keep):
         env.update({k: agent_env[k] for k in ("SSH_AUTH_SOCK", "SSH_AGENT_PID") if k in agent_env})
     g = run(["git", "-C", repos[0]] + args, top, env)
     git_cert_hook = None
+    git_http_push = ngit_http_push = None
+    git_http_hook = ngit_http_hook = None
+    git_http_cert = ngit_http_cert = False
     if command == "push-signed":
         with open(hook_log, encoding="utf-8") as f:
             git_cert_hook = f.readlines()[-1].rstrip("\n")
@@ -425,13 +434,53 @@ def one(seed, case, ngit, keep):
         elif not receiver_lines:
             print("seed %d case %d: receiver hook did not run: %r" %
                   (seed, case, receiver_push))
+        http_remote = os.path.join(top, "signed-http.git")
+        init_http_remote = ["git", "init", "--bare", "-q"]
+        if object_format == "sha256":
+            init_http_remote.append("--object-format=sha256")
+        run(init_http_remote + [http_remote], top, env)
+        run(["git", "--git-dir", http_remote, "config", "http.receivepack", "true"], top, env)
+        run(["git", "--git-dir", http_remote, "config", "receive.certNonceSeed", "test-seed"], top, env)
+        if push_ssh:
+            run(["git", "--git-dir", http_remote, "config", "gpg.format", "ssh"], top, env)
+            run(["git", "--git-dir", http_remote, "config", "gpg.ssh.allowedSignersFile", ssh_allowed], top, env)
+        elif push_x509:
+            run(["git", "--git-dir", http_remote, "config", "gpg.format", "x509"], top, env)
+            run(["git", "--git-dir", http_remote, "config", "gpg.x509.program", signer], top, env)
+        else:
+            run(["git", "--git-dir", http_remote, "config", "gpg.program", signer], top, env)
+        http_log = os.path.join(top, "signed-http-hook.log")
+        http_hook = os.path.join(http_remote, "hooks", "pre-receive")
+        with open(http_hook, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$GIT_PUSH_CERT_STATUS\" \"")
+            f.write("$GIT_PUSH_CERT_SIGNER\" \"$GIT_PUSH_CERT_KEY\" \"")
+            f.write("$GIT_PUSH_CERT_NONCE_STATUS\" >> %s\ncat >/dev/null\n" % shlex.quote(http_log))
+        os.chmod(http_hook, 0o755)
+        with _http_fixture.SmartHTTPServer(top, tls=False) as server:
+            http_url = server.url("signed-http.git")
+            for repo in repos:
+                run(["git", "-C", repo, "config", "remote.origin.url", http_url], top, env)
+            git_http_push = run(["git", "-C", repos[0]] + args, top, env)
+            git_http_cert = any(b"push-cert\0" in request[3] for request in server.requests)
+            with open(http_log, encoding="utf-8") as f:
+                lines = f.readlines()
+                git_http_hook = lines[-1].rstrip("\n") if lines else ""
+            run(["git", "--git-dir", http_remote, "update-ref", "-d", "refs/heads/master"], top, env)
+            ngit_http_push = run([ngit, "-C", repos[1]] + args, top, dict(env, NGIT_NO_IMAGE="1"))
+            ngit_http_cert = any(b"push-cert\0" in request[3] for request in server.requests)
+            with open(http_log, encoding="utf-8") as f:
+                lines = f.readlines()
+                ngit_http_hook = lines[-1].rstrip("\n") if lines else ""
     if agent_env:
         subprocess.run(["ssh-agent", "-k"], cwd=top, env=agent_env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=10)
     left, right = snapshot(repos[0]), snapshot(repos[1])
     if (g != n or left != right or git_cert_hook != ngit_cert_hook or
-            (command == "push-signed" and ngit_cert_hook != ngit_receiver_hook)):
+            (command == "push-signed" and (ngit_cert_hook != ngit_receiver_hook or
+             git_http_push != ngit_http_push or
+             (git_http_hook or "").split("|")[:3] != (ngit_http_hook or "").split("|")[:3] or
+             not git_http_cert or not ngit_http_cert))):
         print("seed %d case %d: %r" % (seed, case, args))
         for label, value in (("git", g), ("ngit", n)):
             print("%s status=%d stdout=%r stderr=%r" % (label, value[0], value[1], value[2]))
@@ -446,6 +495,11 @@ def one(seed, case, ngit, keep):
         if command == "push-signed" and ngit_cert_hook != ngit_receiver_hook:
             print("ngit receiver hook differs: sender=%r receiver=%r" %
                   (ngit_cert_hook, ngit_receiver_hook))
+        if command == "push-signed" and (git_http_push != ngit_http_push or
+                                          git_http_hook != ngit_http_hook):
+            print("signed HTTP push differs: git=%r ngit=%r hooks=%r/%r certs=%r/%r" %
+                  (git_http_push, ngit_http_push, git_http_hook, ngit_http_hook,
+                   git_http_cert, ngit_http_cert))
         if keep:
             print("kept %s" % top)
         return False, top
