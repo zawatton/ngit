@@ -420,27 +420,36 @@ def legacy_upload_acks_case(root, branch, rng, ngit, git, home):
         for name in ("HEAD", "HEAD^", "HEAD^^")
     )
     missing = b"f" * len(tip)
+    stateless = rng.choice([True, False])
     capability = rng.choice([b"", b" multi_ack", b" multi_ack_detailed"])
+    if stateless and rng.choice([True, False]):
+        capability = b" multi_ack_detailed no-done"
     rounds = rng.choice([
         [[base, ancestor]], [[base, missing]], [[missing, base]], [[base, base], []],
         [[base], [missing, ancestor], []], [[missing], []], [],
     ])
+    if stateless:
+        rounds = rounds[:1] or [[]]
+
     def packet(line):
         return f"{len(line) + 5:04x}".encode() + line + b"\n"
     request = packet(b"want " + tip + capability + b" no-progress") + b"0000"
     for group in rounds:
         request += b"".join(packet(b"have " + oid) for oid in group) + b"0000"
-    request += packet(b"done")
+    if not stateless:
+        request += packet(b"done")
+    options = ["--stateless-rpc"] if stateless else []
     states = []
     for executable, name in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
-        result = run([executable, "upload-pack", server], env, stdin_data=request)
+        result = run([executable, "upload-pack", *options, server], env, stdin_data=request)
         stream = result.stdout
         pos = 0
-        while pos + 4 <= len(stream):
-            length = int(stream[pos:pos + 4], 16)
-            pos += length or 4
-            if length == 0:
-                break
+        if not stateless:
+            while pos + 4 <= len(stream):
+                length = int(stream[pos:pos + 4], 16)
+                pos += length or 4
+                if length == 0:
+                    break
         acknowledgments, separator, pack = stream[pos:].partition(b"PACK")
         inventory = None
         if separator:
@@ -452,7 +461,7 @@ def legacy_upload_acks_case(root, branch, rng, ngit, git, home):
         states.append((result.returncode, result.stderr, acknowledgments, inventory))
     expected, actual = states
     return (expected == actual,
-            f"legacy ACK protocol={version} mode={capability!r} rounds={rounds!r} "
+            f"legacy ACK protocol={version} stateless={stateless} mode={capability!r} rounds={rounds!r} "
             f"Git={expected!r} ngit={actual!r}", "upload-pack-legacy-acks")
 
 
