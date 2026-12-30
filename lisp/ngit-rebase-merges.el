@@ -342,6 +342,7 @@ rebase-cousins."
   (let* ((hex (car other))
          (ours (ngit-seq-tree repo head))
          (xopts (plist-get opts :xopts))
+         (recursive (equal (plist-get opts :strategy) "recursive"))
          (merge (lambda ()
                   (ngit-merge-trees repo (ngit-merge-base-tree repo head hex) ours
                                     (ngit-seq-tree repo hex) "HEAD" (cdr other))))
@@ -353,14 +354,15 @@ rebase-cousins."
     (ngit--merge-write repo "MERGE_HEAD" hex)
     (ngit--merge-write repo "MERGE_MODE" "no-ff")
     (condition-case err
-        (ngit-merge-apply repo result ours (and (ngit-rebase-value repo "quiet") 'rebase))
+        (ngit-merge-apply repo result ours
+                          (and (or recursive (ngit-rebase-value repo "quiet")) 'rebase))
       (ngit-fatal (ngit-seq-remove repo "MERGE_MSG")
                   (signal (car err)
                           (cons (concat (cadr err) "\nerror: could not even attempt to merge '"
                                         (string-remove-prefix "refs/rewritten/" (cdr other)) "'")
                                 (cddr err)))))
     ;; git's recursive strategy leaves no AUTO_MERGE.
-    (when (equal (ngit-seq-read repo "rebase-merge/strategy") "recursive\n")
+    (when recursive
       (ngit-seq-remove repo "AUTO_MERGE"))
     (if (or (plist-get result :conflicted) (plist-get result :conflicts))
         (progn
