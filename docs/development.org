@@ -969,6 +969,9 @@ python3 test/merge-hand.py bin/ngit # compare synopsis and helper cases with Git
 python3 test/merge-hand.py bin/ngit --select legacy-raw-text # compare stored and working bytes after one-file content merges
 python3 test/merge-hand.py bin/ngit --select staged-rename-refusal # compare staged path diagnostics under diff.renames
 python3 test/merge-hand.py bin/ngit --select merge-rename-limit # compare skipped rename searches with source edits and destination collisions
+python3 test/merge-hand.py bin/ngit --select untracked-modify-delete # compare the protected path, sibling copy and index stages
+python3 test/merge-hand.py bin/ngit --select merge-tree-renormalize-attrs # compare the attribute stage visible to merge drivers
+python3 test/merge-hand.py bin/ngit --select rename-split-destination # compare recursive rename diagnostics and resolve-undo
 python3 test/merge-hand.py bin/ngit --select staged-strategy-refusal # compare rejection diagnostics and reflogs for strategy fallback
 python3 test/merge-hand.py bin/ngit --select squash-fast-forward-clears-state # compare SQUASH_MSG and cleanup of prior merge state
 python3 test/merge-hand.py bin/ngit --select log-remerge-attribute-diagnostics # compare both text patch attribute contexts
