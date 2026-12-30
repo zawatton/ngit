@@ -274,6 +274,15 @@ def fetch_pack_case(root, branch, tag, rng, ngit, git, home):
     refs = rng.choice([["refs/heads/" + branch], ["refs/tags/" + tag], []])
     if not refs:
         options.append("--all")
+    stdin_data = None
+    if rng.randrange(2):
+        options.append("--stdin")
+        names = [("refs/heads/" + branch).encode(), ("refs/tags/" + tag).encode()]
+        stdin_data = rng.choice([
+            b"", b"\n", b"\n\r\n", b"\n".join(names), b"\n\n".join(names) + b"\n",
+            b"\r\n".join(names) + b"\r\n", names[0] + b"\x00ignored\n",
+            b"\n".join(names + [b"unknown", b"with\x1bcontrol"]) + b"\n",
+        ])
     args = [*config, "fetch-pack", *options, url, *refs]
 
     def artifacts(directory):
@@ -294,7 +303,7 @@ def fetch_pack_case(root, branch, tag, rng, ngit, git, home):
         path = os.path.join(root, subdir)
         trace = os.path.join(root, subdir + "-request")
         result = run([executable, *args], dict(env, WIRE_UPLOADER=uploader, WIRE_REQUEST=trace),
-                     cwd=path)
+                     cwd=path, stdin_data=stdin_data)
         thin_count = None
         if os.path.exists(trace):
             with open(trace, "rb") as stream:
@@ -309,7 +318,7 @@ def fetch_pack_case(root, branch, tag, rng, ngit, git, home):
     return (False, f"fetch-pack options={config + options + refs!r} "
             f"Git={expected[:3]!r} ngit={actual[:3]!r} objects={differences!r} "
             f"repository_files_equal={expected[3] == actual[3]} "
-            f"thin_requests={expected[5]}/{actual[5]}", "fetch-pack")
+            f"thin_requests={expected[5]}/{actual[5]} stdin={stdin_data!r}", "fetch-pack")
 
 
 def one(seed, case, ngit, git, home, keep):
