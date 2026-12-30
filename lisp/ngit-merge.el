@@ -71,6 +71,9 @@ already waited comes back when RUN moves HEAD."
 (defun ngit--merge-nothing-to-do (repo)
   "Drop the state git drops when there is nothing to merge."
   (ngit-ref-delete-state repo "AUTO_MERGE")
+  (unless (file-exists-p (ngit--merge-file repo "MERGE_HEAD"))
+    (ngit-ref-delete-state repo "MERGE_MSG")
+    (ngit-ref-delete-state repo "MERGE_RR"))
   (when (ngit--merge-autostash-waiting-p repo)
     (ngit-autostash-finish-merge repo t)))
 
