@@ -23,9 +23,6 @@ In a sparse checkout git leaves them there whatever the patterns say.")
 (declare-function ngit--in-merge-bases "ngit-branch" (repo commit reference))
 (declare-function ngit-merge-base--octopus "ngit-merge-base" (repo commits))
 
-(defvar ngit-merge-octopus-one-head nil
-  "Non-nil when `rebase --rebase-merges' may run the octopus strategy on one head.")
-
 (defun ngit-octopus-reduce (repo head heads)
   "Drop duplicate and contained members of HEADS, a list of [NAME HEX].
 Return (KEPT . SUBSUMED); SUBSUMED says that HEAD itself is contained."
@@ -331,9 +328,14 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                  (ngit-merge-legacy-messages t)
                  (ngit-merge-recursive-order t)
                  (ngit-merge-write-conflict-tree nil)
-                 (result (ngit-merge-trees repo (ngit-merge-base-tree repo head remote)
-                                           ours (ngit--switch-tree repo remote)
-                                           "HEAD" remote)))
+                 (xopts (plist-get options :xopts))
+                 (merge (lambda ()
+                          (ngit-merge-trees repo (ngit-merge-base-tree repo head remote)
+                                            ours (ngit--switch-tree repo remote)
+                                            "HEAD" remote)))
+                 (result (if xopts
+                             (ngit-merge-xopts-call "merge" xopts t merge)
+                           (funcall merge))))
             (ngit-merge-apply repo (plist-put result :keep-auto-merge t) ours quiet)
             (setq tree (plist-get result :tree)
                   conflicts (plist-get result :conflicts)

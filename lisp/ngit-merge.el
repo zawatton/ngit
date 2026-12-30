@@ -17,6 +17,8 @@
 (autoload 'ngit-octopus-heads "ngit-merge-octopus")
 (autoload 'ngit-merge-xopts-call "ngit-merge-xopts")
 (defvar ngit--switch-keep-ignored)
+(defvar ngit-merge-octopus-one-head nil
+  "Non-nil when `rebase --rebase-merges' may run the octopus strategy on one head.")
 (autoload 'ngit-octopus-command "ngit-merge-octopus")
 (autoload 'ngit-octopus-message "ngit-merge-octopus")
 (autoload 'ngit-autostash-create "ngit-autostash")
@@ -656,7 +658,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
       (unless external
         (ngit--die-with 1 "Could not find merge strategy '%s'.\nAvailable strategies are: octopus ours recursive resolve subtree." strategy)))
     ;; An external strategy interprets its own options.
-    (when (and xopts (not external) (not (member strategy '(nil "ort" "recursive" "ours"))))
+    (when (and xopts (not external)
+               (not (member strategy '(nil "ort" "recursive" "ours")))
+               (not (and ngit-merge-octopus-one-head (equal strategy "subtree"))))
       (ngit--die "ngit: merge -s %s with -X is not supported" strategy))
     (when (and quit (not alone))
       (ngit--die "ngit: merge --quit with other arguments is not supported"))
