@@ -1,23 +1,24 @@
 #!/bin/sh
-. /tmp/nelisp-cloud/env
-. /tmp/ngit/env.sh
-export TMPDIR=/tmp
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+NGIT_ARG=${1:?usage: wire-object-info.sh NGIT}
+case $NGIT_ARG in /*) NGIT=$NGIT_ARG;; *) NGIT=$PWD/$NGIT_ARG;; esac
+GIT=$(command -v git)
 cd "$(mktemp -d)" || exit 1
-GIT=${GIT:-git}
-NGIT=${NGIT:-$ROOT/bin/ngit}
-reap() { python3 /tmp/reap.py "$GIT" "$@"; }
-reap init -q --bare repo.git
-reap init -q -b main source
-reap -C source config user.name Wire
-reap -C source config user.email wire@example.invalid
+HOME=$PWD/home
+mkdir "$HOME"
+TMPDIR=$PWD
+export HOME TMPDIR GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+"$GIT" init -q --bare repo.git
+"$GIT" init -q -b main source
+"$GIT" -C source config user.name Wire
+"$GIT" -C source config user.email wire@example.invalid
 printf 'object-info payload\n' >source/file
-reap -C source add file
-reap -C source commit -qm initial
-reap -C source push -q "$PWD/repo.git" HEAD:refs/heads/main
-reap --git-dir=repo.git config transfer.advertiseObjectInfo true
-oid=$(reap -C source rev-parse HEAD:file 2>/dev/null | sed '/^reap.py:/d')
+"$GIT" -C source add file
+"$GIT" -C source commit -qm initial
+"$GIT" -C source push -q "$PWD/repo.git" HEAD:refs/heads/main
+"$GIT" --git-dir=repo.git config transfer.advertiseObjectInfo true
+oid=$("$GIT" -C source rev-parse HEAD:file)
 python3 - "$GIT" "$NGIT" "$PWD/repo.git" "$oid" <<'PY'
 import os, re, subprocess, sys
 GIT, NGIT, repo, oid = sys.argv[1:]
@@ -30,13 +31,11 @@ request = (pkt('command=object-info\n') + b'0001' + pkt('size\n') +
            pkt('oid ' + oid + '\n') + b'0000')
 def run(program, args, data=None):
     command = [program] + args
-    if program == GIT:
-        command = [sys.executable, '/tmp/reap.py'] + command
-    else:
+    if program == NGIT:
         command = [program, 'upload-pack', repo]
     p = subprocess.run(command, env=ENV, input=data, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, timeout=15)
-    err = re.sub(rb'(?m)^reap\.py: collected [0-9]+ orphans\n?$', b'', p.stderr)
+    err = p.stderr
     out = re.sub(rb'(?m)^[0-9a-f]{4}agent=[^\n]+\n', b'', p.stdout)
     if program == NGIT and data is not None:
         out = out[out.find(b'0000') + 4:]

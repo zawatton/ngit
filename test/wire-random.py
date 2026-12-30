@@ -4,6 +4,7 @@
 Usage: wire-random.py NGIT --seeds S[,S2|A-B] --seconds N [--keep]
 """
 import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
 import random
 import re
@@ -14,7 +15,6 @@ import sys
 import tempfile
 import time
 
-REAP = "/tmp/reap.py"
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
            LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
            GIT_AUTHOR_NAME="Wire Test", GIT_AUTHOR_EMAIL="wire@example.invalid",
@@ -43,7 +43,7 @@ def run(argv, env=ENV, timeout=20, cwd=None, stdin_data=None):
 
 
 def git_stderr(result):
-    return re.sub(rb"(?m)^reap\.py: collected [0-9]+ orphans\n?$", b"", result.stderr)
+    return result.stderr
 
 
 def setup_case(git, home, rng, keep):
@@ -53,7 +53,7 @@ def setup_case(git, home, rng, keep):
     script = r'''cd "$(mktemp -d)" || exit 1
 repo="$PWD/repo.git"
 work="$PWD/work"
-gitcmd() { python3 "$REAP" "$WIRE_GIT" "$@"; }
+gitcmd() { "$WIRE_GIT" "$@"; }
 gitcmd init --bare --quiet "$repo" || exit 1
 gitcmd --git-dir="$repo" config receive.advertisePushOptions true || exit 1
 gitcmd init --quiet -b main "$PWD/ref-fetch" || exit 1
@@ -76,7 +76,7 @@ gitcmd -C "$work" add file || exit 1
 gitcmd -C "$work" commit --quiet -m second || exit 1
 printf '%s\n' "$PWD"
 '''
-    env = dict(ENV, HOME=home, REAP=REAP, WIRE_GIT=git, WIRE_BRANCH=branch,
+    env = dict(ENV, HOME=home, WIRE_GIT=git, WIRE_BRANCH=branch,
                WIRE_TAG=tag, WIRE_SEED=str(rng.randrange(1000000)))
     result = subprocess.run(["bash", "-c", script], env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
@@ -124,7 +124,7 @@ def directory_snapshot(root):
 def object_inventory(ngit, git, repo, home):
     args = ["cat-file", "--batch-all-objects",
             "--batch-check=%(objectname) %(objecttype) %(objectsize)"]
-    ref = run([sys.executable, REAP, git, "-C", repo, *args], dict(ENV, HOME=home))
+    ref = run([git, "-C", repo, *args], dict(ENV, HOME=home))
     native = run([ngit, "-C", repo, *args], dict(ENV, HOME=home,
                  NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0"))
     return ref.returncode == native.returncode and ref.stdout == native.stdout
@@ -168,7 +168,7 @@ def one(seed, case, ngit, git, home, keep):
         strict = rng.choice([True, False])
         mode = rng.choice(["inetd", "listener"])
         if mode == "inetd":
-            argv = [sys.executable, server, root, str(port), git, REAP, ready, ngit,
+            argv = [sys.executable, server, root, str(port), git, ready, ngit,
                     "1" if export_all else "0", "1" if strict else "0"]
         else:
             argv = [ngit, "daemon", "--reuseaddr", "--enable=receive-pack",
@@ -204,7 +204,7 @@ def one(seed, case, ngit, git, home, keep):
         native_env = dict(client_env, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0")
         if command == "ls-remote":
             options = list(rng.choice(OPTIONS))
-            ref = run([sys.executable, REAP, git, command, *options, url],
+            ref = run([git, command, *options, url],
                       client_env)
             ngit_run = run([ngit, command, *options, url], native_env)
             same_state = before == snapshot(root)
@@ -214,13 +214,13 @@ def one(seed, case, ngit, git, home, keep):
             ref_dir = os.path.join(root, "ref-run")
             ngit_dir = os.path.join(root, "ngit-run")
             os.mkdir(ref_dir); os.mkdir(ngit_dir)
-            ref = run([sys.executable, REAP, git, command, *options, url, "clone"],
+            ref = run([git, command, *options, url, "clone"],
                       client_env, cwd=ref_dir)
             ngit_run = run([ngit, command, *options, url, "clone"], native_env,
                            cwd=ngit_dir)
             ref_clone = os.path.join(ref_dir, "clone")
             ngit_clone = os.path.join(ngit_dir, "clone")
-            ref_index = run([sys.executable, REAP, git, "-C", ref_clone,
+            ref_index = run([git, "-C", ref_clone,
                              "ls-files", "--stage", "-z"], dict(ENV, HOME=home))
             ngit_index = run([ngit, "-C", ngit_clone, "ls-files", "--stage", "-z"],
                              dict(ENV, HOME=home, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1",
@@ -235,6 +235,10 @@ def one(seed, case, ngit, git, home, keep):
                 [], ["--quiet"], ["-q"], ["--no-tags"], ["--atomic"],
                 ["--update-shallow"], ["--porcelain"], ["--set-upstream"],
                 ["--prefetch"], ["--jobs=1"], ["--server-option=wire-test"],
+                ["--refmap="], ["--refmap=+refs/heads/*:refs/remotes/test/*"],
+                ["--prune"], ["--tags"], ["--no-write-fetch-head"],
+                ["--recurse-submodules=no"], ["--depth=1"], ["--deepen=1"],
+                ["--shallow-since=2000-01-01"], ["--shallow-exclude=missing"],
                 ["--stdin"],
                 ["--negotiate-only", "--negotiation-tip=HEAD"]]))
             ref_dir = os.path.join(root, "ref-fetch")
@@ -242,11 +246,11 @@ def one(seed, case, ngit, git, home, keep):
             refspec = "+refs/heads/*:refs/remotes/origin/*"
             input_data = (refspec + "\n").encode() if "--stdin" in options else None
             cli_refspecs = [] if input_data is not None else [refspec]
-            ref = run([sys.executable, REAP, git, "-C", ref_dir, command, *options,
+            ref = run([git, "-C", ref_dir, command, *options,
                        url, *cli_refspecs], client_env, stdin_data=input_data)
             ngit_run = run([ngit, "-C", ngit_dir, command, *options,
                             url, *cli_refspecs], native_env, stdin_data=input_data)
-            ref_index = run([sys.executable, REAP, git, "-C", ref_dir,
+            ref_index = run([git, "-C", ref_dir,
                              "ls-files", "--stage", "-z"], dict(ENV, HOME=home))
             ngit_index = run([ngit, "-C", ngit_dir, "ls-files", "--stage", "-z"],
                              dict(ENV, HOME=home, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1",
@@ -257,7 +261,13 @@ def one(seed, case, ngit, git, home, keep):
                           and object_inventory(ngit, git, ref_dir, home)
                           and object_inventory(ngit, git, ngit_dir, home))
         else:
-            push_options = [[], ["--quiet"], ["-q"], ["--force"]]
+            push_options = [[], ["--quiet"], ["-q"], ["--force"], ["--prune"],
+                            ["--mirror"], ["--receive-pack=git-receive-pack"],
+                            ["--force-with-lease"],
+                            ["--force-with-lease=refs/heads/" + branch],
+                            ["--force-with-lease=refs/heads/" + branch + ":"],
+                            ["--force-with-lease=refs/heads/" + branch + ":" +
+                             ("0" * 40)]]
             if mode == "inetd":
                 push_options.extend([
                     ["--atomic"], ["--force-with-lease"],
@@ -271,7 +281,7 @@ def one(seed, case, ngit, git, home, keep):
             default_mode = rng.choice([None, "nothing", "matching", "current",
                                        "upstream", "simple"])
             push_default = default_mode
-            ref_args = [sys.executable, REAP, git, "-C", work]
+            ref_args = [git, "-C", work]
             ngit_args = [ngit, "-C", work]
             push_option_config = ["wire-one", "wire-two"] if mode == "inetd" else []
             for value in push_option_config:
@@ -344,12 +354,38 @@ def one(seed, case, ngit, git, home, keep):
             cleanup()
 
 
+def worker(worker_id, ngit, git, initial, seconds, keep):
+    home = tempfile.mkdtemp(prefix="wire-home-%d-" % worker_id)
+    start = time.monotonic()
+    cases = 0
+    failures = 0
+    counts = {}
+    try:
+        while time.monotonic() - start < seconds:
+            seed = initial[(worker_id + cases) % len(initial)] + worker_id * 1000003 + cases // len(initial)
+            cases += 1
+            try:
+                same, detail, command = one(seed, cases, ngit, git, home, keep)
+            except Exception as error:
+                same, detail, command = False, str(error), "error"
+            counts[command] = counts.get(command, 0) + 1
+            if not same:
+                failures += 1
+                print("seed=%d case=%d %s" % (seed, cases, detail), flush=True)
+                if not keep:
+                    break
+        return cases, failures, counts
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("ngit")
     parser.add_argument("--seeds", required=True)
     parser.add_argument("--seconds", type=int, required=True)
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
     args = parser.parse_args()
     git = shutil.which("git")
     ngit = os.path.abspath(args.ngit)
@@ -357,33 +393,24 @@ def main():
         parser.error("git was not found in PATH")
     if args.seconds < 1:
         parser.error("--seconds must be positive")
-    home = tempfile.mkdtemp(prefix="wire-home-")
     initial = seeds(args.seeds)
-    start = time.monotonic()
-    cases = 0
-    failures = 0
+    if args.workers < 1 or args.workers > 4:
+        parser.error("--workers must be from 1 through 4")
     counts = {}
-    next_seed = 0
-    try:
-        while time.monotonic() - start < args.seconds:
-            seed = initial[next_seed % len(initial)] + next_seed // len(initial)
-            next_seed += 1
-            cases += 1
-            try:
-                same, detail, command = one(seed, cases, ngit, git, home, args.keep)
-            except Exception as error:
-                same, detail, command = False, str(error), "error"
-            counts[command] = counts.get(command, 0) + 1
-            if not same:
-                failures += 1
-                print("seed=%d case=%d %s" % (seed, cases, detail), flush=True)
-                if not args.keep:
-                    break
-        print("wire-random: %d cases, %d differences; commands=%s" %
-              (cases, failures, ",".join("%s:%d" % pair for pair in sorted(counts.items()))))
-        return 1 if not cases or failures else 0
-    finally:
-        shutil.rmtree(home, ignore_errors=True)
+    cases = failures = 0
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        futures = [pool.submit(worker, i, ngit, git, initial, args.seconds, args.keep)
+                   for i in range(args.workers)]
+        for future in as_completed(futures):
+            worker_cases, worker_failures, worker_counts = future.result()
+            cases += worker_cases
+            failures += worker_failures
+            for name, count in worker_counts.items():
+                counts[name] = counts.get(name, 0) + count
+    print("wire-random: %d cases, %d differences; workers=%d; commands=%s" %
+          (cases, failures, args.workers,
+           ",".join("%s:%d" % pair for pair in sorted(counts.items()))))
+    return 1 if not cases or failures else 0
 
 
 if __name__ == "__main__":

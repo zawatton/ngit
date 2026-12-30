@@ -1059,6 +1059,7 @@ then lets a repository of another format go on."
                   (when (ngit-object-exists-p repo (ngit-unhex oid))
                     (ngit-tr--receive-shallow-line line))))
               (unless (or ngit-tr--update-shallow ngit-tr--clone
+                          ngit-tr--depth ngit-tr--shallow-since ngit-tr--shallow-exclude
                           (equal (sort (copy-sequence before) #'string<)
                                  (sort (copy-sequence ngit-tr--shallow-oids) #'string<)))
                 (ngit--die "fatal: refusing to update .git/shallow"))

@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 
-REAP = "/tmp/reap.py"
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
            LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
            GIT_AUTHOR_NAME="Wire Test", GIT_AUTHOR_EMAIL="wire@example.invalid",
@@ -25,7 +24,7 @@ def case(seed, index, ngit, git, keep):
     rng = random.Random(seed * 1000003 + index)
     root = tempfile.mkdtemp(prefix="ngit-pushurls-")
     script = r'''cd "$(mktemp -d)" || exit 1
-gitcmd() { python3 "$REAP" "$WIRE_GIT" "$@"; }
+gitcmd() { "$WIRE_GIT" "$@"; }
 gitcmd init -q -b "$WIRE_BRANCH" work || exit 1
 gitcmd -C work config user.name "Wire Test" || exit 1
 gitcmd -C work config user.email wire@example.invalid || exit 1
@@ -49,7 +48,7 @@ printf '%s\n' "$PWD"
 '''
     home = os.path.join(root, "home")
     os.mkdir(home)
-    fixture_env = dict(ENV, HOME=home, REAP=REAP, WIRE_GIT=git,
+    fixture_env = dict(ENV, HOME=home, WIRE_GIT=git,
                        WIRE_BRANCH=rng.choice(["main", "topic", "feature/x"]),
                        WIRE_SEED=str(rng.randrange(1_000_000)))
     made = subprocess.run(["bash", "-c", script], env=fixture_env,
@@ -66,7 +65,7 @@ printf '%s\n' "$PWD"
     config_args = []
     if rng.choice([True, False]):
         config_args = ["-c", "push.pushOption=wire-one", "-c", "push.pushOption=wire-two"]
-    git_run = run([sys.executable, REAP, git, "-C", os.path.join(repo, "work"),
+    git_run = run([git, "-C", os.path.join(repo, "work"),
                    *config_args, "push", *options, "dest"], dict(ENV, HOME=home))
     ngit_run = run([ngit, "-C", os.path.join(repo, "ngit-work"), *config_args,
                     "push", *options, "dest"],
@@ -75,15 +74,15 @@ printf '%s\n' "$PWD"
     def normalized(data):
         data = data.replace(repo.encode(), b"$ROOT")
         data = re.sub(rb"(?m)^To .*\.git$", b"To REMOTE", data)
-        return re.sub(rb"reap\.py: collected [0-9]+ orphans\n", b"", data)
+        return data
 
     same = (git_run.returncode == ngit_run.returncode
             and normalized(git_run.stdout) == normalized(ngit_run.stdout)
             and normalized(git_run.stderr) == normalized(ngit_run.stderr))
     for name in ("b", "c", "e", "f"):
-        a = run([sys.executable, REAP, git, "--git-dir", os.path.join(repo, name + ".git"),
+        a = run([git, "--git-dir", os.path.join(repo, name + ".git"),
                  "show-ref"], dict(ENV, HOME=home))
-        b = run([sys.executable, REAP, git, "--git-dir", os.path.join(repo, name + ".git"),
+        b = run([git, "--git-dir", os.path.join(repo, name + ".git"),
                  "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
                 dict(ENV, HOME=home))
         if a.returncode or b.returncode:
@@ -91,9 +90,9 @@ printf '%s\n' "$PWD"
     for left, right in (("b", "e"), ("c", "f")):
         for command in (("show-ref",), ("cat-file", "--batch-all-objects",
                                          "--batch-check=%(objectname)")):
-            a = run([sys.executable, REAP, git, "--git-dir", os.path.join(repo, left + ".git"),
+            a = run([git, "--git-dir", os.path.join(repo, left + ".git"),
                      *command], dict(ENV, HOME=home))
-            b = run([sys.executable, REAP, git, "--git-dir", os.path.join(repo, right + ".git"),
+            b = run([git, "--git-dir", os.path.join(repo, right + ".git"),
                      *command], dict(ENV, HOME=home))
             if a.returncode != b.returncode or a.stdout != b.stdout:
                 same = False

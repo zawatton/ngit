@@ -1,18 +1,19 @@
 #!/bin/sh
-. /tmp/nelisp-cloud/env
-. /tmp/ngit/env.sh
-export TMPDIR=/tmp
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+NGIT_ARG=${1:?usage: wire-bundle-uri.sh NGIT}
+case $NGIT_ARG in /*) NGIT=$NGIT_ARG;; *) NGIT=$PWD/$NGIT_ARG;; esac
+GIT=$(command -v git)
 cd "$(mktemp -d)" || exit 1
-GIT=${GIT:-git}
-NGIT=${NGIT:-$ROOT/bin/ngit}
-reap() { python3 /tmp/reap.py "$GIT" "$@"; }
-reap init -q --bare repo.git
-reap --git-dir=repo.git config uploadpack.advertiseBundleURIs true
-reap --git-dir=repo.git config bundle.base.uri 'https://example.invalid/base.bundle'
-reap --git-dir=repo.git config bundle.base.creationToken 7
-reap --git-dir=repo.git config bundle.incremental.uri 'https://example.invalid/incremental.bundle'
+HOME=$PWD/home
+mkdir "$HOME"
+TMPDIR=$PWD
+export HOME TMPDIR GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+"$GIT" init -q --bare repo.git
+"$GIT" --git-dir=repo.git config uploadpack.advertiseBundleURIs true
+"$GIT" --git-dir=repo.git config bundle.base.uri 'https://example.invalid/base.bundle'
+"$GIT" --git-dir=repo.git config bundle.base.creationToken 7
+"$GIT" --git-dir=repo.git config bundle.incremental.uri 'https://example.invalid/incremental.bundle'
 python3 - "$GIT" "$NGIT" "$PWD/repo.git" <<'PY'
 import os, re, subprocess, sys
 GIT, NGIT, repo = sys.argv[1:]
@@ -24,13 +25,11 @@ def pkt(text):
 request = pkt('command=bundle-uri\n') + b'0000'
 def run(program, args, data=None):
     command = [program] + args
-    if program == GIT:
-        command = [sys.executable, '/tmp/reap.py'] + command
-    else:
+    if program == NGIT:
         command = [program, 'upload-pack', repo]
     p = subprocess.run(command, env=ENV, input=data, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, timeout=15)
-    err = re.sub(rb'(?m)^reap\.py: collected [0-9]+ orphans\n?$', b'', p.stderr)
+    err = p.stderr
     out = re.sub(rb'(?m)^[0-9a-f]{4}agent=[^\n]+\n', b'', p.stdout)
     if program == NGIT and data is not None:
         out = out[out.find(b'0000') + 4:]

@@ -6,9 +6,9 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
-REAP = "/tmp/reap.py"
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
            LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
            GIT_AUTHOR_NAME="Wire Test", GIT_AUTHOR_EMAIL="wire@example.invalid",
@@ -62,11 +62,9 @@ def main():
         print("wire-daemon-archive: git not found", file=sys.stderr)
         return 2
     ngit = os.path.abspath(sys.argv[1])
-    home = os.path.join(os.environ.get("TMPDIR", "/tmp"),
-                        "ngit-daemon-archive-home-%d" % os.getpid())
-    os.makedirs(home, exist_ok=True)
+    home = tempfile.mkdtemp(prefix="ngit-daemon-archive-home-")
     setup = r'''cd "$(mktemp -d)" || exit 1
-gitcmd() { python3 "$REAP" "$WIRE_GIT" "$@"; }
+gitcmd() { "$WIRE_GIT" "$@"; }
 gitcmd init -q --bare repo.git || exit 1
 gitcmd init -q -b main work || exit 1
 gitcmd -C work config user.name "Wire Test" || exit 1
@@ -79,8 +77,7 @@ gitcmd --git-dir=repo.git symbolic-ref HEAD refs/heads/main || exit 1
 touch repo.git/git-daemon-export-ok
 printf '%s\n' "$PWD"
 '''
-    made = subprocess.run(["bash", "-c", setup], env=dict(ENV, HOME=home, REAP=REAP,
-                                                          WIRE_GIT=git),
+    made = subprocess.run(["bash", "-c", setup], env=dict(ENV, HOME=home, WIRE_GIT=git),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
     if made.returncode:
         print("wire-daemon-archive: setup failed: " + made.stderr.decode("utf-8", "replace"),
@@ -94,7 +91,7 @@ printf '%s\n' "$PWD"
              ["--format=tar", "refs/heads/main", "file"]]
     for index, options in enumerate(cases):
         ref_port = port()
-        ref = subprocess.Popen([sys.executable, REAP, git, "daemon", "--reuseaddr",
+        ref = subprocess.Popen([git, "daemon", "--reuseaddr",
                                 "--export-all", "--enable=upload-archive",
                                 "--base-path=" + root, "--listen=127.0.0.1",
                                 "--port=" + str(ref_port)], env=dict(ENV, HOME=home),
@@ -104,7 +101,7 @@ printf '%s\n' "$PWD"
             if not wait_listening(ref, ref_port):
                 failures.append("case=%d reference server failed to listen" % index)
                 continue
-            expected = subprocess.run([sys.executable, REAP, git, "archive",
+            expected = subprocess.run([git, "archive",
                                        "--remote=git://127.0.0.1:%d/repo.git" % ref_port,
                                        *options], env=dict(ENV, HOME=home),
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
@@ -130,7 +127,7 @@ printf '%s\n' "$PWD"
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
         finally:
             stop(native_server)
-        expected_err = expected.stderr.replace(b"reap.py: collected 0 orphans\n", b"")
+        expected_err = expected.stderr
         if (expected.returncode != actual.returncode or expected.stdout != actual.stdout
                 or expected_err != actual.stderr):
             failures.append("case=%d git=(%d,%d bytes,%r) ngit=(%d,%d bytes,%r)" %

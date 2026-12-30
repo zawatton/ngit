@@ -6,9 +6,9 @@ import socket
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
-REAP = "/tmp/reap.py"
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
            LC_ALL="C")
 
@@ -22,7 +22,7 @@ def init_timeout_probe(executable, ngit, root, home):
     port_socket.bind(("127.0.0.1", 0))
     port = port_socket.getsockname()[1]
     port_socket.close()
-    command = [sys.executable, REAP, executable, "daemon", "--reuseaddr",
+    command = [executable, "daemon", "--reuseaddr",
                "--listen=127.0.0.1", "--port=" + str(port), "--init-timeout=1",
                "--base-path=" + os.path.join(root, "base"), "--export-all"]
     env = dict(ENV, HOME=home)
@@ -81,7 +81,7 @@ def main():
         return 2
     ngit = os.path.abspath(sys.argv[1])
     setup = r'''cd "$(mktemp -d)" || exit 1
-gitcmd() { python3 "$REAP" "$WIRE_GIT" "$@"; }
+gitcmd() { "$WIRE_GIT" "$@"; }
 mkdir base outside || exit 1
 gitcmd init -q --bare base/repo.git || exit 1
 gitcmd init -q --bare outside/repo.git || exit 1
@@ -89,11 +89,8 @@ touch base/repo.git/git-daemon-export-ok outside/repo.git/git-daemon-export-ok
 ln -s "$PWD/outside/repo.git" base/link.git
 printf '%s\n' "$PWD"
 '''
-    home = os.path.join(os.environ.get("TMPDIR", "/tmp"),
-                        "ngit-daemon-path-home-%d" % os.getpid())
-    os.makedirs(home, exist_ok=True)
-    made = subprocess.run(["bash", "-c", setup], env=dict(ENV, HOME=home, REAP=REAP,
-                                                          WIRE_GIT=git),
+    home = tempfile.mkdtemp(prefix="ngit-daemon-path-home-")
+    made = subprocess.run(["bash", "-c", setup], env=dict(ENV, HOME=home, WIRE_GIT=git),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
     if made.returncode:
         print("wire-daemon-paths: setup failed: " + made.stderr.decode("utf-8", "replace"),
@@ -120,14 +117,14 @@ printf '%s\n' "$PWD"
                        "--export-all", "--timeout=0", "--init-timeout=0", "--max-connections=2"])
         if not relaxed:
             common.extend(["--strict-paths", os.path.join(root, "base/repo.git")])
-        ref = subprocess.run([sys.executable, REAP, git, *common], env=dict(ENV, HOME=home),
+        ref = subprocess.run([git, *common], env=dict(ENV, HOME=home),
                              input=message, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              timeout=10)
         native = subprocess.run([ngit, *common], env=dict(ENV, HOME=home,
                                 NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0"),
                                 input=message, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=10)
-        ref_err = ref.stderr.replace(b"reap.py: collected 0 orphans\n", b"")
+        ref_err = ref.stderr
         same = (ref.returncode == native.returncode and ref.stdout == native.stdout
                 and ref_err == native.stderr)
         if not same:
