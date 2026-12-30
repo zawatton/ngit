@@ -53,6 +53,8 @@ changed; only commit and merge objects are written."
              (result (ngit-merge-trees repo base-tree ours-tree theirs-tree
                                        (ngit-abbrev repo tip) (ngit-abbrev repo hex)))
              (tree (plist-get result :tree)))
+        (unless parent
+          (ngit--die-with 128 "fatal: replaying down to root commit is not supported yet!"))
         (when (or (plist-get result :conflicted) (plist-get result :conflicts))
           (ngit--die-with 1 ""))
         (let* ((author (and (string-match "\\(?:\\`\\|\n\\)author \\(.*\\)\n" raw)
@@ -106,6 +108,14 @@ changed; only commit and merge objects are written."
     (when (and contained (not (equal mode "--onto")))
       (ngit--die-with 128 "fatal: options '%s' and '--contained' cannot be used together"
                       mode))
+    (when (and (equal mode "--advance")
+               (not (ngit-resolve-ref
+                     repo (if (string-prefix-p "refs/" target) target
+                            (concat "refs/heads/" target)))))
+      (ngit--die "fatal: argument to --advance must be a reference"))
+    (when (and (equal mode "--onto")
+               (seq-some (lambda (range) (not (string-match-p "\\.\\." range))) ranges))
+      (ngit--die-with 128 "fatal: replaying down to root commit is not supported yet!"))
     (dolist (range ranges) (ngit-replay--range-error repo range))
     (let* ((commits (ngit-seq-commits repo ranges nil "replay"))
            (start (if (equal mode "--onto")
@@ -124,11 +134,23 @@ changed; only commit and merge objects are written."
         (dolist (row (ngit-list-refs repo nil nil))
           (let* ((ref (car row)) (old (cadr row)) (new (cdr (assoc old mapping))))
             (when new (princ (format "update %s %s %s\n" ref new old))))))
-       ((let* ((raw (ngit-read-ref repo "HEAD"))
-               (ref (and raw (string-prefix-p "ref: " raw) (substring raw 5)))
-               (old (and ref (ngit-resolve-ref repo ref)))
-               (new (and old (cdr (assoc old mapping)))))
-          (when new (princ (format "update %s %s %s\n" ref new old))))))
+       (t
+        (let ((targets nil))
+          (dolist (range ranges)
+            (let* ((parts (split-string range "\\.\\.\\.?" nil))
+                   (tip-name (car (last parts)))
+                   (ref (and tip-name (car (ngit-dwim-ref repo tip-name))))
+                   (old (and ref (ngit-resolve-ref repo ref)))
+                   (new (and old (cdr (assoc old mapping)))))
+              (when (and new ref) (push (list ref new old) targets))))
+          (unless targets
+            (let* ((raw (ngit-read-ref repo "HEAD"))
+                   (ref (and raw (string-prefix-p "ref: " raw) (substring raw 5)))
+                   (old (and ref (ngit-resolve-ref repo ref)))
+                   (new (and old (cdr (assoc old mapping)))))
+              (when new (push (list ref new old) targets))))
+          (dolist (row (nreverse targets))
+            (princ (format "update %s %s %s\n" (nth 0 row) (nth 1 row) (nth 2 row)))))))
       0))))
 
 (provide 'ngit-replay)
