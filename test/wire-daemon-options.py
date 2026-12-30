@@ -68,6 +68,12 @@ def fixture(git, env):
         run([git, *command], env, b"").check_returncode()
     shutil.copytree("base/repo.git", "base/café.git")
     shutil.copytree("base/repo.git", "base/directory name.git")
+    shutil.copytree("source", "base/worktree-root-marker")
+    Path("base/worktree-root-marker/git-daemon-export-ok").touch()
+    shutil.copytree("source", "base/worktree-git-marker")
+    Path("base/worktree-git-marker/.git/git-daemon-export-ok").touch()
+    shutil.copytree("base/repo.git", "base/marked.git")
+    Path("base/marked.git/git-daemon-export-ok").touch()
 
 
 def main():
@@ -128,22 +134,33 @@ def main():
         compare(name, [result([exe, "daemon", "--inetd", *options], env, b"")
                        for exe in (git, ngit)])
 
-    def compare_query(name, options, directory):
+    def compare_query(name, options, directory, export_all=True):
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
         # Keep -- before the directory list when exercising the end of options.
-        compare(name, [query(exe, git, env, port, ["--export-all", *options], directory)
+        options = (["--export-all"] if export_all else []) + options
+        compare(name, [query(exe, git, env, port, options, directory)
                        for exe in (git, ngit)])
 
     for name, options, directory in hand:
         compare_query(name, options, directory)
+    exports = ("repo.git", "marked.git", "worktree-root-marker", "worktree-git-marker")
+    for directory in exports:
+        for export_all in (False, True):
+            compare_query(f"export-all={export_all} {directory}", ["--base-path=base"],
+                          directory, export_all)
+
     for seed in range(args.seed, args.seed + args.count):
         rng = random.Random(seed)
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        if rng.choice([False, True]):
+        scenario = rng.randrange(3)
+        if scenario == 0:
+            compare_query(f"seed={seed} case=export-all", options, rng.choice(exports),
+                          rng.choice([False, True]))
+        elif scenario == 1:
             options.append("--base-path-relaxed")
             compare_query(f"seed={seed} case=base-path-relaxed", options,
                           rng.choice([fallback, "repo.git", "missing.git"]))
@@ -151,7 +168,7 @@ def main():
             compare_query(f"seed={seed} case=base-path", options,
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
-    print(f"wire-daemon-options: {len(syntax) + len(hand)} hand cases, "
+    print(f"wire-daemon-options: {len(syntax) + len(hand) + 2 * len(exports)} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
 
