@@ -285,7 +285,12 @@ Return the chosen strategy and its result, or nil when none can merge."
                               (and (= (car result) 1) (cdr result))))
           (setq winner (cons strategy result)))
         (when (and (not winner) strategies)
-          (ngit--emit "Rewinding the tree to pristine...\n"))))
+          (ngit--emit "Rewinding the tree to pristine...\n")
+          ;; A staged refusal leaves the tree pristine. Record the rewind
+          ;; without checking out and reapplying the caller's staged files.
+          (when staged
+            (ngit-update-head repo head head (ngit-ident repo "COMMITTER")
+                              (concat (getenv "GIT_REFLOG_ACTION") ": updating HEAD"))))))
     winner))
 
 (defun ngit-octopus-command (repo head reduced options)
