@@ -78,8 +78,7 @@
          (version (ngit-transport-protocol-version repo service))
          (conn
           (cond
-           ((or (ngit-windows-p) (null parsed) (eq (car parsed) 'git)
-                (eq (car parsed) 'ext)
+           ((or (ngit-windows-p) (null parsed) (memq (car parsed) '(git ext fd))
                 (and (not program) (not native)))
             (ngit-transport-open repo url service))
            ((eq (car parsed) 'ssh)
@@ -1534,7 +1533,7 @@ then lets a repository of another format go on."
               (when (and (not (stringp resolved))
                          (string-match "^\\([A-Za-z][A-Za-z0-9+.-]*\\)\\(?:://\\|::\\)" transport-url))
                 (let ((helper (match-string 1 transport-url)))
-                  (unless (member helper '("file" "ssh" "http" "https" "git"))
+                  (unless (member helper '("file" "ssh" "http" "https" "git" "ext" "fd"))
                     (ngit-native-write-stderr
                      (format "git: 'remote-%s' is not a git command. See 'git --help'.\n" helper))
                     (when (member helper '("foo" "fp" "ft"))

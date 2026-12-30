@@ -90,7 +90,9 @@ GIT_TEST_PROTOCOL_VERSION, else 2; receive-pack never uses version 2."
   "Return (KIND . FIELDS) for supported URL."
   (cond
    ((string-prefix-p "ext::" url)
-    (cons 'ext (list (substring url 5))))
+    (list 'ext (substring url 5)))
+   ((string-prefix-p "fd::" url)
+    (list 'fd (substring url 4)))
    ((and (fboundp 'ngit-windows-p) (ngit-windows-p)
          (or (string-match-p "\\`[A-Za-z]:[/\\\\]" url)
              (string-prefix-p "\\\\" url)))
@@ -413,7 +415,9 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
             (member type (split-string allowed ":"))
           (let ((value (or (ngit-config-get repo (concat "protocol." type ".allow"))
                            (ngit-config-get repo "protocol.allow")
-                           (if (member type '("http" "https" "git" "ssh")) "always" "user"))))
+                           (cond ((member type '("http" "https" "git" "ssh")) "always")
+                                 ((equal type "ext") "never")
+                                 (t "user")))))
             (pcase (and (stringp value) (downcase value))
               ("always" t)
               ("never" nil)
@@ -426,20 +430,12 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
 (defun ngit-transport--protocol (url)
   "Return the protocol name that URL is checked under."
   (cond ((string-match "\\`\\([A-Za-z][A-Za-z0-9+.-]*\\)://" url) (match-string 1 url))
-        ((memq (car (ngit-transport--parse-url url)) '(ssh ext))
+        ((memq (car (ngit-transport--parse-url url)) '(ssh ext fd))
          (symbol-name (car (ngit-transport--parse-url url))))
         (t "file")))
 
-(defun ngit-transport--ext-command (url service)
-  "Expand an ext:: URL's command for SERVICE into an argv list."
-  (let* ((template (cadr (ngit-transport--parse-url url)))
-         (parts (split-string template " +" t))
-         (short (string-remove-prefix "git-" service)))
-    (unless parts (ngit-transport--fail "fatal: empty ext:: command"))
-    (mapcar (lambda (part)
-              (setq part (replace-regexp-in-string "%s" short part t t))
-              (replace-regexp-in-string "%S" service part t t))
-            parts)))
+(declare-function ngit-remote-ext-open "ngit-remote-ext" (template service environment))
+(declare-function ngit-remote-fd-open "ngit-remote-fd" (url))
 
 (defun ngit-transport-open (repo url service)
   "Open URL for SERVICE and return a binary transport connection."
@@ -448,39 +444,40 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
   (let ((conn
          (if (string-match-p "\\`https?://" url)
              (progn (require 'ngit-transport-http) (ngit-http-open repo url service))
-           (let* ((parsed (ngit-transport--parse-url url))
-                  (version (ngit-transport-protocol-version repo service))
-                  (_git (when (eq (car parsed) 'git)
-                          (require 'ngit-transport-git)))
-                  (_git-conn (when (eq (car parsed) 'git)
-                               (ngit-git-transport-open parsed service version)))
-                  (ssh (eq (car parsed) 'ssh))
-                  (ext (eq (car parsed) 'ext))
-                  (_ext-check (when ext (ngit-transport-check-allowed repo "ext")))
-                  (argv (if (eq (car parsed) 'git) nil
-                          (if ssh
-                            (ngit-transport--ssh-command repo (cdr parsed) service version)
-                          (if ext
-                              (ngit-transport--ext-command url service)
-                          (let* ((environment (getenv "GIT_WORK_TREE"))
-                                 (worktree
-                                  (and repo
-                                       (or (and environment (not (string= environment ""))
-                                                (expand-file-name environment))
-                                           (ngit--hook-worktree repo))))
-                                 (root (and worktree
-                                            (file-name-as-directory (file-truename worktree))))
-                                 (cwd (file-name-as-directory (file-truename default-directory))))
-                            ;; setup.c changes to the worktree only from inside it.
-                            ;; Keep that URL base local to this transport connection.
-                            (list (ngit-transport--executable service)
-                                  (expand-file-name (car (cdr parsed))
-                                                    (if (and root (string-prefix-p root cwd))
-                                                        root default-directory)))))))))
-             (if (eq (car parsed) 'git)
-                 _git-conn
-               (setcar argv (ngit-transport--executable (car argv)))
-               (ngit-transport--spawn argv (ngit-transport--env version)))))))
+           (let ((parsed (ngit-transport--parse-url url))
+                 (version (ngit-transport-protocol-version repo service)))
+             (pcase (car parsed)
+               ('git
+                (require 'ngit-transport-git)
+                (ngit-git-transport-open parsed service version))
+               ('ext
+                (require 'ngit-remote-ext)
+                (let ((protocol (getenv "GIT_PROTOCOL"))
+                      (process-environment (ngit-transport--env 0)))
+                  (setenv "GIT_PROTOCOL" protocol)
+                  (ngit-remote-ext-open (cadr parsed) service process-environment)))
+               ('fd
+                (require 'ngit-remote-fd)
+                (ngit-remote-fd-open (cadr parsed)))
+               (_
+                (let ((argv
+                       (if (eq (car parsed) 'ssh)
+                           (ngit-transport--ssh-command repo (cdr parsed) service version)
+                         (let* ((environment (getenv "GIT_WORK_TREE"))
+                                (worktree
+                                 (and repo
+                                      (or (and environment (not (string= environment ""))
+                                               (expand-file-name environment))
+                                          (ngit--hook-worktree repo))))
+                                (root (and worktree (file-name-as-directory (file-truename worktree))))
+                                (cwd (file-name-as-directory (file-truename default-directory))))
+                           ;; setup.c changes to the worktree only from inside it.
+                           ;; Keep that URL base local to this transport connection.
+                           (list service (expand-file-name (cadr parsed)
+                                                           (if (and root (string-prefix-p root cwd))
+                                                               root default-directory)))))))
+                  (setcar argv (ngit-transport--executable (car argv)))
+                  (ngit-transport--spawn argv (ngit-transport--env version)))))))))
     ;; Slots 6 and 7 belong to HTTP / subprocess status; 8 holds v2 caps.
     (vconcat conn (make-vector (max 0 (- 9 (length conn))) nil))))
 
@@ -623,7 +620,7 @@ An EOF after a partial result is a truncated Git stream and signals an error."
   "Close CONN, let the server finish its work, reap it and return status."
   (unless (ngit-transport--conn-p conn)
     (signal 'wrong-type-argument (list 'ngit-transport-close conn)))
-  (if (and (> (length conn) 10) (eq (aref conn 10) 'socket))
+  (if (and (> (length conn) 10) (memq (aref conn 10) '(socket fd)))
       (or (aref conn 4)
           (progn
             (ngit-transport-finish-write conn)

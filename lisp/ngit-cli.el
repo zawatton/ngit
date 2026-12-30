@@ -921,6 +921,8 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-merge-tree "ngit-merge-tree-cmd")
 (autoload 'ngit-cmd-submodule "ngit-submodule")
 (autoload 'ngit-cmd-bundle "ngit-bundle")
+(autoload 'ngit-cmd-remote-ext "ngit-remote-ext")
+(autoload 'ngit-cmd-remote-fd "ngit-remote-fd")
 (autoload 'ngit-cmd-daemon "ngit-daemon")
 (autoload 'ngit-cmd-send-pack "ngit-send-pack")
 (autoload 'ngit-cmd-fetch-pack "ngit-fetch-pack")
@@ -1050,6 +1052,8 @@ Each object is also verified against its SHA-1 before it is printed."
     ("remote" . ngit-cmd-remote)
     ("ls-remote" . ngit-cmd-ls-remote)
     ("daemon" . ngit-cmd-daemon)
+    ("remote-ext" . ngit-cmd-remote-ext)
+    ("remote-fd" . ngit-cmd-remote-fd)
     ("upload-pack" . ngit-cli-upload-pack)
     ("receive-pack" . ngit-cli-receive-pack)
     ("test-cat-all" . ngit-cmd-test-cat-all)
@@ -1415,7 +1419,8 @@ before status prints anything."
                       0)
                   (let* ((ngit-command-name (car cmd))
                          (ngit--quote-policy-repo
-                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack" "column"))
+                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack" "column"
+                                                      "remote-ext" "remote-fd"))
                                   (and (equal (car cmd) "submodule") (equal (cadr args) "-h"))
                                   (and (equal (car cmd) "rev-parse")
                                        (member (cadr args)
