@@ -1847,7 +1847,8 @@ A tag that is only the source of a refspec is still followed, as in git."
               (let ((dest (and dst (ngit-tr--expand dst capture))))
                 (when dest (ngit-tr--safe-ref dest))
                 (push (list name (nth 1 ref) dest force explicit) out)))))
-        (unless (or found wild) (ngit--die "fatal: couldn't find remote ref %s" src))))
+        (unless (or found wild)
+          (ngit--die "fatal: couldn't find remote ref %s\nfatal: the remote end hung up unexpectedly" src))))
     (when tags
       (dolist (ref refs)
         (when (and (string-prefix-p "refs/tags/" (car ref))
@@ -1919,7 +1920,16 @@ A tag that is only the source of a refspec is still followed, as in git."
         (push (nth 1 item) incoming)))
     (nreverse incoming)))
 
-(defun ngit-tr--display-fetch (url rows &optional width)
+(defun ngit-tr--fetch-compact-destination (source destination)
+  "Return Git's compact display form of SOURCE and DESTINATION."
+  (cond
+   ((equal source destination) "*")
+   ((and (string-suffix-p (concat "/" source) destination)
+         (> (length destination) (length source)))
+    (concat (substring destination 0 (- (length destination) (length source))) "*"))
+   (t destination)))
+
+(defun ngit-tr--display-fetch (url rows &optional width compact)
   (when (and rows (not ngit-tr--fetch-pack-mode))
     (ngit-native-write-stderr (concat "From " (ngit-tr--display-url (if (string-suffix-p ".git" url) (substring url 0 -4) url)) "\n"))
     (let ((source-width (or width 10)) (summary-width 17))
@@ -1933,7 +1943,9 @@ A tag that is only the source of a refspec is still followed, as in git."
                (padding (make-string (max 0 (- source-width (string-bytes source))) ?\s)))
           (ngit-native-write-stderr
            (concat " " (car row) " " (ngit--pad-to (nth 1 row) summary-width) " "
-                   source padding " -> " (nth 3 row)
+                   source padding " -> " (if compact
+                                            (ngit-tr--fetch-compact-destination source (nth 3 row))
+                                          (nth 3 row))
                    (if (nth 4 row) (concat "  (" (nth 4 row) ")") "") "\n")))))))
 
 (defun ngit-tr--fetch-remotes (repo all multiple remote specs)
@@ -2408,7 +2420,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (when (and (nth 2 item) (string-prefix-p "refs/heads/" (nth 2 item)))
                   (let ((where (ngit--branch-checked-out repo (nth 2 item))))
                     (when where
-                      (ngit--die "fatal: refusing to fetch into branch '%s' checked out at '%s'"
+                      (ngit--die "fatal: refusing to fetch into branch '%s' checked out at '%s'\nfatal: the remote end hung up unexpectedly"
                                  (nth 2 item) (directory-file-name where)))))))
             (setq wants (nreverse (mapcar #'cadr mapping)))
             ;; Follow tags whose advertised targets are already wanted or
@@ -2654,7 +2666,9 @@ A tag that is only the source of a refspec is still followed, as in git."
                                         (or (nth 5 row) ngit-hash-null)
                                         (or (nth 6 row) ngit-hash-null)
                                         (nth 7 row))))
-                (ngit-tr--display-fetch url rows source-width)))
+                (ngit-tr--display-fetch
+                 url rows source-width
+                 (equal (ngit-config-get repo "fetch.output") "compact"))))
             (when (and (not check-forced)
                        (seq-some (lambda (item)
                                    (string-prefix-p "refs/heads/" (car item))) mapping))
@@ -3689,7 +3703,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (when (and atomic (not (member "atomic" caps)))
               (ngit--die "fatal: the receiving end does not support --atomic push\nfatal: the remote end hung up unexpectedly"))
             (when (and push-options (not (member "push-options" caps)))
-              (ngit--die "fatal: the receiving end does not support push options"))
+              (ngit--die "fatal: the receiving end does not support push options\nfatal: the remote end hung up unexpectedly"))
             (setq updates (ngit-tr--push-map repo refs parsed-specs local-refs all url mirror prune follow))
             (ngit-tr--push-validate repo remote updates (or force mirror) (nreverse leases) lease-all includes)
             (dolist (update updates)
