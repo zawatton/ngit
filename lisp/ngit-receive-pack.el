@@ -109,6 +109,8 @@
             (cond
              ((string-match "\\`\\[GNUPG:\] GOODSIG \\([^ ]+\\) \\(.*\\)\\'" line)
               (setq key (match-string 1 line) signer (match-string 2 line)))
+             ((string-match "\\`\\[GNUPG:\] BADSIG \\([^ ]+\\) \\(.*\\)\\'" line)
+              (setq key (match-string 1 line) signer (match-string 2 line)))
              ((string-match "Good .*signature for \\(.+\\) with [^ ]+ key \\(.*\\)\\'" line)
               (setq signer (match-string 1 line) key (match-string 2 line)))
              ((string-match "\\`\\[GNUPG:\\] ERRSIG \\([^ ]+\\)" line)
@@ -119,8 +121,11 @@
                         (concat "GIT_PUSH_CERT_SIGNER=" (or signer ""))
                         (concat "GIT_PUSH_CERT_KEY=" (or key ""))
                         (concat "GIT_PUSH_CERT_STATUS="
-                                (cond ((zerop status) "G")
-                                      ((string-match-p "BADSIG" status-text) "B")
+                                (cond ((string-match-p "BADSIG" status-text) "B")
+                                      ((string-match-p "ERRSIG" status-text) "E")
+                                      ((and (string-match-p "GOODSIG" status-text)
+                                            (not (string-match-p "VALIDSIG" status-text))) "E")
+                                      ((zerop status) "G")
                                       ((equal (ngit-config-get repo "gpg.format") "ssh") "N")
                                       (t "E")))
                         (concat "GIT_PUSH_CERT_NONCE=" (or nonce ""))

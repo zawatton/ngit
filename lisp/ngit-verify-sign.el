@@ -66,6 +66,16 @@
          (outpath (make-temp-file "ngit-verify-ssh-out-"))
          (errpath (make-temp-file "ngit-verify-ssh-err-"))
          (effective-allowed (and allowed (file-exists-p allowed) allowed))
+         (verify-time (and (string-match
+                            "\\(?:committer\\|tagger\\|pusher\\) .* \\([0-9]+\\) [+-][0-9]+"
+                            payload)
+                           (match-string 1 payload)))
+         (verify-time-option
+          (and verify-time (fboundp 'seconds-to-time) (fboundp 'format-time-string)
+               (concat "-Overify-time="
+                       (format-time-string "%Y%m%d%H%M%S"
+                                           (seconds-to-time
+                                            (string-to-number verify-time)) t))))
          (fallback-allowed nil)
          (command (append
                    (list "/bin/sh" "-c"
@@ -80,10 +90,14 @@
                       "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
                       "ngit-find-principal" outpath errpath program
                       "-Y" "find-principals" "-f" effective-allowed "-s" sigpath)
-                (and revoked (list "-r" revoked)))))
+                (and revoked (list "-r" revoked))
+                (and verify-time-option (list verify-time-option)))))
          (env (ngit-hook--env-apply process-environment
                                     (ngit-hook--repository-env repo)))
          (status nil) (out "") (err "") (principal-error ""))
+    (when (and (not allowed) (or details show-errors))
+      (ngit-native-write-stderr
+       "error: gpg.ssh.allowedSignersFile needs to be configured and exist for ssh signature verification\n"))
     (unwind-protect
         (progn
           (ngit-write-file sigpath signature)
@@ -130,7 +144,8 @@
                        "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
                        "ngit-verify-ssh" outpath errpath program "-Y" "check-novalidate")
                  (list "-n" "git")
-                 (list "-s" sigpath)))
+                 (list "-s" sigpath)
+                 (and verify-time-option (list verify-time-option))))
           (setq status (ngit-transport-run-command
                         command env (ngit--hook-cwd repo) payload))
           (remhash outpath ngit-native--sizes)
@@ -227,6 +242,7 @@ When RAW is non-nil, emit the machine status to stderr."
   (or (gethash (cons (ngit-repo-gitdir repo) hex) ngit-sign--format-cache)
       (let* ((object (ngit-rev-read repo hex))
              (ssh (equal (ngit-config-get repo "gpg.format") "ssh"))
+             (ssh-allowed (ngit-config-get repo "gpg.ssh.allowedSignersFile"))
              (parts (and (eq (car object) 'commit)
                          (ngit-sign--commit-parts (cdr object))))
              (verified (and parts
@@ -275,6 +291,7 @@ When RAW is non-nil, emit the machine status to stderr."
                            ((and (not ssh) (null goodsig) (null badsig)
                                  (null validsig) (not errsig)) "N")
                            ((null verified) "E")
+                           ((and ssh (not ssh-allowed)) "N")
                            ((and ssh (not ssh-principal)) "U")
                            ((and ssh
                                  (let ((allowed (ngit-config-get repo
