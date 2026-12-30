@@ -1973,7 +1973,7 @@ A tag that is only the source of a refspec is still followed, as in git."
         (progn
           (require 'ngit-transport-fetch-parallel)
           (unwind-protect
-              (ngit-tr--fetch-parallel remotes jobs quiet porcelain argv)
+             (ngit-tr--fetch-parallel repo remotes jobs quiet porcelain argv)
             (aset repo 3 nil)
             (aset repo 4 nil)))
       (ngit-tr--fetch-sequential repo remotes quiet porcelain argv))))
@@ -2533,7 +2533,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (let* ((src (car item)) (oid (nth 1 item)) (dest (nth 2 item))
                        (old (and dest (ngit-resolve-ref repo dest)))
                        (mergep (or (and stdin-refspecs
-                                        (or (equal src "HEAD")
+                                        (or (= (nth 2 adv) 0)
+                                            (equal src "HEAD")
                                             (string-prefix-p "refs/heads/" src)))
                                    (and (nth 4 item) (not stdin-refspecs))
                                    (and (not explicit) (equal src merge))
@@ -2598,26 +2599,30 @@ A tag that is only the source of a refspec is still followed, as in git."
             (setq rows (nreverse rows))
             ;; Git reports this remote's tracking refs first, followed by
             ;; tags, then any extra refmap destinations.
-            (let ((tracking-prefix
-                   (concat "refs/remotes/"
-                           (if (member remote (ngit-remote--names repo))
-                               remote (ngit-tr--default-remote repo)) "/")))
-              (setq rows
-                    (append
-                     (seq-filter
-                      (lambda (row)
-                        (let ((dest (nth 7 row)))
-                          (when (and prefetch (string-prefix-p "refs/prefetch/" dest))
-                            (setq dest (concat "refs/" (substring dest 14))))
-                          (string-prefix-p tracking-prefix dest))) rows)
-                     (seq-filter (lambda (row) (string-prefix-p "refs/tags/" (nth 7 row))) rows)
-                     (seq-remove
-                      (lambda (row)
-                        (let ((dest (nth 7 row)))
-                          (when (and prefetch (string-prefix-p "refs/prefetch/" dest))
-                            (setq dest (concat "refs/" (substring dest 14))))
-                          (or (string-prefix-p tracking-prefix dest)
-                              (string-prefix-p "refs/tags/" (nth 7 row))))) rows))))
+            (let* ((tracking-prefix
+                    (concat "refs/remotes/"
+                            (if (member remote (ngit-remote--names repo))
+                                remote (ngit-tr--default-remote repo)) "/"))
+                   (tracking-rows
+                    (seq-filter
+                     (lambda (row)
+                       (let ((dest (nth 7 row)))
+                         (when (and prefetch (string-prefix-p "refs/prefetch/" dest))
+                           (setq dest (concat "refs/" (substring dest 14))))
+                         (string-prefix-p tracking-prefix dest))) rows))
+                   (tag-rows
+                    (seq-filter (lambda (row) (string-prefix-p "refs/tags/" (nth 7 row))) rows))
+                   (extra-rows
+                    (seq-remove
+                     (lambda (row)
+                       (let ((dest (nth 7 row)))
+                         (when (and prefetch (string-prefix-p "refs/prefetch/" dest))
+                           (setq dest (concat "refs/" (substring dest 14))))
+                         (or (string-prefix-p tracking-prefix dest)
+                             (string-prefix-p "refs/tags/" (nth 7 row))))) rows)))
+              (setq rows (if (and stdin-refspecs (= (nth 2 adv) 0))
+                             (append tag-rows tracking-rows extra-rows)
+                           (append tracking-rows tag-rows extra-rows))))
             (unless quiet
               (if porcelain
                   (dolist (row rows)
@@ -2634,11 +2639,13 @@ A tag that is only the source of a refspec is still followed, as in git."
                        "but that check has been disabled; to re-enable, use '--show-forced-updates'\n"
                        "flag or run 'git config fetch.showForcedUpdates true'\n")))
             (setq fetch-head (nreverse fetch-head))
-            (setq fetch-head
-                  (append (seq-remove
-                           (lambda (item) (string-match-p "tag '" (cdr item))) fetch-head)
-                          (seq-filter
-                           (lambda (item) (string-match-p "tag '" (cdr item))) fetch-head)))
+            (let ((tag-heads (seq-filter
+                              (lambda (item) (string-match-p "tag '" (cdr item))) fetch-head))
+                  (other-heads (seq-remove
+                                (lambda (item) (string-match-p "tag '" (cdr item))) fetch-head)))
+              (setq fetch-head (if (and stdin-refspecs (= (nth 2 adv) 0))
+                                   (append tag-heads other-heads)
+                                 (append other-heads tag-heads))))
             (when (and atomic-error (not failed))
               (ngit-native-write-stderr atomic-error)
               (setq failed t))
