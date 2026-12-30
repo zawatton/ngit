@@ -143,6 +143,21 @@ def compare(ngit, template, root, seed, case, rng):
     home = os.path.join(root, "home-%d" % case)
     os.mkdir(home)
     env = dict(ENV, HOME=home)
+    if rng.random() < 0.06:
+        settings = rng.choice(["true", "false", None])
+        if settings is not None:
+            for repo in (gitrepo, ngitrepo):
+                git(repo, "config", "rerere.enabled", settings)
+        options = rng.choice([[], ["--rerere-auto"], ["--no-rerere-autoupdate"],
+                              ["status"], ["remaining"], ["--unknown"]])
+        if rng.getrandbits(1):
+            options.append("--help-all")
+        else:
+            options.insert(0, "--help-all")
+        args = ["rerere", *options]
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("rerere help-all", args, expected, actual, gitrepo, ngitrepo)
     if rng.random() < 0.18:
         base = git(gitrepo, "rev-parse", "main^")[1].strip().decode("ascii")
         side = git(gitrepo, "rev-parse", "side")[1].strip().decode("ascii")
