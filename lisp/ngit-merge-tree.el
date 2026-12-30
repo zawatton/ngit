@@ -348,14 +348,30 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                         (append (aref rec 6) conflict progress)
                       (append (aref rec 6) progress conflict))))))
          ((or o th)
-          (let ((modified (if o ours-label theirs-label))
-                (deleted (if o theirs-label ours-label)))
-            (aset rec 4 (if (> depth 0) b (or o th)))
+          (let* ((modified (if o ours-label theirs-label))
+                 (deleted (if o theirs-label ours-label))
+                 (root (and ngit-merge-recursive-order (zerop depth) (not o)
+                            (ngit-repo-toplevel repo)))
+                 (alternate
+                  (when root
+                    (ngit-wt-setup root)
+                    (when (and (ngit--checkout-leading-clear-p path)
+                               (ngit-wt-lstat path)
+                               (not (ngit-index-lookup (ngit-index-entries repo) path)))
+                      (let ((ngit-merge-unique-worktree-root root))
+                        (ngit-merge--unique path modified names))))))
+            (aset rec 4 (cond ((> depth 0) b)
+                              (alternate (ngit-merge--copy th alternate))
+                              (t (or o th))))
+            ;; Recursive keeps the unmerged stages under PATH even when it
+            ;; uses a sibling for the work-tree copy.
+            (when alternate (aset rec 7 'untracked-modify-delete))
             (aset rec 5 t)
             (aset rec 6 (list (concat "CONFLICT (modify/delete): " path " deleted in "
                                      deleted " and modified in " modified
                                      (if ngit-merge-recursive-order ". Version " ".  Version ")
-                                     modified " of " path " left in tree."))))))
+                                     modified " of " path " left in tree"
+                                     (if alternate (concat " at " alternate ".") ".")))))))
         (let ((directory (and directory-metadata (gethash path directory-metadata))))
           (when (car directory) (aset rec 5 t))
           (when directory (aset rec 6 (append (cdr directory) (aref rec 6)))))
@@ -416,7 +432,11 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
     (setq records (sort records (lambda (a b) (string< (aref a 0) (aref b 0)))))
     (dolist (rec records)
       (let ((path (aref rec 0)) (result (aref rec 4)))
-        (when result (push (ngit-merge--copy result path) worktree))
+        (when result
+          (push (if (eq (aref rec 7) 'untracked-modify-delete)
+                    result
+                  (ngit-merge--copy result path))
+                worktree))
         (if (and (aref rec 5) (= depth 0))
             (progn
               (push path conflicts)
