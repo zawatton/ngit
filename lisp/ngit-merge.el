@@ -587,6 +587,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
         (strategy nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config)
         (xopts nil) (unrelated nil) (keep-ignored nil))
     (when (equal args '("-h")) (ngit--option-help "merge"))
+    (when (and (not (member "--abort" args))
+               (not (member "--continue" args))
+               (not (aref (ngit-read-index repo) 9))
+               (file-exists-p (ngit--merge-file repo "CHERRY_PICK_HEAD")))
+      (ngit--die "fatal: You have not concluded your cherry-pick (CHERRY_PICK_HEAD exists).\nPlease, commit your changes before you merge."))
     (let ((config (ngit-config-get repo "merge.ff")))
       (cond ((equal config "false") (setq ff 'no))
             ((equal config "only") (setq ff 'only))))
@@ -746,7 +751,13 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              (_ (when (and fetched (not (getenv "GIT_REFLOG_ACTION")))
                   (setq action (concat "merge " (car fetched)))))
              (remote (unless heads (ngit-merge--resolve-parent repo name)))
-             (_ (when (and verify-signatures remote)
+             (_ (when (and verify-signatures remote
+                           (not (and head
+                                     (progn
+                                       (require 'ngit-branch)
+                                       (ngit--in-merge-bases
+                                        repo (ngit-commit remote)
+                                        (ngit-commit head))))))
                   (require 'ngit-verify-sign)
                   (ngit-sign--verify-merge-head repo remote)))
              (_ (when (and verify-signatures heads)

@@ -221,12 +221,18 @@ marked so that log shows no commit among them; PATHS as in
 
 (defun ngit-cmd-show (repo args)
   "Display objects in command-line order, or walk an explicit range."
-  (if (seq-some (lambda (arg) (string-prefix-p "-L" arg))
+  (if (or (member "--show-signature" args)
+          (ngit-config-bool repo "log.showSignature" nil))
+      (ngit-cmd-log repo (append (unless (or (member "--walk" args)
+                                             (member "--no-walk" args))
+                                   '("--no-walk"))
+                                 args))
+    (if (seq-some (lambda (arg) (string-prefix-p "-L" arg))
                 (seq-take args (or (seq-position args "--") (length args))))
       (progn (require 'ngit-log-line)
              (ngit-log-line--run repo (if (member "--do-walk" args) (remove "--do-walk" args)
                                         (cons "--no-walk" args))))
-    (ngit-show--objects repo args)))
+      (ngit-show--objects repo args))))
 
 (defun ngit-show--objects (repo args)
   "Run show with ARGS in REPO."

@@ -187,6 +187,10 @@ KEY overrides user.signingKey in REPO."
                            (ngit-rebase-reschedule-hint ngit-sign--rebase-line)
                            (setq ngit-sign--hint-emitted t))
                          (ngit--die-with 1 ""))
+                        ((eq kind 'commit)
+                         (ngit-native-write-stderr
+                          "error: user.signingKey needs to be set for ssh signing\nfatal: failed to write commit object\n")
+                         (ngit--die-with 128 ""))
                         (t (ngit--die-with 1
                                            "error: user.signingKey needs to be set for ssh signing"))))
                      (ngit-write-file payload-path payload)
