@@ -1143,9 +1143,7 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
       (ngit-update-head repo remote head (ngit-ident repo "COMMITTER")
                         (concat action ": " label))))
   (when stat (ngit--merge-stat repo ours theirs))
-  (if squash
-      (ngit-ref-delete-state repo "AUTO_MERGE")
-    (ngit-commit-clear-merge-state repo nil t t))
+  (ngit-commit-clear-merge-state repo nil t t)
   (ngit-hook-run repo "post-merge" (list (if squash "1" "0"))))
 
 (provide 'ngit-merge)
