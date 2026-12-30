@@ -40,7 +40,7 @@
 
 (defun ngit-daemon--read-request (conn)
   "Read one bounded Git daemon request from CONN."
-  (let ((header (ngit-transport-read conn 4)))
+  (let ((header (ngit-transport-read conn 4 t)))
     (unless header
       (signal 'ngit-daemon-packet-error '("the remote end hung up unexpectedly")))
     (unless (ngit-hex-p header 4)
@@ -55,7 +55,7 @@
                 (list (format "protocol error: bad line length %d"
                               (if (< body-size 0) length body-size)))))
        (t
-        (let ((body (ngit-transport-read conn body-size)))
+        (let ((body (ngit-transport-read conn body-size t)))
           (unless body
             (signal 'ngit-daemon-packet-error '("the remote end hung up unexpectedly")))
           (string-remove-suffix "\n" body)))))))

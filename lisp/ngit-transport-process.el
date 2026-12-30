@@ -514,9 +514,9 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
 (defvar ngit-transport-read-timeout nil)
 (define-error 'ngit-transport-read-timed-out "Transport read timed out")
 
-(defun ngit-transport-read (conn count)
+(defun ngit-transport-read (conn count &optional allow-truncated-eof)
   "Read exactly COUNT bytes from CONN, or nil at clean EOF.
-An EOF after a partial result is a truncated Git stream and signals an error."
+An EOF after a partial result signals an error unless ALLOW-TRUNCATED-EOF."
   (unless (and (ngit-transport--conn-p conn) (integerp count) (>= count 0))
     (signal 'wrong-type-argument (list 'ngit-transport-read conn count)))
   (when (and (fboundp 'ngit-http-p) (ngit-http-p conn)) (ngit-http-ready conn))
@@ -542,7 +542,7 @@ An EOF after a partial result is a truncated Git stream and signals an error."
                         ((= rc 0) (setq eof t) (aset conn 5 t))
                         (t (setq done (+ done rc))))))
               (cond ((= done count) (ptr-read-bytes addr count))
-                    ((= done 0) nil)
+                    ((or (= done 0) allow-truncated-eof) nil)
                     (t (ngit-transport--fail
                         "fatal: unexpected EOF in Git transport (%d of %d bytes)"
                         done count))))
