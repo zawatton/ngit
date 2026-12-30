@@ -360,6 +360,8 @@ def cases():
         yield Case(f"{fixture}-legacy", fixture,
                    ("merge-recursive-ours", "base", "--", "HEAD", "side"))
         yield Case(f"{fixture}-ort", fixture, ("merge", "side"))
+    yield Case("merge-stash-before-strategy", "dirty",
+               ("merge", "--autostash", "-s", "octopus", "-s", "ours", "side"))
     yield Case("merge-resolve-refuse-dirty", "dirty",
                ("merge-resolve", "base", "--", "HEAD", "side"))
     yield Case("tree-rename-add-collision", "rename-add-collision",
