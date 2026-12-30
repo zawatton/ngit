@@ -146,7 +146,7 @@
                      ((equal action "erase")
                       (setq entries (seq-remove
                                      (lambda (entry)
-                                       (ngit-credential-store--matches-p (cdr entry) fields)) current)))
+                                       (ngit-credential-store--matches-p (cdr entry) fields t)) current)))
                      ((equal action "exit") (setq stop t)))
                     (unless (equal action "exit")
                       (ngit-credential-cache--write-all client output)))
