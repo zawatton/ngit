@@ -50,10 +50,10 @@ ignores one."
        ((equal option "no-renames") nil)
        ((equal option "renormalize") (setq ngit-merge-renormalize t))
        ((equal option "no-renormalize") (setq ngit-merge-renormalize nil))
-       ((and (string-prefix-p "subtree=" option) (> (length option) 8))
+       ((member option '("subtree" "subtree="))
+        (setq ngit-merge-subtree-prefix t))
+       ((string-prefix-p "subtree=" option)
         (setq ngit-merge-subtree-prefix (substring option 8)))
-       ((string-match-p "\\`subtree\\(?:=.*\\)?\\'" option)
-        (ngit--die "ngit: %s: unsupported strategy option -X%s" command option))
        (strict (ngit--die "fatal: unknown strategy option: -X%s" option))))
     (funcall function)))
 

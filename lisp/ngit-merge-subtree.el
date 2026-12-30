@@ -58,10 +58,10 @@
         ((= mode #o120000) 500)
         (t 50)))
 
-(defun ngit-merge-subtree-shift (repo ours other prefix)
+(defun ngit-merge-subtree--explicit (repo ours other prefix)
   "Align OTHER to OURS using the literal directory PREFIX."
   (let* ((bytes (if (multibyte-string-p prefix) (encode-coding-string prefix 'utf-8) prefix))
-         (parts (split-string bytes "/" t))
+         (parts (split-string (string-remove-suffix "/" bytes) "/"))
          (inner-ours (and parts (ngit-merge-subtree--path repo ours parts)))
          (inner-other (and parts (ngit-merge-subtree--path repo other parts))))
     (cond
@@ -76,5 +76,34 @@
      (inner-ours (ngit-merge-subtree--splice repo ours parts other))
      (inner-other inner-other)
      (t other))))
+
+(defun ngit-merge-subtree--scan (repo tree target parts depth best)
+  "Find a directory in TREE scoring higher against TARGET than BEST."
+  (dolist (entry (ngit-tree-items repo tree))
+    (when (= (car entry) ngit-mode-tree)
+      (let* ((path (cons (nth 1 entry) parts))
+             (subtree (nth 2 entry))
+             (score (ngit-merge-subtree--score repo subtree target)))
+        (when (> score (car best))
+          (setq best (cons score path)))
+        (when (> depth 1)
+          (setq best (ngit-merge-subtree--scan repo subtree target path (1- depth) best))))))
+  best)
+
+(defun ngit-merge-subtree-shift (repo ours other prefix)
+  "Align OTHER to OURS at PREFIX, or search for a directory when PREFIX is t."
+  (when other
+    (cond
+     ((not ours) other)
+     ((stringp prefix) (ngit-merge-subtree--explicit repo ours other prefix))
+     (t
+      (let* ((initial (list (ngit-merge-subtree--score repo ours other)))
+             (add (ngit-merge-subtree--scan repo ours other nil 3 initial))
+             (strip (ngit-merge-subtree--scan repo other ours nil 3 initial)))
+        (cond ((> (car strip) (car add))
+               (ngit-merge-subtree--path repo other (reverse (cdr strip))))
+              ((cdr add)
+               (ngit-merge-subtree--splice repo ours (reverse (cdr add)) other))
+              (t other)))))))
 
 (provide 'ngit-merge-subtree)
