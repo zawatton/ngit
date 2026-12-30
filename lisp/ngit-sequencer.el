@@ -77,6 +77,13 @@
                (cadr rule)))
           'merge)))))
 
+(defun ngit-rebase-local-changes-p (repo)
+  "Whether the current index or work tree has changes before a new rebase."
+  (let ((head (ngit-resolve-ref repo "HEAD")))
+    (ngit-seq-refresh repo)
+    (or (ngit-wt-changes repo nil t)
+        (and head (ngit-diff-tree-index repo (ngit-seq-tree repo head))))))
+
 (defun ngit-seq-read (repo name)
   (let ((path (ngit--merge-file repo name)))
     (and (file-exists-p path) (ngit--read-file path))))
@@ -1894,7 +1901,7 @@ TODO is the list as it was before LINE was taken from it."
         (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil)
         (apply-context nil)
         (execs nil) (empty nil) (allow-empty-message nil) (keep-empty t)
-        (reapply 'unset) (root nil)
+        (reapply 'unset) (reapply-explicit nil) (root nil)
         (interactive nil) (fork-point nil) (fork-point-explicit nil)
         (used-default-upstream nil) (apply-explicit nil) (apply-option nil)
         (apply-requested nil) (merge-requested nil) (empty-explicit nil)
@@ -1974,8 +1981,8 @@ TODO is the list as it was before LINE was taken from it."
               ((equal arg "--allow-empty-message") (setq allow-empty-message t))
               ((equal arg "--keep-empty") (setq keep-empty t keep-empty-explicit t))
               ((equal arg "--no-keep-empty") (setq keep-empty nil keep-empty-explicit t))
-              ((equal arg "--reapply-cherry-picks") (setq reapply t))
-              ((equal arg "--no-reapply-cherry-picks") (setq reapply nil))
+              ((equal arg "--reapply-cherry-picks") (setq reapply t reapply-explicit t))
+              ((equal arg "--no-reapply-cherry-picks") (setq reapply nil reapply-explicit t))
               ((equal arg "--ignore-whitespace") (setq ignore-space t))
               ((equal arg "--no-ignore-whitespace") (setq ignore-space nil))
               ((equal arg "--apply")
@@ -2047,7 +2054,14 @@ TODO is the list as it was before LINE was taken from it."
     (when (or (and apply-requested merge-requested)
               (and merge-requested apply-option))
       (ngit--die-with 128 "fatal: apply options and merge options cannot be used together"))
-    (when (eq (ngit-rebase-check-backend
+    ;; --keep-base implies reapplying skipped commits, but Git reports a
+    ;; dirty work tree before that implied backend restriction.
+    (unless (and (not control) keep-base (not reapply-explicit)
+                 (not (if (eq autostash 'config)
+                          (ngit-config-bool repo "rebase.autostash" nil)
+                        autostash))
+                 (ngit-rebase-local-changes-p repo))
+      (when (eq (ngit-rebase-check-backend
                apply-backend apply-explicit apply-option
                `((reapply . ,reapply)
                  (rebase-merges-config . ,(and (not rebase-merges-explicit)
@@ -2066,8 +2080,8 @@ TODO is the list as it was before LINE was taken from it."
                  (strategy . ,strategy)
                  (strategy-option . ,xopts)
                  (interactive . ,interactive)))
-              'merge)
-      (setq apply-backend nil))
+                'merge)
+        (setq apply-backend nil)))
     (if control (ngit-rebase-control repo control)
       (when (file-directory-p (ngit--merge-file repo "rebase-merge"))
         (ngit--die
