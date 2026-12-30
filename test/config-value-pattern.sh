@@ -11,9 +11,11 @@ git init -q
 git config --add demo.value alpha
 git config --add demo.value beta
 git config --add demo.empty ''
+git config http.proxy generic
+git config http.https://example.com/a.proxy path-a
 cp -a . "$root/ngit-repo"
 cd "$root/ngit-repo" || exit 1
-for args in '--get demo.value alpha' '--get demo.value beta' '--get demo.value z' '--get demo.value a.*' '--get-all demo.value a.*' '--get demo.empty ^$' '--fixed-value --get demo.value alpha' '--fixed-value --get demo.value a.*' '--fixed-value --get-all demo.value alpha' '--get-regexp demo.value' '--get-regexp demo.value alpha' '--get-regexp demo.value z' '--fixed-value --get-regexp demo.value alpha' '--get-regexp [' '--get-regexp'; do
+for args in '--get demo.value alpha' '--get demo.value beta' '--get demo.value z' '--get demo.value a.*' '--get-all demo.value a.*' '--get demo.empty ^$' '--fixed-value --get demo.value alpha' '--fixed-value --get demo.value a.*' '--fixed-value --get-all demo.value alpha' '--get-regexp demo.value' '--get-regexp demo.value alpha' '--get-regexp demo.value z' '--fixed-value --get-regexp demo.value alpha' '--get-regexp [' '--get-regexp' '--get-urlmatch http.proxy https://example.com/a/b' '--get-urlmatch http.proxy https://example.com/abc' '--get-urlmatch http.missing https://example.com/a' '--get-urlmatch http.proxy nope' '--get-urlmatch' '--fixed-value --get-urlmatch http.proxy https://example.com/'; do
   set +e
   git config $args >"$root/git.out" 2>"$root/git.err"; gs=$?
   "$ngit" config $args >"$root/ngit.out" 2>"$root/ngit.err"; ns=$?
@@ -25,4 +27,4 @@ for args in '--get demo.value alpha' '--get demo.value beta' '--get demo.value z
     exit 1
   fi
 done
-printf 'PASS config value patterns and get-regexp: 15 cases\n'
+printf 'PASS config value patterns, get-regexp, and get-urlmatch: 21 cases\n'

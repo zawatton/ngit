@@ -234,6 +234,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--all") (setq all t))
               ((string= arg "--get") (setq action 'get))
               ((string= arg "--get-regexp") (setq action 'get-regexp))
+              ((string= arg "--get-urlmatch") (setq action 'get-urlmatch))
               ((member arg '("--list" "-l")) (setq action 'list))
               ((string= arg "--unset") (setq action 'unset))
               ((string= arg "--add") (setq action 'add))
@@ -326,6 +327,17 @@ was set, including an unset miss and a single-value write over duplicates."
                  (ngit--emit (car entry)
                              (if (eq (cdr entry) t) "\n" (concat " " value "\n")))))))
          (if matched 0 1)))
+      ('get-urlmatch
+       (unless (= (length rest) 2)
+         (ngit--die-with 129 "error: wrong number of arguments, should be 2"))
+       (when fixed-value
+         (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
+       (require 'ngit-config-urlmatch)
+       (let* ((entries (ngit-config-cmd--entries repo file includes explicit-file))
+              (entry (ngit-config-urlmatch--lookup entries (car rest) (cadr rest))))
+         (if (null entry) 1
+           (ngit--emit (if (eq (cdr entry) t) "" (cdr entry)) "\n")
+           0)))
       (_
        (let ((file (or file (ngit-config-cmd--local-file repo))))
          (pcase action

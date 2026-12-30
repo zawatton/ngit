@@ -27,6 +27,10 @@ def one_seed(seed, ngit, base, keep, cases):
     key = rng.choice(["demo.value", "demo.other", "demo.utf8"])
     for value in values:
         run(["git", "-C", gitrepo, "config", "--add", key, value], top)
+    for scoped, value in [("http.proxy", "generic"),
+                          ("http.https://example.com/a.proxy", "path-a"),
+                          ("http.https://example.com:8443.proxy", "port")]:
+        run(["git", "-C", gitrepo, "config", scoped, value], top)
     shutil.copytree(os.path.join(gitrepo, ".git"), os.path.join(ngitrepo, ".git"))
     options = []
     for value in values + ["missing"]:
@@ -35,24 +39,29 @@ def one_seed(seed, ngit, base, keep, cases):
     for case in range(cases):
         pattern = rng.choice(options)
         args = ["config"]
-        if rng.random() < 0.5:
+        action = rng.choice(["--get", "--get-all", "--get-regexp", "--get-urlmatch"])
+        if action != "--get-urlmatch" and rng.random() < 0.5:
             args.append("--fixed-value")
-        action = rng.choice(["--get", "--get-all", "--get-regexp"])
-        if action == "--get-regexp":
-            args.append(action)
-            key_arg = rng.choice(["demo", ".*", "^" + key + "$", "^nosuch$", "["])
-        elif rng.random() < 0.5:
-            args.append("--get-all")
-            key_arg = key
+        if action == "--get-urlmatch":
+            args += [action, rng.choice(["http.proxy", "http.missing"]),
+                     rng.choice(["https://example.com/a/b", "https://example.com/x",
+                                 "https://example.com:8443/a", "http://example.com/a", "nope"])]
         else:
-            args.append(action)
-            key_arg = key
-        if rng.random() < 0.03:
-            pattern = "["
-        if action == "--get-regexp" and rng.random() < 0.3:
-            args.append(key_arg)
-        else:
-            args += [key_arg, pattern]
+            if action == "--get-regexp":
+                args.append(action)
+                key_arg = rng.choice(["demo", ".*", "^" + key + "$", "^nosuch$", "["])
+            elif action == "--get-all":
+                args.append(action)
+                key_arg = key
+            else:
+                args.append(action)
+                key_arg = key
+            if rng.random() < 0.03:
+                pattern = "["
+            if action == "--get-regexp" and rng.random() < 0.3:
+                args.append(key_arg)
+            else:
+                args += [key_arg, pattern]
         want = run(["git"] + args, gitrepo)
         got = run([ngit] + args, ngitrepo)
         if want != got:
