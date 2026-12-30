@@ -41,17 +41,17 @@
                         (ngit-merge-index--stage-mode ours)
                         (ngit-merge-index--stage-mode theirs)))))
     (when (and (not (equal status 0)) (not keep-going))
-      (ngit-merge-index--failed quiet))
+      (ngit-merge-index--failed quiet 1))
     (equal status 0)))
 
-(defun ngit-merge-index--failed (quiet)
+(defun ngit-merge-index--failed (quiet failures)
   (if quiet
-      (ngit--die-with 1 "")
+      (ngit--die-with failures "")
     (ngit--die-with 128 "fatal: merge program failed")))
 
 (defun ngit-cmd-merge-index (repo args)
   "Run a merge program for each selected unmerged index path."
-  (let (keep-going quiet literal groups failed)
+  (let ((failures 0) keep-going quiet literal groups)
     (while (member (car args) '("-o" "-q"))
       (if (equal (pop args) "-o") (setq keep-going t) (setq quiet t)))
     (let ((program (pop args)))
@@ -75,7 +75,7 @@
            ((and (not literal) (equal arg "-a"))
             (dolist (group groups)
               (unless (ngit-merge-index--try repo program (car group) (cdr group) quiet keep-going)
-                (setq failed t))))
+                (setq failures (1+ failures)))))
            (t
             (let* ((path (ngit-refname-bytes arg))
                    (stages (gethash path by-path)))
@@ -83,8 +83,8 @@
                 (ngit--die-with 128 "fatal: git merge-index: %s not in the cache" arg))
               (when (> (ngit-index-stage-mask stages) 0)
                 (unless (ngit-merge-index--try repo program path stages quiet keep-going)
-                  (setq failed t)))))))
-        (when failed (ngit-merge-index--failed quiet))))
+                  (setq failures (1+ failures))))))))
+        (when (> failures 0) (ngit-merge-index--failed quiet failures))))
     0))
 
 (provide 'ngit-merge-index)
