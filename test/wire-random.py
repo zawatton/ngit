@@ -226,6 +226,29 @@ def remote_helper_case(seed, ngit, git, home):
     return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
 
 
+def fetch_pack_progress_case(root, branch, tag, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    flags = rng.choice([[], [], ["--no-progress"], ["--quiet"]])
+    config = ["-c", "protocol.version=" + rng.choice(["0", "1", "2"])]
+    url = "file://" + os.path.join(root, rng.choice(["work", "repo.git"]))
+    requested = rng.choice([None, "refs/heads/" + branch, "refs/tags/" + tag])
+    if requested is None:
+        flags.append("--all")
+    args = [*config, "fetch-pack", *flags, url, *([requested] if requested else [])]
+    outcomes = []
+    for binary, target in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        path = os.path.join(root, target)
+        result = run([binary, *args], env, cwd=path)
+        inventory = run([git, "cat-file", "--batch-all-objects", "--batch-check"], env, cwd=path)
+        inventory.check_returncode()
+        outcomes.append((result.returncode, result.stdout, result.stderr,
+                         inventory.stdout, directory_snapshot(path)))
+    expected, actual = outcomes
+    return (expected == actual, f"progress options={config + flags!r} requested={requested!r} "
+            f"Git={expected[:3]!r} ngit={actual[:3]!r} objects_equal={expected[3] == actual[3]}",
+            "fetch-pack-progress")
+
+
 def rejected_push_pack_case(root, branch, tag, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     mode = rng.choice(["fetch-first", "non-fast-forward", "lease", "rejected-only",
@@ -634,6 +657,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 53 == 0:
+            return fetch_pack_progress_case(root, branch, tag, rng, ngit, git, home)
         if seed % 47 == 0:
             return rejected_push_pack_case(root, branch, tag, rng, ngit, git, home)
         if seed % 41 == 0:
