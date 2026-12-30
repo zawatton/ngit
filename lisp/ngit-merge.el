@@ -779,7 +779,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
          (t
           (when (and (cdr strategies) (not quiet))
             (ngit--emit "Trying merge strategy " strategy "...\n"))
-          (when (and (equal strategy "recursive") (>= verbosity 5))
+          (when (and (member strategy '("recursive" "subtree")) (>= verbosity 5))
             (ngit-merge--recursive-verbose repo head name bases))
           (ngit-ident repo "COMMITTER")
           (unless no-commit (ngit-ident repo "AUTHOR"))
@@ -813,7 +813,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                          (member strategy '("recursive" "subtree"))))
                                     (ngit-merge-renormalize
                                      (ngit-config-bool repo "merge.renormalize" nil))
-                                    (ngit-merge-verbosity verbosity))
+                                    (ngit-merge-verbosity verbosity)
+                                    (ngit-merge-skip-conflict-tree
+                                     (equal strategy "subtree")))
                                 (let ((merge-body (lambda ()
                                                     (ngit-merge-trees
                                                      repo base ours theirs "HEAD"

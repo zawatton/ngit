@@ -20,6 +20,8 @@
 (defvar ngit-merge-marker-extra 0)
 (defvar ngit-merge-in-memory nil
   "Whether to merge using trees without consulting the index.")
+(defvar ngit-merge-skip-conflict-tree nil
+  "When non-nil, avoid materializing an unused conflicted merge tree.")
 (defvar ngit-merge-favor nil
   "Side favored when content conflicts are resolved.")
 (defvar ngit-merge-unique-worktree-root nil
@@ -350,7 +352,10 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                            (append messages (aref rec 6)))))))
     (setq entries (vconcat (sort entries #'ngit--entry-less))
           worktree (vconcat (sort worktree #'ngit--entry-less)))
-    (let* ((root (ngit-ct-new)) (tree (ngit-ct-update repo root worktree)))
+    (let* ((root (ngit-ct-new))
+           (tree (unless (and ngit-merge-skip-conflict-tree
+                              (or conflicts directory-conflict))
+                   (ngit-ct-update repo root worktree))))
       (list :entries entries :worktree worktree :conflicts (nreverse conflicts)
             :conflicted (and (or conflicts directory-conflict) t)
             :messages messages :path-messages (nreverse path-messages)
