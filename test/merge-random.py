@@ -143,6 +143,14 @@ def compare(ngit, template, root, seed, case, rng):
     home = os.path.join(root, "home-%d" % case)
     os.mkdir(home)
     env = dict(ENV, HOME=home)
+    if rng.random() < 0.035:
+        bases = rng.choice([["HEAD^", "HEAD"], ["HEAD", "side"],
+                            ["side", "HEAD"], ["HEAD^", "HEAD^"]])
+        args = ["merge-resolve", *bases, "--", "HEAD", "side"]
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("resolve with multiple bases", args, expected, actual,
+                              gitrepo, ngitrepo)
     if rng.random() < 0.06:
         directory = rng.choice(["patch-dir", "patch dir", "patch-é/deep"])
         path = directory + "/" + rng.choice(["f", "space name", "é"])
