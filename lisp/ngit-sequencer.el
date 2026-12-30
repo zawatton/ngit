@@ -1612,6 +1612,8 @@ TODO is the list as it was before LINE was taken from it."
       (ngit--die "fatal: options '--keep-base' and '--onto' cannot be used together"))
     (when (and keep-base root)
       (ngit--die "fatal: options '--keep-base' and '--root' cannot be used together"))
+    (when (file-exists-p (ngit--merge-file repo "rebase-apply/applying"))
+      (ngit--die "fatal: It looks like 'git am' is in progress. Cannot rebase."))
     (if control (ngit-rebase-control repo control)
       (when (file-directory-p (ngit--merge-file repo "rebase-merge"))
         (ngit--die
