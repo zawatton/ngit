@@ -89,9 +89,24 @@
 
 (defvar ngit-neg--trace-complete nil)
 
+(defvar ngit-neg--algorithm nil
+  "Negotiation algorithm chosen by the calling command, if already read.")
+
+(defun ngit-neg-algorithm (repo)
+  "Return the fetch negotiator selected in REPO's configuration."
+  (let* ((value (ngit-config-get repo "fetch.negotiationAlgorithm"))
+         (name (and value (downcase value))))
+    (cond ((or (null value) (equal name "default"))
+           (if (ngit-config-bool repo "feature.experimental" nil) 'skipping 'consecutive))
+          ((equal name "consecutive") 'consecutive)
+          ((equal name "skipping") 'skipping)
+          ((equal name "noop") 'noop)
+          (t (ngit--die "fatal: unknown fetch negotiation algorithm '%s'" value)))))
+
 (defun ngit-neg-init (repo refs &optional selected-tips)
   "Mark complete local history and advertised common refs, then seed tips."
   (let ((state (vector repo (ngit--pq-new t) 0))
+        (algorithm (or ngit-neg--algorithm (ngit-neg-algorithm repo)))
         (complete (ngit--pq-new t))
         (tips (if selected-tips (append selected-tips nil) (ngit-list-refs repo)))
         (cutoff 0) c)
@@ -115,14 +130,15 @@
           (ngit-parse-commit-object repo p)
           (ngit--set p ngit-neg--complete)
           (ngit--pq-put complete p))))
-    (dolist (ref refs)
-      (setq c (ngit-neg--peel repo (nth 1 ref)))
-      (when (and c (ngit--has c ngit-neg--complete) (not (ngit--has c ngit-neg--seen)))
-        (ngit-neg--push state c (logior ngit-neg--advertised ngit-neg--seen))
-        (ngit-neg--mark-common state c t t)))
-    (dolist (ref tips)
-      (setq c (ngit-neg--peel repo (nth 1 ref)))
-      (when c (ngit-neg--push state c ngit-neg--seen)))
+    (unless (eq algorithm 'noop)
+      (dolist (ref refs)
+        (setq c (ngit-neg--peel repo (nth 1 ref)))
+        (when (and c (ngit--has c ngit-neg--complete) (not (ngit--has c ngit-neg--seen)))
+          (ngit-neg--push state c (logior ngit-neg--advertised ngit-neg--seen))
+          (ngit-neg--mark-common state c t t)))
+      (dolist (ref tips)
+        (setq c (ngit-neg--peel repo (nth 1 ref)))
+        (when c (ngit-neg--push state c ngit-neg--seen))))
     state))
 
 (defun ngit-neg-complete-p (oid)

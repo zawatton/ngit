@@ -140,7 +140,7 @@
 
 (defun ngit-upload--fetch (conn repo refs args ref-in-want sideband-all allow-filter)
   (let ((server (ngit-upload-shallow--server repo))
-        wants haves wanted done ofs band tags filter shallow (progress t))
+        wants haves wanted have-request done ofs band tags filter shallow (progress t))
     (dolist (arg args)
       (cond ((string-prefix-p "want " arg)
              ;; Protocol v2 serves any object it has; lazy fetches rely on it.
@@ -155,6 +155,7 @@
                (push oid wants)
                (push (cons name oid) wanted)))
             ((string-prefix-p "have " arg)
+             (setq have-request t)
              (let ((oid (ngit-upload--oid (substring arg 5))))
                (when (ngit-upload--have repo oid) (push oid haves))))
             ((or (string-prefix-p "shallow " arg) (string-prefix-p "deepen" arg))
@@ -168,7 +169,7 @@
             ((equal arg "no-progress") (setq progress nil))
             ((member arg '("thin-pack" "wait-for-done")))
             (t (error "%s" (format "fatal: unsupported fetch argument '%s'" arg)))))
-    (if done
+    (if (or done (not (or wants have-request)))
         (let ((plan (when (or shallow server)
                       (ngit-upload-shallow--plan repo wants shallow server refs))))
           (when wanted

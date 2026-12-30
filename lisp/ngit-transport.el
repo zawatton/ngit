@@ -2379,7 +2379,8 @@ A tag that is only the source of a refspec is still followed, as in git."
 
 (defun ngit-cmd-fetch (repo args)
   (when (equal args '("-h")) (ngit--option-help "fetch"))
-  (let ((ngit-tr--action
+  (let ((ngit-neg--algorithm (ngit-neg-algorithm repo))
+        (ngit-tr--action
          (if (equal ngit-tr--action "fetch")
              (or (getenv "GIT_REFLOG_ACTION")
                  (let ((entered (or ngit-cli--unexpanded-option-args args)))
@@ -2645,7 +2646,8 @@ A tag that is only the source of a refspec is still followed, as in git."
             status)))))))
 
 (defun ngit-tr--negotiate-commits (repo url tips)
-  (let* ((ngit-tr--negotiate-only t)
+  (let* ((ngit-neg--algorithm (or ngit-neg--algorithm (ngit-neg-algorithm repo)))
+         (ngit-tr--negotiate-only t)
          (conn (ngit-tr--open-upload repo url)))
     (unwind-protect
         (let ((adv (ngit-tr--advertise conn)))

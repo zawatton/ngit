@@ -146,6 +146,7 @@
 (defun ngit-cmd-fetch-pack (repo args)
   "Fetch objects and print requested refs using the options in ARGS."
   (let (remote refs all stdin no-progress keep diagnostic
+        (ngit-neg--algorithm (ngit-neg-algorithm repo))
         (ngit-tr--fetch-pack-rpc nil)
         (ngit-tr--agent (or (getenv "GIT_USER_AGENT") ngit-tr--agent))
         (ngit-fetch-pack--quiet nil)
