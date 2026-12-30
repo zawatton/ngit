@@ -55,9 +55,12 @@
            (signal (car err) (cdr err)))))
       conn)))
 
+(defun ngit-remote-ext--warn-bad-command ()
+  (ngit-native-write-stderr "Bad command"))
+
 (defun ngit-remote-ext--bad-command (_command)
   "Report a rejected remote-ext control command."
-  (ngit-native-write-stderr "Bad command")
+  (ngit-remote-ext--warn-bad-command)
   (ngit--die-with 1 ""))
 
 (defun ngit-cmd-remote-ext (_repo args)

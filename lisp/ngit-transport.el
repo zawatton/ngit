@@ -2579,6 +2579,8 @@ A tag that is only the source of a refspec is still followed, as in git."
             "warning: push negotiation failed; proceeding anyway with push\n")
            nil))))))
 
+(declare-function ngit-remote-ext--warn-bad-command "ngit-remote-ext" ())
+
 (defun ngit-tr--fetch-one
     (repo remote specs prune prune-tags tags no-tags quiet force append verbose
           dry-run porcelain upstream no-write refmap atomic update-head-ok progress prefetch
@@ -2941,6 +2943,11 @@ A tag that is only the source of a refspec is still followed, as in git."
              (apply #'concat (mapcar #'cdr
                                      (append (seq-filter #'car fetch-head)
                                              (seq-remove #'car fetch-head)))) nil append))
+            ;; A tag backfill with every object already present disconnects
+            ;; the second helper before it has entered its transport mode.
+            (when (and backfill (not missing-tags) (not failed) (string-prefix-p "ext::" url))
+              (require 'ngit-remote-ext)
+              (ngit-remote-ext--warn-bad-command))
             (if failed 1 0))
         (when conn
           (ngit-tr--finish-write conn)
