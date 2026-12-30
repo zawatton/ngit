@@ -221,7 +221,7 @@ def make_repo(path, rng, env, mode):
             assert git(["commit", "-qm", "c%d" % commit], path, env)[0] == 0
 
 
-def compare_apply_controls(root, ngit, env, rng, action):
+def compare_apply_controls(root, ngit, env, rng, action, verbose):
     source = os.path.join(root, "source")
     os.mkdir(source)
 
@@ -277,6 +277,8 @@ def compare_apply_controls(root, ngit, env, rng, action):
         return bool(differences)
 
     options = ["-C0", "--committer-date-is-author-date"] if context else []
+    if verbose:
+        options += ["--verbose"]
     failed = compare(["rebase", "--apply", "--autostash", *options, "main"])
     failed |= compare(["status", "--long"])
     failed |= compare(["rebase", "--show-current-patch"])
@@ -340,7 +342,8 @@ def main():
             if cases % 32 == 31:
                 actions = ("continue", "skip", "abort", "quit", "context")
                 action = actions[cases // 32 % len(actions)]
-                failed = compare_apply_controls(root, ngit, env, rng, action)
+                verbose = cases // 32 % 2 == 0
+                failed = compare_apply_controls(root, ngit, env, rng, action, verbose)
                 if failed:
                     differences += 1
                     print("seed %d case %d: apply %s%s" %
