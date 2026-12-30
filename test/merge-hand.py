@@ -66,6 +66,21 @@ def fixture(root, name):
     git(repo, "add", "--all")
     git(repo, "commit", "-qm", "ancestor")
     git(repo, "branch", "base")
+    if name == "two-source-renames":
+        write(repo, "first", b"first source\n")
+        write(repo, "second", b"second source\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "sources")
+        git(repo, "switch", "-qc", "side")
+        git(repo, "rm", "-q", "first")
+        git(repo, "mv", "second", "shared")
+        git(repo, "commit", "-qm", "remove first and move second")
+        git(repo, "switch", "-q", "main")
+        git(repo, "mv", "first", "shared")
+        git(repo, "rm", "-q", "second")
+        git(repo, "commit", "-qm", "move first and remove second")
+        return repo
+
     if name == "one-sided-renames":
         for i in range(3):
             write(repo, f"old-{i}", b"initial line\n" * 8 + str(i).encode() + b"\n")
@@ -546,6 +561,8 @@ def cases():
                ("-c", "advice.resolveConflict=false", "merge", "HEAD", "HEAD"))
     yield Case("merge-refuse-dirty-delete", "dirty-delete",
                ("merge", "-s", "recursive", "delete"))
+    yield Case("two-renames-share-destination", "two-source-renames",
+               ("merge", "--no-edit", "side"))
     yield Case("am-fallback-then-rename", "am-fallback-cwd", ("am", "-3"),
                subdirectory="original", stdin=b"@patch:side@")
     yield Case("am-record-resolve-undo", "am-resolve-undo",
