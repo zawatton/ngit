@@ -407,7 +407,9 @@ Partial clone and fetch support object filters. Smart HTTP(S) supports
 packfile URIs, and clone accepts local and HTTP(S) bundle URIs and bundle
 lists. Fetch can run remote and submodule fetches in parallel. In a partial
 clone, =repack -a= combines promisor packs separately and ordinary repack
-packs locally reachable loose objects.
+packs locally reachable loose objects. Legacy upload-pack uses single
+acknowledgments, so its protocol v0 and v1 capability lists and verbose
+diagnostics can differ from Git's.
 
 Pack generation can choose different deltas and object order from Git.
 Pack names and progress statistics reflect the encoded pack. Commands

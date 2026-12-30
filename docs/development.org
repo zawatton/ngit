@@ -868,6 +868,10 @@ filenames and pack encodings may differ.
 
 * Tests
 
+The wire comparisons use fresh repositories and a reference Git on PATH.
+Use a child subreaper in containers whose init leaves orphaned test
+processes.
+
 #+begin_src sh
 sh test/compare.sh SUITE   # basic rev cat all-objects deltas worktree ls-tree log
                            # index attr-config diff status status-long
