@@ -122,6 +122,8 @@
 (defun ngit-cmd-fetch-pack (repo args)
   "Fetch objects and print requested refs using the options in ARGS."
   (let (remote refs all stdin no-progress keep diagnostic
+        (ngit-tr--fetch-pack-rpc nil)
+        (ngit-tr--agent (or (getenv "GIT_USER_AGENT") ngit-tr--agent))
         (ngit-fetch-pack--quiet nil)
         (ngit-fetch-pack--check-connected nil)
         (ngit-fetch-pack--connectivity-ok nil)
@@ -147,6 +149,7 @@
          ((member arg '("-h" "--help")) (ngit-fetch-pack--usage))
          ((equal arg "--all") (setq all t))
          ((equal arg "--stdin") (setq stdin t))
+         ((equal arg "--stateless-rpc") (setq ngit-tr--fetch-pack-rpc t))
          ((equal arg "--diag-url") (setq diagnostic t))
          ((member arg '("-q" "--quiet")) (setq ngit-fetch-pack--quiet t))
          ((equal arg "-v") (setq ngit-tr--transport-verbose t))
@@ -177,20 +180,21 @@
          ((string-prefix-p "-" arg) (ngit-fetch-pack--usage))
          (t (setq remote arg)))))
     (unless remote (ngit-fetch-pack--usage))
-    (if diagnostic
+    (if (and diagnostic (not ngit-tr--fetch-pack-rpc))
         (ngit-fetch-pack--diag-url remote)
       (when keep (setq ngit-tr--keep-received-pack (ngit-tr--pack-keep-message)))
-      (setq refs (mapcar #'ngit-refname-bytes
-                         (append args
-                                 (when stdin
-                                   (ngit-tr--stdin-ref-lines))))
-            ngit-tr--server-options (nreverse ngit-tr--server-options)
-            ngit-tr--fetch-progress (if no-progress 'no t)
-            ngit-tr--upload-program
-            (or ngit-tr--upload-program
-                (ngit-config-get repo (concat "remote." remote ".uploadpack"))))
-      (let* ((url (ngit-tr--url repo remote))
-             (conn (ngit-tr--open-upload repo url)))
+      (let* ((rpc (and ngit-tr--fetch-pack-rpc (vector 'ngit-transport 0 1 0 nil nil nil nil nil nil)))
+             (names (when stdin (if rpc (ngit-tr--lines rpc) (ngit-tr--stdin-ref-lines))))
+             (url (unless rpc (ngit-tr--url repo remote)))
+             (conn (or rpc
+                       (let ((ngit-tr--upload-program
+                              (or ngit-tr--upload-program
+                                  (ngit-config-get repo (concat "remote." remote ".uploadpack")))))
+                         (ngit-tr--open-upload repo url)))))
+        (setq refs (mapcar #'ngit-refname-bytes (append args names))
+              ngit-tr--server-options (nreverse ngit-tr--server-options)
+              ngit-tr--fetch-progress (if no-progress 'no t))
+        (when rpc (aset rpc 9 t))
         (unwind-protect
             (let* ((adv (ngit-tr--advertise conn))
                    (available (seq-filter (lambda (ref) (nth 1 ref)) (car adv)))
@@ -216,9 +220,11 @@
                  (t (push (cons name t) missing))))
               (setq selected (append selected (nreverse requested-oids)))
               (ngit-tr--receive repo conn adv (mapcar #'cadr selected))
-              (when ngit-tr--kept-pack
-                (ngit--emit "keep\t" ngit-tr--kept-pack "\n"))
-              (when ngit-fetch-pack--connectivity-ok (ngit--emit "connectivity-ok\n"))
+              (when (and rpc (/= (nth 2 adv) 2)) (ngit-transport-write conn "0000"))
+              (unless (and rpc (= (nth 2 adv) 2))
+                (when ngit-tr--kept-pack
+                  (ngit--emit "keep\t" ngit-tr--kept-pack "\n"))
+                (when ngit-fetch-pack--connectivity-ok (ngit--emit "connectivity-ok\n")))
               (dolist (failure (nreverse missing))
                 (ngit-native-write-stderr
                  (if (cdr failure)
@@ -226,11 +232,13 @@
                              (downcase (car failure)))
                    (format "error: no such remote ref %s\n"
                            (replace-regexp-in-string "[\x01-\x08\x0b-\x1f\x7f]" "?" (car failure))))))
-              (dolist (ref selected)
-                (ngit--emit (nth 1 ref) " " (car ref) "\n"))
+              (unless rpc
+                (dolist (ref selected)
+                  (ngit--emit (nth 1 ref) " " (car ref) "\n")))
               (if (and selected (null missing)) 0 1))
-          (ngit-tr--finish-write conn)
-          (ngit-tr--close conn))))))
+          (unless rpc
+            (ngit-tr--finish-write conn)
+            (ngit-tr--close conn)))))))
 
 (provide 'ngit-fetch-pack)
 ;;; ngit-fetch-pack.el ends here

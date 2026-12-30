@@ -121,6 +121,7 @@
 (defvar ngit-tr--include-tag nil)
 (defvar ngit-tr--clone nil)
 (defvar ngit-tr--fetch-progress nil)
+(defvar ngit-tr--fetch-pack-rpc nil)
 (defvar ngit-tr--thin-pack t)
 (defvar ngit-tr--keep-received-pack nil)
 (defvar ngit-tr--uri-protocols nil)
@@ -225,7 +226,7 @@
       (setq ngit-tr--depth (string-to-number value)
             ngit-tr--depth-relative (equal option "--deepen"))))
     args))
-(defconst ngit-tr--agent "git/ngit")
+(defvar ngit-tr--agent "git/ngit")
 (defvar ngit-tr--pull-rebase-mode nil
   "Special pull mode whose ancestry must be checked before publishing fetch.")
 
@@ -244,39 +245,41 @@ With STRIP-CR, strip the CR in CRLF line endings."
   (let ((bytes (if (multibyte-string-p text) (encode-coding-string text 'utf-8) text)))
     (concat (format "%04x" (+ 4 (length bytes))) bytes)))
 
-(defun ngit-tr--read (conn &optional pack-fd)
-  "Read one packet, returning a payload, flush, delim or response-end."
+(defun ngit-tr--read (conn &optional pack-fd allow-eof)
+  "Read one packet, returning a payload, flush, delim or response-end.
+With ALLOW-EOF, return nil for EOF immediately before a header."
   (let ((header (ngit-transport-read conn 4)))
     (when (and (> (length conn) 9) (eq (aref conn 9) t))
       (aset conn 9 (if header nil 'failed))
       (unless header (ngit-tr--connection-failed)))
-    (unless header
+    (unless (or header allow-eof)
       (ngit--die "fatal: the remote end hung up unexpectedly"))
-    (unless (and (= (length header) 4) (ngit-hex-p header 4))
-      (ngit--die "fatal: protocol error: bad line length character: %.4s" header))
-    (let ((n (string-to-number header 16)))
-      (cond ((= n 0) 'flush) ((= n 1) 'delim) ((= n 2) 'response-end)
-            ((or (< n 4) (> n 65520)) (ngit--die "fatal: protocol error: bad packet length %d" n))
-            (t (let ((line
-                      (if (and pack-fd (> n 4))
-                          (let ((channel (ngit-transport-read conn 1)))
-                            (unless channel (ngit--die "fatal: early EOF"))
-                            (if (= (aref channel 0) 1)
-                                (progn (ngit-transport-copy conn pack-fd (- n 5)) 'pack-data)
-                              (concat channel (or (ngit-transport-read conn (- n 5))
-                                                  (ngit--die "fatal: early EOF")))))
-                        (ngit-transport-read conn (- n 4)))))
-                 (unless line (ngit--die "fatal: early EOF"))
-                 (when (and (stringp line) (string-prefix-p "ERR " line))
-                   (let ((message (string-trim-right (substring line 4))))
-                     (if (string-prefix-p "fatal: git upload-pack:" message)
-                         (progn
-                           (ngit-tr--close conn)
-                           (ngit-native-write-stderr
-                            "fatal: the remote end hung up unexpectedly\n")
-                           (ngit--die ""))
-                       (ngit--die "fatal: remote error: %s" message))))
-                 line))))))
+    (when header
+      (unless (and (= (length header) 4) (ngit-hex-p header 4))
+        (ngit--die "fatal: protocol error: bad line length character: %.4s" header))
+      (let ((n (string-to-number header 16)))
+        (cond ((= n 0) 'flush) ((= n 1) 'delim) ((= n 2) 'response-end)
+              ((or (< n 4) (> n 65520)) (ngit--die "fatal: protocol error: bad packet length %d" n))
+              (t (let ((line
+                        (if (and pack-fd (> n 4))
+                            (let ((channel (ngit-transport-read conn 1)))
+                              (unless channel (ngit--die "fatal: early EOF"))
+                              (if (= (aref channel 0) 1)
+                                  (progn (ngit-transport-copy conn pack-fd (- n 5)) 'pack-data)
+                                (concat channel (or (ngit-transport-read conn (- n 5))
+                                                    (ngit--die "fatal: early EOF")))))
+                          (ngit-transport-read conn (- n 4)))))
+                   (unless line (ngit--die "fatal: early EOF"))
+                   (when (and (stringp line) (string-prefix-p "ERR " line))
+                     (let ((message (string-trim-right (substring line 4))))
+                       (if (string-prefix-p "fatal: git upload-pack:" message)
+                           (progn
+                             (ngit-tr--close conn)
+                             (ngit-native-write-stderr
+                              "fatal: the remote end hung up unexpectedly\n")
+                             (ngit--die ""))
+                         (ngit--die "fatal: remote error: %s" message))))
+                   line)))))))
 
 (defun ngit-tr--chomp (packet)
   "Strip one trailing LF from a text PACKET, preserving control packets."
@@ -539,7 +542,8 @@ then lets a repository of another format go on."
                           (mapconcat (lambda (prefix) (ngit-tr--pkt (concat "ref-prefix " prefix "\n")))
                                      prefixes "") "0000"))
             (let ((hexsz (if (equal offer "sha256") 64 40)) packet)
-              (while (stringp (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
+              (while (stringp (setq packet (ngit-tr--chomp
+                                           (ngit-tr--read conn nil ngit-tr--fetch-pack-rpc))))
                 (let* ((fields (split-string packet " " nil))
                        (oid (pop fields)) (name (pop fields)) sym peeled)
                   (unless (and name (or (equal oid "unborn") (ngit-hex-p oid hexsz)))
@@ -555,6 +559,9 @@ then lets a repository of another format go on."
                                 sym (and peeled (downcase peeled))) refs))))
               (unless (eq packet 'flush)
                 (ngit--die "fatal: expected flush after ref listing"))
+              (when (and ngit-tr--fetch-pack-rpc
+                         (not (eq (ngit-tr--read conn nil t) 'response-end)))
+                (ngit--die "fatal: expected response end packet after ref listing"))
               (when (and (fboundp 'ngit-http-p) (ngit-http-p conn))
                 (ngit-http-response-end conn 'ls-refs)))
             (when (and (not adopt) (seq-some #'cadr refs))
@@ -962,6 +969,7 @@ then lets a repository of another format go on."
          (multi (cond ((member "multi_ack_detailed" caps) 2)
                       ((member "multi_ack" caps) 1) (t 0)))
          (no-done (and stateless (= multi 2) (member "no-done" caps)))
+         (send (if ngit-tr--fetch-pack-rpc #'ngit-tr--rpc-write #'ngit-transport-write))
          (count 0) (flushes 0) (flush-at ngit-neg--initial-flush)
          (in-vain 0) got-continue got-ready got-ack
          (replay (if stateless header ""))
@@ -978,7 +986,8 @@ then lets a repository of another format go on."
         (setq request (concat request (ngit-tr--pkt (concat "have " oid "\n")))
               count (1+ count) in-vain (1+ in-vain))
         (when (>= count flush-at)
-          (ngit-transport-write conn (concat request "0000"))
+          (funcall send conn (concat request "0000"))
+          (when ngit-tr--fetch-pack-rpc (ngit-transport-write conn "0000"))
           (setq request replay flushes (1+ flushes)
                 flush-at (ngit-neg-next-flush stateless count))
           ;; Keep one window in flight on stateful pipes.
@@ -1001,7 +1010,8 @@ then lets a repository of another format go on."
             (when (or got-ready (and got-continue (> in-vain ngit-neg--max-in-vain)))
               (throw 'negotiated t)))))))
     (unless (and got-ready no-done)
-      (ngit-transport-write conn (concat request (ngit-tr--pkt "done\n"))))
+      (funcall send conn (concat request (ngit-tr--pkt "done\n")))
+      (when ngit-tr--fetch-pack-rpc (ngit-transport-write conn "0000")))
     (unless got-ack (setq multi 0 flushes (1+ flushes)))
     (catch 'acked
       (while (or (> flushes 0) (> multi 0))
@@ -1117,7 +1127,7 @@ then lets a repository of another format go on."
          (ngit-tr--shallow-oids (copy-sequence before))
          (seen (make-hash-table :test 'equal)) needed)
     (dolist (oid wants)
-      (when (and state oid (or ngit-tr--clone (not (gethash oid seen)))
+      (when (and state oid (or ngit-tr--clone ngit-tr--fetch-pack-rpc (not (gethash oid seen)))
                  (or ngit-tr--refetch
                      (ngit-tr--deepening-p) (not (ngit-neg-complete-p oid))))
         (puthash oid t seen) (push oid needed)))
@@ -1128,7 +1138,8 @@ then lets a repository of another format go on."
             (ngit-transport-write conn "0000"))
           (when check (funcall check repo)))
       (let* ((v2 (= (nth 2 adv) 2))
-             (stateless (and (fboundp 'ngit-http-p) (ngit-http-p conn)))
+             (http (and (fboundp 'ngit-http-p) (ngit-http-p conn)))
+             (stateless (or http (and (not v2) ngit-tr--fetch-pack-rpc)))
              (progress (if ngit-tr--fetch-progress (eq ngit-tr--fetch-progress t)
                          (ngit-transport-tty-p)))
              (uri-config
@@ -1165,7 +1176,11 @@ then lets a repository of another format go on."
                           ((= channel 3) (ngit--die "fatal: %s" (substring packet 1)))
                           (t (ngit--die "fatal: protocol error in pack stream")))))))
               (unless (string-empty-p progress-tail) (ngit-tr--display-remote-output progress-tail))
-              (when (and v2 stateless) (ngit-http-response-end conn 'fetch))
+              (when v2
+                (cond (http (ngit-http-response-end conn 'fetch))
+                      (ngit-tr--fetch-pack-rpc
+                       (unless (eq (ngit-tr--read conn nil t) 'response-end)
+                         (ngit--die "fatal: expected response end packet after packfile")))))
               (ngit-native-fd-close fd) (setq fd nil)
               (if uris
                   (let ((ngit-tr--keep-received-pack (ngit-tr--pack-keep-message)))
@@ -3173,7 +3188,7 @@ A tag that is only the source of a refspec is still followed, as in git."
 (defvar ngit-tr--send-pack-rpc nil
   "Standard input and output connection for a stateless send-pack request.")
 
-(defun ngit-tr--send-pack-rpc-write (conn bytes)
+(defun ngit-tr--rpc-write (conn bytes)
   "Send request BYTES to CONN as outer stateless RPC packets."
   (let ((position 0) (size (length bytes)))
     (while (< position size)
@@ -4019,7 +4034,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (unless atomic-rejected
               (let ((commands (apply #'concat (nreverse parts))))
                 (if ngit-tr--send-pack-rpc
-                    (when sent (ngit-tr--send-pack-rpc-write conn commands))
+                    (when sent (ngit-tr--rpc-write conn commands))
                   (ngit-transport-write conn commands))))
             (setq started t)
             (when wants
