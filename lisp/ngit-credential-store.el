@@ -52,12 +52,13 @@
               (and (nth 4 parts) (cons "password" (nth 4 parts)))))
     (error nil)))
 
-(defun ngit-credential-store--matches-p (stored request)
-  "Return non-nil when STORED matches requested credential fields REQUEST."
+(defun ngit-credential-store--matches-p (stored request &optional password)
+  "Return non-nil when STORED matches REQUEST, including the password if PASSWORD."
   (seq-every-p (lambda (key)
                  (let ((value (assoc key request)))
                    (or (not value) (equal (cdr value) (cdr (assoc key stored))))))
-               '("protocol" "host" "path" "username")))
+               (if password '("protocol" "host" "path" "username" "password")
+                 '("protocol" "host" "path" "username"))))
 
 (defun ngit-credential-store--read-lines (file)
   (if (and (not (equal file "")) (file-exists-p file))
@@ -121,12 +122,12 @@
     (dolist (file files)
       (when (and (not (equal file "")) (file-exists-p file))
         (ngit-credential-store--write
-         file (lambda (lines) (ngit-credential-store--erase-lines lines request))))))))
+         file (lambda (lines) (ngit-credential-store--erase-lines lines request t))))))))
 
-(defun ngit-credential-store--erase-lines (lines request)
+(defun ngit-credential-store--erase-lines (lines request &optional password)
   (seq-remove (lambda (line)
                 (let ((stored (ngit-credential-store--parse-url line)))
-                  (and stored (ngit-credential-store--matches-p stored request))))
+                  (and stored (ngit-credential-store--matches-p stored request password))))
               lines))
 
 (defun ngit-cmd-credential-store (_repo args &optional input)
