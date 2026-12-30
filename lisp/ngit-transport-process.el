@@ -39,6 +39,9 @@
 (defvar ngit-transport--quiet nil
   "Suppress transport notices when the calling command requested quiet mode.")
 
+(defvar ngit-transport--verbose nil
+  "Report HTTP request sizes when requested by the calling command.")
+
 (defun ngit-transport--conn-p (conn)
   (and (vectorp conn) (>= (length conn) 6)
        (eq (aref conn 0) ngit-transport--tag)))

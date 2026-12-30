@@ -399,7 +399,8 @@ then lets a repository of another format go on."
 (defun ngit-tr--v2-capabilities (conn &optional fetch)
   "Encode Git's command capabilities, without trailing newlines."
   (let* ((caps (aref conn 8)) (format (assoc "object-format" caps)))
-    (concat (when (assoc "agent" caps) (ngit-tr--pkt (concat "agent=" ngit-tr--agent)))
+    (concat (when (assoc "agent" caps) (ngit-tr--pkt (concat "agent=" (if (and (fboundp 'ngit-http-p) (ngit-http-p conn))
+                                                                           "git/2.47.3" ngit-tr--agent))))
             (when fetch (ngit-tr--v2-server-options conn))
             (when (cdr format)
               (unless (member (cdr format) '("sha1" "sha256"))
@@ -837,6 +838,13 @@ then lets a repository of another format go on."
                   (t 'ack)) (substring line 4 (+ 4 ngit-hash-hex))))
      (t (ngit--die "fatal: git fetch-pack: expected ACK/NAK, got '%s'" (or line ""))))))
 
+(defun ngit-tr--read-v0-shallows (conn)
+  (when (ngit-tr--deepening-p)
+    (let (packet)
+      (while (stringp (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
+        (ngit-tr--receive-shallow-line packet))
+      (unless (eq packet 'flush) (ngit--die "fatal: invalid shallow response")))))
+
 (defun ngit-tr--negotiate-v0 (conn state adv header stateless)
   "Port find_common's pipelined or stateless multi_ack negotiation."
   (let* ((caps (nth 1 adv))
@@ -849,17 +857,14 @@ then lets a repository of another format go on."
          (request (if stateless header "")) oid)
     (unless stateless
       (ngit-transport-write conn header)
-      (when (ngit-tr--deepening-p)
-        (let (packet)
-          (while (stringp (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
-            (ngit-tr--receive-shallow-line packet))
-          (unless (eq packet 'flush) (ngit--die "fatal: invalid shallow response")))))
+      (ngit-tr--read-v0-shallows conn))
     (catch 'negotiated
       (while (setq oid (ngit-neg-next state))
         (setq request (concat request (ngit-tr--pkt (concat "have " oid "\n")))
               count (1+ count) in-vain (1+ in-vain))
         (when (>= count flush-at)
           (ngit-transport-write conn (concat request "0000"))
+          (when stateless (ngit-tr--read-v0-shallows conn))
           (setq request replay flushes (1+ flushes)
                 flush-at (ngit-neg-next-flush stateless count))
           ;; Keep one window in flight on stateful pipes.
@@ -882,7 +887,8 @@ then lets a repository of another format go on."
             (when (or got-ready (and got-continue (> in-vain ngit-neg--max-in-vain)))
               (throw 'negotiated t)))))))
     (unless (and got-ready no-done)
-      (ngit-transport-write conn (concat request (ngit-tr--pkt "done\n"))))
+      (ngit-transport-write conn (concat request (ngit-tr--pkt "done\n")))
+      (when stateless (ngit-tr--read-v0-shallows conn)))
     (unless got-ack (setq multi 0 flushes (1+ flushes)))
     (catch 'acked
       (while (or (> flushes 0) (> multi 0))
@@ -1234,6 +1240,7 @@ then lets a repository of another format go on."
         recurse shallow-submodules remote-submodules also-filter jobs
         (ngit-tr--fetch-progress nil)
         (ngit-tr--clone t)
+        (ngit-transport--verbose nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
         (ngit-tr--shallow-since nil) (ngit-tr--shallow-exclude nil)
         (ngit-tr--upload-program nil)
@@ -1252,7 +1259,9 @@ then lets a repository of another format go on."
               ((member a '("--no-bare" "--no-naked")) (setq bare nil))
               ((equal a "--mirror") (setq mirror t))
               ((equal a "--no-mirror") (setq mirror nil))
-              ((member a '("-v" "--verbose" "--no-verbose" "--no-quiet")) (setq quiet nil))
+              ((member a '("-v" "--verbose")) (setq quiet nil ngit-transport--verbose t))
+              ((equal a "--no-verbose") (setq quiet nil ngit-transport--verbose nil))
+              ((equal a "--no-quiet") (setq quiet nil))
               ((equal a "--progress") (setq ngit-tr--fetch-progress t))
               ((equal a "--no-progress") (setq ngit-tr--fetch-progress 'off))
               ((equal a "--checkout") (setq no-checkout nil))
@@ -1317,7 +1326,7 @@ then lets a repository of another format go on."
                    (string-prefix-p "--server-option=" a))
                (setq args (ngit-tr--parse-server-option a args)))
               ((member a '("-n" "--no-checkout")) (setq no-checkout t))
-              ((member a '("-q" "--quiet")) (setq quiet t))
+              ((member a '("-q" "--quiet")) (setq quiet t ngit-transport--verbose nil))
               ((equal a "--template")
                (unless args (ngit--option-missing "clone" "--template"))
                (setq template (pop args)))
@@ -1866,6 +1875,7 @@ A tag that is only the source of a refspec is still followed, as in git."
 
 (defun ngit-tr--display-fetch (url rows &optional width)
   (when rows
+    (setq url (replace-regexp-in-string "/+\\'" "" url))
     (ngit-native-write-stderr (concat "From " (ngit-tr--display-url (if (string-suffix-p ".git" url) (substring url 0 -4) url)) "\n"))
     (let ((source-width (or width 10)) (summary-width 17))
       (dolist (row rows)
@@ -2196,7 +2206,8 @@ A tag that is only the source of a refspec is still followed, as in git."
 (defun ngit-tr--fetch-one
     (repo remote specs prune prune-tags tags no-tags quiet force append verbose
           dry-run porcelain upstream no-write refmap atomic update-head-ok progress)
-    (let* ((remote-key (concat "remote." remote "."))
+    (let* ((ngit-transport--verbose verbose)
+           (remote-key (concat "remote." remote "."))
            (url (let (first)
                   (dolist (value (ngit-config-get-all repo (concat remote-key "url")))
                     (if (equal value "") (setq first nil)

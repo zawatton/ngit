@@ -771,7 +771,11 @@ Verify incoming objects before publishing reference transactions."
                                                     "agent=git/2.47.3"))))
     (unless (eq http-mode 'rpc)
       (condition-case err
-          (ngit-receive--advertise conn repo rules capabilities)
+          (progn
+            (when (and (eq http-mode 'advertise)
+                       (member "version=1" (split-string (or (getenv "GIT_PROTOCOL") "") ":" t)))
+              (ngit-transport-write conn (ngit-tr--pkt "version 1\n")))
+            (ngit-receive--advertise conn repo rules capabilities))
         (error (if (ngit-pack-server-hangup-p err) (kill-emacs 141)
                  (signal (car err) (cdr err))))))
     (pcase-let ((`(,caps . ,commands) (unless (eq http-mode 'advertise)

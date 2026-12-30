@@ -300,7 +300,9 @@ and =http.extraHeader=. =credential fill=, =approve=, =reject= and
 =capability= expose the credential-helper protocol. Missing credentials
 are requested through =GIT_ASKPASS=, =core.askPass=, =SSH_ASKPASS=, or the
 controlling terminal on Linux. Set =GIT_TERMINAL_PROMPT=0= to disable
-terminal prompts. =credential-store= writes owner-only files, and
+terminal prompts. HTTP normally sends URL credentials after an authentication
+challenge. Set =http.proactiveAuth= to =basic= to send Basic credentials on
+the first request. =credential-store= writes owner-only files, and
 =credential-cache= provides an expiring Unix socket cache compatible
 with Git's daemon. The helper protocol rejects line breaks and NUL bytes
 even when =credential.protectProtocol=false=. On Unix, cloning an HTTP
@@ -308,8 +310,9 @@ URL with a password gives the new repository configuration mode 0600.
 Keep tokens out of remote URLs and shell history.
 Certificate verification is enabled; =GIT_SSL_CAINFO= or =http.sslCAInfo=
 can select a private CA. =http.cookieFile= reads HTTP headers or a
-Netscape-format jar. =http.saveCookies= saves it with private permissions. Cookies and
-authorization headers are dropped on redirects to another origin.
+Netscape-format jar. =http.saveCookies= keeps an existing jar's permissions
+and creates new jars in mode 0600. Cookies and authorization headers are
+dropped on redirects to another origin.
 
 A CGI-capable HTTP server can run =ngit http-backend= for plain repository
 resources and smart fetch and push, including protocol v2 upload-pack.

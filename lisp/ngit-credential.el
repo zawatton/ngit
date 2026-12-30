@@ -327,7 +327,7 @@ state read from helpers."
 (declare-function ngit-cmd-credential-cache "ngit-credential-cache" (repo args &optional input))
 
 (defun ngit-credential--invoke (context helper action)
-  (let ((input (ngit-credential--input context)))
+  (let ((input (ngit-credential--input context action)))
     (if (string-match "\\`\\(store\\|cache\\)\\(?:[ \t]\\|\\'\\)" helper)
         (let* ((name (match-string 1 helper))
                (args (append (cdr (ngit-cli--split-alias "credential.helper" helper)) (list action))))
@@ -338,11 +338,11 @@ state read from helpers."
             (ngit-fatal "")))
       (ngit-credential--exchange (ngit-credential--command helper action) input (aref context 5)))))
 
-(defun ngit-credential--entries (context reply)
+(defun ngit-credential--entries (context reply &optional confirmed)
   (let* ((fields (aref context 1))
          (capabilities (seq-filter (lambda (capability)
                                      (and (member capability (aref context 9))
-                                          (or (not reply) (member capability (aref context 10)))))
+                                          (or (not (or reply confirmed)) (member capability (aref context 10)))))
                                    '("authtype" "state")))
          (base (append (when (member "authtype" capabilities) '("authtype" "credential" "ephemeral"))
                        '("protocol" "host" "path" "username" "password"
@@ -360,13 +360,13 @@ state read from helpers."
         (push state entries)))
     (nreverse entries)))
 
-(defun ngit-credential--input (context)
+(defun ngit-credential--input (context action)
   (concat (mapconcat (lambda (entry)
                        (let ((line (concat (car entry) "=" (ngit-credential--safe (cdr entry)))))
                          (when (> (length (encode-coding-string line 'utf-8)) 65535)
                            (ngit-credential--fail))
                          line))
-                     (ngit-credential--entries context nil) "\n") "\n\n"))
+                     (ngit-credential--entries context nil (not (equal action "get"))) "\n") "\n"))
 
 (defun ngit-credential--parse (context output &optional helper)
   "Apply complete lines, retaining fields before a malformed line like Git."
@@ -422,7 +422,7 @@ state read from helpers."
                                               "authtype" "credential" "ephemeral")))
                       (aref context 1)))))
 
-(defun ngit-credential-fill (context)
+(defun ngit-credential-fill (context &optional keep-challenges)
   (unless (ngit-credential--complete context)
     (ngit-credential--deadline context)
     (ngit-credential--discard-expired context)
@@ -436,9 +436,12 @@ state read from helpers."
       (unless (ngit-credential--complete context)
         (require 'ngit-credential-prompt)
         (ngit-credential-prompt-fill context)))
-    (aset context 1 (seq-remove (lambda (entry) (equal (car entry) "wwwauth[]"))
-                                (aref context 1))))
+    (unless keep-challenges (ngit-credential-clear-challenges context)))
   context)
+
+(defun ngit-credential-clear-challenges (context)
+  (aset context 1 (seq-remove (lambda (entry) (equal (car entry) "wwwauth[]"))
+                              (aref context 1))))
 
 (defun ngit-credential--notify (context operation)
   (ngit-credential--deadline context)

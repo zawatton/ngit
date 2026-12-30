@@ -1028,6 +1028,7 @@ python3 tools/network-compat-verify.py (controls|regression|e2e)
 sh test/config-includes.sh (read|conditional|boundaries|e2e)
 sh test/similarity-read.sh (status|diff|boundaries|e2e)
 sh test/credential-helpers.sh (helpers|auth|boundaries|e2e)
+python3 test/http-peer-random.py bin/ngit 1000 200 4
 python3 test/cred-hand.py bin/ngit --object-format sha1
 python3 test/cred-hand.py bin/ngit --object-format sha256
 python3 test/cred-random.py bin/ngit --seeds 80100-80249 --cases 1 --workers 4
@@ -1060,8 +1061,11 @@ entry points. It runs Git and ngit against separate copies and compares
 their exit statuses, output streams, file bytes and permissions.
 Use =--match= to run selected rows and =--details= to see differences.
 The HTTP walker cases set =http.maxRequests=1= so background download
-completion order does not affect the verbose comparison. On Linux
-containers that do not reap orphaned children, run the test driver
+completion order does not affect the verbose comparison. The HTTP peer
+tester also compares the loopback server's request log. Set =SHOW= and
+=CHARS= to control how many mismatches and how much of each to print.
+See [[file:http-peer-compatibility.md][the peer comparison report]] for the
+acceptance seed ranges. On Linux containers that do not reap orphaned children, run the test driver
 under a child subreaper and check the process count after long runs.
 
 

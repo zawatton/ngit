@@ -696,7 +696,7 @@
                   (let ((owner (ngit-http--string (cdr entry))))
                     (push owner owners)
                     (ngit-http--set handle (car entry) (nl-ffi-memory-address owner)))))
-              (setq used (and (not custom-auth) (ngit-http--authorization context)))
+              (setq used (and (not custom-auth) (aref state 18) (ngit-http--authorization context)))
               (ngit-http--set handle 10001 body)
               (ngit-http--set handle 10029 head)
               (when (ngit-windows-p)
@@ -714,7 +714,7 @@
                                               (concat "Accept: application/x-" (aref state 2) "-result")
                                               "Expect:" "Pragma:")
                                       (list "Accept: */*" "Pragma: no-cache"))
-                                    (when (and (not (eq post 'probe)) (> (aref state 9) 0))
+                                    (when (and (not resource) (not (eq post 'probe)) (> (aref state 9) 0))
                                       (list (format "Git-Protocol: version=%d" (aref state 9))))
                                     (when (nth 3 payload) (list "Content-Encoding: gzip"))))
                 (let* ((owner (ngit-http--string value))
@@ -757,7 +757,8 @@
                       (ngit-transport--fail "fatal: unsupported HTTP discovery redirect"))
                     (when (or (not (equal (nth 1 next) (nth 1 old)))
                               (and (aref context 3) (not (equal (nth 5 next) (nth 5 old)))))
-                      (aset state 7 (ngit-credential-create (aref state 0)
+                      (aset state 18 nil)
+                      (aset state 7 (ngit-http--credential (aref state 0)
                                      (if resource (car next)
                                        (substring (car next) 0 (- (length (car next)) (length suffix))))))
                       (setq challenged nil))
@@ -767,15 +768,20 @@
                  ((= status 401)
                   (when used (ngit-credential-reject context))
                   (when (or used custom-auth post challenged (aref state 15))
+                    (unless custom-auth (ngit-http--show-error-body state body headers used))
                     (ngit-http--status-error state status post))
                   (setq challenged t)
-                  (unless resource (aset state 17 t))
                   (ngit-credential-set-challenges context headers)
-                  (ngit-credential-fill context))
+                  (ngit-http--fill context)
+                  (aset state 18 t))
                  ((and resource (= status 404)) (setq result (cons nil url) done t))
-                 ((/= status 200) (ngit-transport--fail "fatal: HTTP server returned status %d" status))
+                 ((/= status 200)
+                  (unless custom-auth (ngit-http--show-error-body state body headers used))
+                  (ngit-http--status-error state status post))
                  (t
-                  (when used (ngit-credential-approve context))
+                  (when used
+                    (ngit-credential-clear-challenges context)
+                    (ngit-credential-approve context))
                   (ngit-http--content-type state post resource headers)
                   (unless (equal (downcase (car (split-string (or (cdr (assoc "content-type" headers)) "") ";")))
                                  (concat "application/x-" (aref state 2) (if post "-result" "-advertisement")))
@@ -804,12 +810,40 @@
     (when (string-match "\\`\\([A-Za-z0-9-]+\\):" header)
       (ngit-http--trace (concat "=> Send header: " (match-string 1 header) ": [redacted]")))))
 
-(defun ngit-http--diagnostic-url (state)
-  (let ((base (aref state 1)))
+(defun ngit-http--diagnostic-url (state &optional original)
+  (let ((base (aref state (if original 17 1))))
     (concat (substring base 0 (string-match "[?#]" base)) "/")))
 
+(defun ngit-http--show-error-body (state body headers sent-auth)
+  (when (string-prefix-p "text/plain" (downcase (or (cdr (assoc "content-type" headers)) "")))
+    (let* ((owner (nl-ffi-memory-allocate 65536))
+           (address (nl-ffi-memory-address owner))
+           (fields (aref (aref state 7) 1))
+           (secrets (delq nil (list sent-auth (cadr (split-string (or sent-auth "") " " t))
+                                    (cdr (assoc "password" fields))
+                                    (cdr (assoc "credential" fields))
+                                    (cdr (assoc "oauth_refresh_token" fields))))))
+      (unwind-protect
+          (progn
+            (ngit-http--seek body 0)
+            (let ((text (ptr-read-bytes address (ngit-http--call "fread" address 1 65536 body))))
+              (dolist (line (split-string (string-trim-right text "[\r\n]+") "\n" t))
+                (let ((visible (replace-regexp-in-string "[[:cntrl:]]" "" line)))
+                  (ngit-native-write-stderr
+                   (concat "remote: "
+                           (if (seq-some (lambda (secret)
+                                          (and (> (length secret) 0)
+                                               (string-match-p
+                                                (regexp-quote (encode-coding-string secret 'utf-8))
+                                                visible)))
+                                        secrets)
+                               "[redacted]"
+                             visible)
+                           "\n"))))))
+        (nl-ffi-memory-release owner)))))
+
 (defun ngit-http--status-error (state status post)
-  (let ((base (ngit-http--diagnostic-url state)))
+  (let ((base (ngit-http--diagnostic-url state t)))
     (cond
      (post
       (ngit-native-write-stderr
@@ -847,7 +881,7 @@
                (custom-auth (seq-some (lambda (header)
                                         (equal (ngit-http--header-name header) "authorization"))
                                       extra))
-               (auth (and (not custom-auth) (ngit-http--authorization context)))
+               (auth (and (not custom-auth) (aref state 18) (ngit-http--authorization context)))
                (jar (ngit-http--cookie-jar state url))
                (cookie (and jar (ngit-http-cookie-header jar url)))
                (method (if post "POST" "GET"))
@@ -867,7 +901,7 @@
                                            (or (aref state 13) (assoc "authtype" (aref context 1))))
                                       "Expect: 100-continue" "Expect:"))
                           (list "Accept: */*" "Pragma: no-cache"))
-                        (when (and (not (eq post 'probe)) (> (aref state 9) 0))
+                        (when (and (not resource) (not (eq post 'probe)) (> (aref state 9) 0))
                           (list (format "Git-Protocol: version=%d" (aref state 9))))
                         (when (nth 3 payload) (list "Content-Encoding: gzip")))))
                body)
@@ -913,22 +947,28 @@
                           (aset state 11 (ngit-http--config (aref state 0) base)))
                         (when (or (not same-origin)
                                   (and (aref context 3) (not (equal (nth 5 next) (nth 5 old)))))
-                          (aset state 7 (ngit-credential-create (aref state 0) base))
+                          (aset state 18 nil)
+                          (aset state 7 (ngit-http--credential (aref state 0) base))
                           (setq challenged nil))
                         (unless resource (aset state 1 base)))
                       (setq url (car next) redirects (1+ redirects)))))
                  ((= status 401)
                   (when auth (ngit-credential-reject context))
                   (when (or auth custom-auth challenged (aref state 15) (and post (nth 2 payload)))
+                    (unless custom-auth (ngit-http--show-error-body state body received auth))
                     (ngit-http--status-error state status post))
                   (setq challenged t)
-                  (unless (or resource post) (aset state 17 t))
                   (ngit-credential-set-challenges context received)
-                  (ngit-credential-fill context))
+                  (ngit-http--fill context)
+                  (aset state 18 t))
                  ((and resource (= status 404)) (setq response (cons nil url)))
-                 ((/= status 200) (ngit-http--status-error state status post))
+                 ((/= status 200)
+                  (unless custom-auth (ngit-http--show-error-body state body received auth))
+                  (ngit-http--status-error state status post))
                  (t
-                  (when auth (ngit-credential-approve context))
+                  (when auth
+                    (ngit-credential-clear-challenges context)
+                    (ngit-credential-approve context))
                   (when (eq post 'probe)
                     (aset state 13
                           (seq-some
@@ -962,16 +1002,32 @@
             (t (or (ngit-transport-read conn (- size 4))
                    (ngit-transport--fail "fatal: truncated HTTP packet")))))))
 
+(defun ngit-http--fill (context)
+  (condition-case err
+      (ngit-credential-fill context t)
+    (ngit-fatal
+     (let ((message (cadr err)))
+       (if (and (stringp message) (string-prefix-p "fatal: could not read " message))
+           (ngit--die "%s\nfatal: remote helper '%s' aborted session"
+                      message (cdr (assoc "protocol" (aref context 1))))
+         (signal (car err) (cdr err)))))))
+
+(defun ngit-http--credential (repo url)
+  (let ((context (ngit-credential-create repo url)))
+    (aset context 9 '("authtype" "state"))
+    context))
+
 (defun ngit-http--state (repo url service &optional anonymous)
   "Create HTTP request state for URL and SERVICE.
 ANONYMOUS is used for a separate origin that supplied no credentials."
   (let* ((parts (ngit-http--url url))
          (base (replace-regexp-in-string "/+\\'" "" (car parts)))
-         ;; The final fields track dumb mode, anonymity, cookies and discovery challenges.
-         (state (vector repo base service nil nil nil nil (ngit-credential-create repo url) 0
+         ;; The final fields track dumb mode, anonymity, cookies,
+         ;; the initial URL, and whether an Authorization header is enabled.
+         (state (vector repo base service nil nil nil nil (ngit-http--credential repo url) 0
                         (ngit-transport-protocol-version repo service)
                         (vector nil) (ngit-http--config repo url)
-                        (unless anonymous (nth 1 parts)) nil nil anonymous nil nil)))
+                        (unless anonymous (nth 1 parts)) nil nil anonymous nil base nil)))
     (unless anonymous
       (aset state 6 (ngit-http--extra (aref state 11)))
       (let ((file (ngit-http--text (aref state 11) "cookiefile"))
@@ -983,6 +1039,7 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
       (let ((mode (ngit-http--text (aref state 11) "proactiveauth")))
         (cond
          ((member mode '("auto" "basic"))
+          (aset state 18 t)
           (unless (seq-some (lambda (header)
                               (equal (ngit-http--header-name header) "authorization"))
                             (aref state 6))
@@ -1007,8 +1064,7 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
             (unless (string-suffix-p suffix effective)
               (ngit-transport--fail "fatal: unsupported HTTP discovery redirect"))
             (aset state 1 (substring effective 0 (- (length effective) (length suffix))))
-            (unless (or ngit-transport--quiet (aref state 17)
-                        (nth 2 (ngit-http--url url)) (equal base (aref state 1)))
+            (unless (or ngit-transport--quiet (equal base (aref state 1)))
               (ngit-native-write-stderr (format "warning: redirecting to %s\n"
                                                 (ngit-http--diagnostic-url state))))
             (aset conn 3 (ngit-http--fd (car response))))
@@ -1078,7 +1134,7 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
       (unless success (ngit-http-close conn)))))
 
 (defun ngit-http-p (conn)
-  (and (> (length conn) 6) (vectorp (aref conn 6)) (= (length (aref conn 6)) 18)))
+  (and (> (length conn) 6) (vectorp (aref conn 6)) (= (length (aref conn 6)) 19)))
 
 (defun ngit-http-resource (state url)
   "Fetch a dumb HTTP resource, returning a FILE spool or nil for status 404."
@@ -1202,6 +1258,12 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
                           (ngit-http--check (ngit-http--call "fclose" (car probe)) "probe close")))
                     (ngit-http--call "fclose" file)
                     (nl-ffi-memory-release owner))))
+              (when (and ngit-transport--verbose (equal (aref state 2) "git-upload-pack"))
+                (ngit-native-write-stderr
+                 (format "POST git-upload-pack (%s)\n"
+                         (cond ((nth 2 payload) "chunked")
+                               ((nth 3 payload) (format "gzip %d to %d bytes" (aref state 8) (nth 1 payload)))
+                               (t (format "%d bytes" (aref state 8)))))))
               (setq response (ngit-http--request state url t payload)))
           (when (and payload (not (equal (car payload) (aref state 3))))
             (ngit-http--check (ngit-http--call "fclose" (car payload)) "gzip spool close")))

@@ -105,7 +105,7 @@
 
 (defun ngit-upload--fetch (conn repo refs args ref-in-want sideband-all allow-filter)
   (let ((server (ngit-upload-shallow--server repo))
-        wants haves wanted done ofs band tags filter shallow)
+        wants haves wanted done wait-for-done ofs band tags filter shallow)
     (dolist (arg args)
       (cond ((string-prefix-p "want " arg)
              ;; Protocol v2 serves any object it has; lazy fetches rely on it.
@@ -130,9 +130,23 @@
             ((and allow-filter (string-prefix-p "filter " arg) (not filter))
              (setq filter (ngit-upload--filter-spec repo (substring arg 7))))
             ((and sideband-all (equal arg "sideband-all")) (setq band t))
-            ((member arg '("thin-pack" "no-progress" "wait-for-done")))
+            ((equal arg "wait-for-done") (setq wait-for-done t))
+            ((member arg '("thin-pack" "no-progress")))
             (t (error "%s" (format "fatal: unsupported fetch argument '%s'" arg)))))
-    (if done
+    (let ((ready (and (not done) (not wait-for-done) haves
+                      (seq-every-p
+                       (lambda (want)
+                         (seq-some (lambda (have) (ngit-tr--ff-p repo have want)) haves))
+                       wants))))
+      (unless done
+        (ngit-upload--send conn "acknowledgments\n" band)
+        (if haves
+            (dolist (oid (delete-dups (nreverse haves)))
+              (ngit-upload--send conn (concat "ACK " oid "\n") band))
+          (ngit-upload--send conn "NAK\n" band))
+        (when ready (ngit-upload--send conn "ready\n" band))
+        (ngit-transport-write conn (if ready "0001" "0000")))
+      (when (or done ready)
         (let ((plan (when (or shallow server)
                       (ngit-upload-shallow--plan repo wants shallow server refs))))
           (when wanted
@@ -145,13 +159,7 @@
             (ngit-upload--send-shallows conn plan band)
             (ngit-transport-write conn "0001"))
           (ngit-upload--send conn "packfile\n" band)
-          (ngit-upload--pack conn repo wants haves t ofs tags filter plan))
-      (ngit-upload--send conn "acknowledgments\n" band)
-      (if haves
-          (dolist (oid (delete-dups (nreverse haves)))
-            (ngit-upload--send conn (concat "ACK " oid "\n") band))
-        (ngit-upload--send conn "NAK\n" band))
-      (ngit-transport-write conn "0000"))))
+          (ngit-upload--pack conn repo wants haves t ofs tags filter plan))))))
 
 (defun ngit-upload--object-info (conn repo args)
   (let (sizes oids)

@@ -293,7 +293,7 @@
         (delete-directory directory t)))))
 
 (defun ngit-http-dumb-receive (repo conn wants check)
-  (when (ngit-tr--deepening-p)
+  (when (and wants (ngit-tr--deepening-p))
     (ngit-transport--fail "fatal: dumb http transport does not support shallow capabilities"))
   (condition-case err
       (ngit-http-dumb-walk repo (aref conn 6) wants)
