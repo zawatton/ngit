@@ -407,6 +407,9 @@ def fixture(root, name):
         for path in paths:
             write(repo, path, b"resolved\n")
         git(repo, "rerere")
+    if name == "fast-forward-squash-state":
+        write(repo, ".git/MERGE_MSG", b"a previous operation\n")
+        write(repo, ".git/MERGE_RR", b"")
     return repo
 
 
@@ -640,6 +643,8 @@ def cases():
                                    (("--abort",), ("--quit",), ("--continue",), ("--abort", "side"))):
         token = options[0][2:] + ("-arg" if len(options) > 1 else "")
         yield Case(f"merge-control-{state}-{token}", state, ("merge", *options))
+    yield Case("squash-fast-forward-clears-state", "fast-forward-squash-state",
+               ("merge", "--squash", "--no-commit", "clean"))
     for target, option in product(("side", "clean"), ((), ("-q",), ("--no-commit",), ("--squash",))):
         mode = option[0].strip("-") if option else "default"
         yield Case(f"merge-octopus-single-{target}-{mode}", "normal",
