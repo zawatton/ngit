@@ -155,7 +155,9 @@ networking disabled and image pulls disabled.
   =lisp/ngit-merge-octopus.el= merges several heads and
   =lisp/ngit-autostash.el= sets local changes aside for merge and rebase;
   =lisp/ngit-sequencer.el= replays commits for cherry-pick, revert and the
-  merge backend of rebase, including =--exec= todo lines, =--empty=,
+  merge backend of rebase. Single picks refresh retained index entries
+  before reporting unresolved conflicts. The sequencer also handles
+  =--exec= todo lines, =--empty=,
   =--keep-empty= and =--reapply-cherry-picks=;
   =lisp/ngit-rebase-todo.el= is the cold module of =rebase -i=: the todo
   list, its editor and parser, =--autosquash=, =--update-refs=,
@@ -962,7 +964,7 @@ python3 test/autostash.py     # --autostash of merge, rebase and pull; injected 
 python3 test/merge-mix.py     # random histories, sparse and not, against git; no step may lose data (--seed, --count)
 sh test/merge-driver.sh     # merge attribute, merge.default and merge.<name>.driver in every command that merges contents
 sh test/rerere.sh           # recorded conflict resolutions in every command that can conflict, and git rerere (NGIT_RERERE_FULL=1 for all combinations)
-python3 test/merge-random.py bin/ngit --seeds 1 --cases 200 # merge, rerere, driver, helper and replay comparisons
+python3 test/merge-random.py bin/ngit --seeds 1 --cases 200 # merge, rerere, driver, helper and replay comparisons, including forced racy attribute fixtures
 python3 test/merge-hand.py bin/ngit # compare synopsis, recursive attribute and helper cases with Git, including resolve-undo, index stages and worktree state
 python3 test/merge-hand.py bin/ngit --list # print the case table, including stdin
 python3 test/merge-peer-random.py bin/ngit 1000 25 4 # command sequences against Git with up to four workers

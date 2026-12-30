@@ -410,8 +410,8 @@ Windows. Recursive merge helpers can differ from Git in rename conflicts,
 multiple-ancestor merges, and the index stages they leave for resolution.
 Legacy conflict files may include randomly named temporary files in their
 conflict markers, so those marker names vary between runs.
-During a conflicted rebase or revert, Git can report the same invalid
-attribute token more times than ngit does.
+During a conflicted replay or when displaying its cached diffstat, Git
+can report the same invalid attribute token more times than ngit does.
 
 Repack can choose a different delta layout from Git. Pack names depend on
 the encoded pack, so commands that read pack names on stdin require names
