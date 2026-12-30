@@ -391,8 +391,6 @@
           (setq ngit-daemon--user-path (substring arg (length "--user-path="))))
          ((string-prefix-p "--interpolated-path=" arg)
           (setq ngit-daemon--interpolated-path (substring arg (length "--interpolated-path="))))
-         ((equal arg "--base-path")
-          (setq base (or (pop args) (ngit--option-missing "daemon" arg))))
          ((string-prefix-p "--base-path=" arg)
           (setq base (substring arg (length "--base-path="))))
          ((equal arg "--listen")
@@ -436,23 +434,26 @@
             (setq ngit-daemon--log-destination destination)))
          ((equal arg "--verbose") (setq ngit-daemon--verbose t))
          ((equal arg "--syslog") (setq ngit-daemon--log-destination "syslog"))
+         ((equal arg "--")
+          (setq folders (nconc (nreverse args) folders) args nil))
          ((string-prefix-p "-" arg)
           (require 'ngit-cli-usage)
           (ngit-cli-usage--exit "daemon"))
          (t (push arg folders)))))
     (when (and strict (null folders))
       (ngit--die "fatal: option --strict-paths requires '<directory>' arguments"))
-    (when base
-      (unless (file-directory-p base)
-        (ngit--die "fatal: base-path '%s' does not exist or is not a directory" base))
-      (setq base (file-name-as-directory (file-truename base))))
-    (if inetd
-        (let ((ngit-daemon--inetd t)
-              (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
-          (ngit-daemon--handle conn base strict folders enabled export-all
-                               relaxed init-timeout timeout))
-      (ngit-daemon--listen listen port reuse pid-file base strict folders enabled export-all
-                           relaxed init-timeout timeout max-connections))))
+    (if (and base (or (string-empty-p base) (not (file-directory-p base))))
+        (if inetd 1
+          (ngit--die "fatal: base-path '%s' does not exist or is not a directory" base))
+      (when base
+        (setq base (file-name-as-directory (file-truename base))))
+      (if inetd
+          (let ((ngit-daemon--inetd t)
+                (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
+            (ngit-daemon--handle conn base strict folders enabled export-all
+                                 relaxed init-timeout timeout))
+        (ngit-daemon--listen listen port reuse pid-file base strict folders enabled export-all
+                             relaxed init-timeout timeout max-connections)))))
 
 (provide 'ngit-daemon)
 ;;; ngit-daemon.el ends here
