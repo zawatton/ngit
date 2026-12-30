@@ -485,6 +485,7 @@ QUIET drops what it has to say."
                                  "It does not apply to blobs recorded in its index."))
         (ngit-am--say "Falling back to patching base and 3-way merge...\n")
         (let* ((ngit-merge-ancestor-label "constructed merge base")
+               (ngit-merge-apply-backend ngit-am-allow-rebase)
                (ngit-merge-recursive-order t)
                (ngit-merge-no-directory-renames t)
                (ours (or ours (ngit-ct-update repo (ngit-ct-new) [])))
@@ -551,6 +552,7 @@ QUIET drops what it has to say."
       (ngit-write-index repo index (aref index 0) root))
     (let* ((head (ngit-patch--am-parent repo)) (author (ngit-patch--am-date-ident (ngit-am--get :author)))
            (committer (ngit-ident repo "COMMITTER"))
+           (ngit-commit-reflog-ident (if ngit-am-allow-rebase committer ngit-commit-reflog-ident))
            (ngit-commit-replay-action
             (if ngit-am-allow-rebase "rebase (pick)"
               (or (getenv "GIT_REFLOG_ACTION") "am"))))

@@ -8,6 +8,7 @@
 ;; the latter is also the tree recorded by AUTO_MERGE.
 
 (defvar ngit-merge-apply-backend nil)
+(defvar ngit-merge-legacy-messages nil)
 (defvar ngit-merge-resolve-strategy nil)
 
 ;;; Code:
@@ -266,7 +267,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
             (aset rec 5 t)
             (aset rec 6 (list (concat "CONFLICT (modify/delete): " path " deleted in "
                                      deleted " and modified in " modified
-                                     (if ngit-merge-apply-backend ". Version " ".  Version ")
+                                     (if (or ngit-merge-apply-backend ngit-merge-legacy-messages) ". Version " ".  Version ")
                                      modified " of " path " left in tree."))))))
         (let ((directory (and directory-metadata (gethash path directory-metadata))))
           (when (car directory) (aset rec 5 t))
@@ -321,7 +322,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                             (let ((modified (if (aref rec 2) ours-label theirs-label))
                                   (deleted (if (aref rec 2) theirs-label ours-label)))
                               (list (concat "CONFLICT (modify/delete): " new " deleted in "
-                                            deleted " and modified in " modified ".  Version "
+                                            deleted " and modified in " modified
+                                            (if (or ngit-merge-apply-backend ngit-merge-legacy-messages) ". Version " ".  Version ")
                                             modified " of " new " left in tree.")))
                           earlier)))))))
       (setq records (append original-messages records)))
@@ -346,7 +348,9 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                            (append messages (aref rec 6)))))))
     (setq entries (vconcat (sort entries #'ngit--entry-less))
           worktree (vconcat (sort worktree #'ngit--entry-less)))
-    (let* ((root (ngit-ct-new)) (tree (ngit-ct-update repo root worktree)))
+    (let* ((root (ngit-ct-new))
+           (omit (and ngit-merge-apply-backend (or conflicts (and directory-conflict '("")))))
+           (tree (ngit-ct-update repo root worktree omit)))
       (list :entries entries :worktree worktree :conflicts (nreverse conflicts)
             :conflicted (and (or conflicts directory-conflict) t)
             :messages messages :path-messages (nreverse path-messages)

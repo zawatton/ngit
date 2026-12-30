@@ -531,7 +531,8 @@ when the command fails before committing; return 2."
          (message (if (plist-get opts :signoff) (ngit-trailer-callers-signoff repo message t)
                     message))
          (message (or (plist-get opts :squash) message))
-         (ngit-merge-resolve-strategy (equal (plist-get opts :strategy) "resolve"))
+         (ngit-merge-resolve-strategy (equal strategy "resolve"))
+         (ngit-merge-legacy-messages (equal strategy "recursive"))
          result)
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
@@ -598,7 +599,7 @@ when the command fails before committing; return 2."
                  (throw 'ngit-seq-pick-result (ngit-seq-reschedule repo hex))
                (ngit--die-with 128 "error: failed to execute internal merge for %s\nfatal: %s failed"
                                (cadr err) action)))))
-    (when (equal strategy "recursive")
+    (when (member strategy '("recursive" "ours"))
       (setq result (plist-put result :keep-auto-merge t)))
     (condition-case err
         (ngit-merge-apply repo result ours (and rebase 'rebase))
@@ -688,15 +689,10 @@ when the command fails before committing; return 2."
   "Report a pick which `rebase --empty=stop' halts on, all on stderr."
   (ngit-native-write-stderr (concat ngit-seq-empty-advice "rebase --skip'\n"))
   (ngit--flush)
-  (let ((outer ngit--out) (text ""))
-    (setq ngit--out nil)
-    (with-temp-buffer
-      (let ((standard-output (current-buffer)))
-        (ngit-cmd-status repo '("--long"))
-        (ngit--flush)
-        (setq text (buffer-string))))
-    (setq ngit--out outer)
-    (ngit-native-write-stderr text)))
+  (ngit-native-write-stderr
+   (ngit-refname-bytes
+    (ngit--collect-output (lambda () (ngit-cmd-status repo '("--long")))
+                          (lambda (parts) (apply #'concat parts))))))
 
 (defun ngit-seq-refresh (repo)
   "Refresh carried entries once, as sequencer.c read_and_refresh_cache does."
@@ -1317,6 +1313,7 @@ TODO is the list as it was before LINE was taken from it."
     (while (and lines (eql status 0))
       (let* ((line (pop lines))
              (todo (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
+             (rest (ngit-rebase-todo-rest todo))
              (line (if (string-match-p "\\`[a-z-]+ \\(?:-[cC] \\)?[0-9a-f]\\{4,39\\}\\(?: \\|\\'\\)" line)
                        ;; Typed by hand and left in the list.
                        (progn (require 'ngit-rebase-todo)
@@ -1324,11 +1321,12 @@ TODO is the list as it was before LINE was taken from it."
                      line))
              (exec (and (string-prefix-p "exec " line) (substring line 5))))
         (setq number (1+ number))
-        (ngit-rebase-write repo "git-rebase-todo" (ngit-rebase-todo-rest todo))
+        (ngit-rebase-write repo "git-rebase-todo"
+                           (replace-regexp-in-string "\n\n+\\'" "\n" rest))
         ;; Comments and blank lines go to `done' with the command after them.
         (ngit-write-file (ngit--merge-file repo "rebase-merge/done")
                          (let ((taken (substring todo 0 (- (length todo)
-                                                           (length (ngit-rebase-todo-rest todo))))))
+                                                           (length rest)))))
                            (cond ((equal taken "") (concat line "\n"))
                                  ((string-suffix-p "\n" taken) taken)
                                  (t (concat taken "\n"))))
@@ -1635,11 +1633,12 @@ TODO is the list as it was before LINE was taken from it."
   (let ((raw (ngit-read-ref repo "HEAD")))
     (and (string-prefix-p "ref: " raw) (substring raw 5))))
 
-(defun ngit-rebase-plain-backup (repo lines todo help)
+(defun ngit-rebase-plain-backup (repo lines todo help update-refs)
   "The backup of the list TODO, of LINES and HELP, of a rebase without -i."
-  (if (not (seq-some (lambda (name) (ngit-config-get repo name))
-                     '("rebase.abbreviatecommands" "rebase.missingcommitscheck"
-                       "core.commentchar" "core.commentstring")))
+  (if (not (or update-refs
+               (seq-some (lambda (name) (ngit-config-get repo name))
+                         '("rebase.abbreviatecommands" "rebase.missingcommitscheck"
+                           "core.commentchar" "core.commentstring"))))
       (concat todo help)
     (require 'ngit-rebase-todo)
     (concat (if lines (ngit-rebase-todo-display repo lines t) todo)
@@ -1688,7 +1687,7 @@ TODO is the list as it was before LINE was taken from it."
         (quiet nil) (alone (null (cdr args))) (autostash 'config)
         (force nil) (force-rebase-option nil) (signoff nil) (cdate nil) (idate nil) (keep-base nil)
         (verbose nil) (stat (ngit-config-bool repo "rebase.stat" nil))
-        (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil)
+        (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil) (invalid-whitespace nil)
         (apply-context nil) (empty-invalid nil)
         (execs nil) (empty nil) (allow-empty-message nil) (keep-empty t)
         (reapply 'unset) (reapply-explicit nil) (root nil)
@@ -1788,7 +1787,7 @@ TODO is the list as it was before LINE was taken from it."
                        (substring arg 13))
                      apply-backend t apply-explicit t apply-option t)
                (unless (member whitespace '("nowarn" "warn" "fix" "strip" "error" "error-all"))
-                 (ngit--die "fatal: Invalid whitespace option: '%s'" whitespace)))
+                 (setq invalid-whitespace whitespace)))
               ((string-prefix-p "-C" arg)
                (let ((value (if (equal arg "-C")
                                 (or (pop args) (ngit--option-missing "rebase" arg))
@@ -1819,6 +1818,8 @@ TODO is the list as it was before LINE was taken from it."
     ;; git reads the configured mode whatever the command line says.
     (let ((configured (ngit-rebase-config-merges repo)))
       (when (eq rebase-merges 'config) (setq rebase-merges (and (not control) configured))))
+    (when invalid-whitespace
+      (ngit--die "fatal: Invalid whitespace option: '%s'" invalid-whitespace))
     (when (eq autosquash 'config)
       (setq autosquash (ngit-config-bool repo "rebase.autosquash" nil)))
     (when (eq update-refs 'config)
@@ -1841,6 +1842,8 @@ TODO is the list as it was before LINE was taken from it."
       (ngit--die "fatal: options '--keep-base' and '--onto' cannot be used together"))
     (when (and keep-base root)
       (ngit--die "fatal: options '--keep-base' and '--root' cannot be used together"))
+    (when (and root fork-point)
+      (ngit--die "fatal: options '--root' and '--fork-point' cannot be used together"))
     (when (or (and apply-requested merge-requested)
               (and apply-option (or merge-requested (and ignore-space (not apply-requested)))))
       (ngit--die-with 128 "fatal: apply options and merge options cannot be used together"))
@@ -2109,7 +2112,9 @@ TODO is the list as it was before LINE was taken from it."
             (let ((from (car (ngit-merge-bases repo (ngit-commit onto)
                                                (list (ngit-commit original))))))
               (when verbose
-                (ngit--emit "Changes from " (if from (ngit--c-hex from) "") " to " onto ":\n"))
+                (ngit--emit (if from (concat "Changes from " (ngit--c-hex from) " to ")
+                              "Changes to ")
+                            onto ":\n"))
               (require 'ngit-rename)
               (let ((changes (ngit-diffcore-rename
                               repo (ngit-diff-trees repo (and from (ngit-seq-tree repo (ngit--c-hex from)))
@@ -2236,7 +2241,8 @@ TODO is the list as it was before LINE was taken from it."
                (concat "\n# Rebase " (ngit-rebase-range repo upstream original)
                        " onto " (ngit-abbrev repo onto)
                        (format " (%d command%s)\n" count (if (= count 1) "" "s"))
-                       ngit-rebase-todo-help))))
+                       ngit-rebase-todo-help)
+               update-refs)))
             (when reschedule
               (ngit-rebase-write repo "reschedule-failed-exec" "")
               (ngit-seq-remove repo "rebase-merge/no-reschedule-failed-exec"))
