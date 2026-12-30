@@ -4142,7 +4142,9 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                 (ngit-native-write-stderr
                  (format "fatal: the receiving end does not support %s\n" unsupported))
                 (ngit--die "")))
-            (ngit-tr--push-validate repo remote updates (or force mirror) (nreverse leases) lease-all includes)
+            (ngit-tr--push-validate repo remote updates
+                                    (or force (and mirror (not ngit-tr--send-pack-mode)))
+                                    (nreverse leases) lease-all includes)
             (dolist (update updates)
               (when (stringp (aref update 5)) (setq failed (or failed (aref update 5)))))
             (when (and (not ngit-tr--send-pack-mode) (not no-verify)
