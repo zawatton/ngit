@@ -695,6 +695,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
     ;; An ours strategy always records a merge result, which takes precedence
     ;; over merge.ff=only wherever it appears in the strategy list.
     (when (and (member "ours" strategies) (eq ff 'only)) (setq ff 'no))
+    ;; With an explicit octopus strategy followed by a fallback, even a
+    ;; fast-forwardable single head must exercise the requested strategy list.
+    (when (and (equal strategy "octopus") (cdr strategies)) (setq ff 'no))
     ;; The subtree strategy performs its own non-fast-forward tree merge and
     ;; likewise does not use merge.ff=only as an early refusal.
     (when (member "subtree" strategies) (setq ff 'no))
