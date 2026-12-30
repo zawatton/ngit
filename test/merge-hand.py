@@ -101,7 +101,7 @@ def fixture(root, name):
         git(repo, "add", "shared note")
         git(repo, "commit", "-qm", "local addition")
         return repo
-    if name in ("rename-limit-unneeded", "rename-limit-needed"):
+    if name.startswith("rename-limit-"):
         data = b"".join(f"line {i}\n".encode() for i in range(20))
         write(repo, "source", data)
         git(repo, "add", "source")
@@ -115,6 +115,10 @@ def fixture(root, name):
         git(repo, "switch", "-q", "main")
         if name == "rename-limit-needed":
             write(repo, "source", data.replace(b"line 10\n", b"main\n"))
+        elif name == "rename-limit-shared-add":
+            write(repo, "decoy", b"unrelated\n")
+        elif name == "rename-limit-destination-collision":
+            write(repo, "destination", b"a second addition\n")
         write(repo, "main-only", b"main\n")
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", "other head")
@@ -621,7 +625,7 @@ def cases():
                     ("config", setting, "false")))
     yield Case("merge-resolve-refuse-dirty", "dirty",
                ("merge-resolve", "base", "--", "HEAD", "side"))
-    for relevance in ("needed", "unneeded"):
+    for relevance in ("needed", "unneeded", "shared-add", "destination-collision"):
         yield Case(f"merge-rename-limit-{relevance}", f"rename-limit-{relevance}",
                    ("-c", "merge.renameLimit=1", "merge", "--no-edit", "side"))
     for head in ("base", "side"):

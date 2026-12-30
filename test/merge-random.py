@@ -240,6 +240,42 @@ def compare(ngit, template, root, seed, case, rng):
         actual = run([ngit, *args], ngitrepo, env)
         return compare_result("staged stat attribute contexts", args, expected, actual,
                               gitrepo, ngitrepo)
+    if case % 23 == 4:
+        source = rng.choice(["source", "rename source", "original-é"])
+        destination = rng.choice(["destination", "new name", "renamed-é"])
+        collision = rng.choice(["shared", "destination", "modified-source"])
+        lines = [f"rename source {n}\n".encode() for n in range(20)]
+        edited = rng.randrange(len(lines))
+        for repo in (gitrepo, ngitrepo):
+            git(repo, "checkout", "-qb", "rename-limit-base", "HEAD^")
+            git(repo, "config", "merge.default", "text")
+            with open(os.path.join(repo, source), "wb") as f:
+                f.writelines(lines)
+            git(repo, "add", "--", source)
+            git(repo, "commit", "-qm", "rename base")
+            git(repo, "checkout", "-qb", "rename-limit-peer")
+            git(repo, "mv", "--", source, destination)
+            with open(os.path.join(repo, destination), "wb") as f:
+                f.writelines(lines[:edited] + [b"rename edit\n"] + lines[edited + 1:])
+            with open(os.path.join(repo, "rename-decoy"), "wb") as f:
+                f.write(b"separate addition\n")
+            git(repo, "add", "--", destination, "rename-decoy")
+            git(repo, "commit", "-qm", "rename source")
+            git(repo, "checkout", "-q", "rename-limit-base")
+            path, content = {
+                "shared": ("rename-decoy", b"separate addition\n"),
+                "destination": (destination, b"independent addition\n"),
+                "modified-source": (source, b"source modified in current head\n"),
+            }[collision]
+            with open(os.path.join(repo, path), "wb") as f:
+                f.write(content)
+            git(repo, "add", "--", path)
+            git(repo, "commit", "-qm", "other head")
+        args = ["-c", "merge.renameLimit=1", "merge", "--no-edit", "rename-limit-peer"]
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("rename limit source relevance", args, expected, actual,
+                              gitrepo, ngitrepo)
     if rng.random() < 0.025:
         topic = rng.choice(["orphan", "topic/orphan"])
         for repo in (gitrepo, ngitrepo):
