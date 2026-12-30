@@ -2418,7 +2418,7 @@ A tag that is only the source of a refspec is still followed, as in git."
               (ngit-neg-resolve-tips repo (nreverse ngit-tr--negotiation-tips))))
       (unless negotiate-only
         (let ((bundle-uri (ngit-config-get repo "fetch.bundleuri")))
-          (when bundle-uri
+          (when (and bundle-uri (not (string-empty-p bundle-uri)))
             (require 'ngit-clone-bundle)
             (ngit-clone-bundle-bootstrap repo bundle-uri t))))
       (cond
