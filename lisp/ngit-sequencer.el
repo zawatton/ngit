@@ -596,6 +596,7 @@ when the command fails before committing; return 2."
         (ngit-seq-report-pick-failure repo action hex subject)
         (when (or rebase (= status 1))
           (ngit-seq-conflict-hint repo action no-commit rebase))
+        (when rebase (ngit-rerere repo (plist-get opts :rerere)))
         (throw 'ngit-seq-pick-result (if rebase 1 status))))
     (when (and (equal base next)
                (or subtree (and (not rebase) (equal strategy "recursive"))
@@ -1951,6 +1952,8 @@ TODO is the list as it was before LINE was taken from it."
                (ignore-whitespace . ,(and ignore-space (not apply-requested)))))
               'merge)
       (setq apply-backend nil))
+    (when (and reschedule-explicit reschedule (not interactive) (null execs))
+      (ngit--die-with 128 "fatal: --reschedule-failed-exec requires --exec or --interactive"))
     (when apply-backend
       (setq rebase-merges nil update-refs nil autosquash nil reschedule nil))
     (when (and (not interactive) (not autosquash-explicit))
@@ -2332,6 +2335,7 @@ TODO is the list as it was before LINE was taken from it."
           ;; A detached HEAD that stays where it is gets no reflog entry.
           (unless (and (equal branch "HEAD") (equal base old))
             (ngit--switch-write-head repo nil base old (concat (ngit-rebase-action) " (start): checkout " onto-name) old))
+          (when apply-backend (ngit-seq-remove repo "AUTO_MERGE"))
           (setq started t)
           (ngit-hook-run repo "post-checkout" (list old base "1"))
           (let ((ngit-rebase-apply-backend apply-backend)
