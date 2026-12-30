@@ -2483,7 +2483,8 @@ A tag that is only the source of a refspec is still followed, as in git."
         (ngit--die "fatal: must supply remote when using --negotiate-only"))
       (when (and (or batch all multiple) (stringp ngit-tr--filter-option))
         (ngit--die "fatal: --filter can only be used with the remote configured in extensions.partialclone"))
-      (when (and ngit-tr--negotiation-tips (not batch))
+      (when (and ngit-tr--negotiation-tips
+                 (or negotiate-only (and (not (or batch all remote)) (ngit-tr--no-remote-p repo))))
         (setq ngit-tr--negotiation-tips
               (ngit-neg-resolve-tips repo (nreverse ngit-tr--negotiation-tips))))
       (unless negotiate-only
@@ -2664,6 +2665,9 @@ A tag that is only the source of a refspec is still followed, as in git."
         (ngit-config-set repo "core.repositoryformatversion" "1")
         (ngit-config-set-batch repo (ngit-promisor-config remote new-filter))
         (ngit-promisor-warn-invalid-name repo remote))
+      (when ngit-tr--negotiation-tips
+        (setq ngit-tr--negotiation-tips
+              (ngit-neg-resolve-tips repo (nreverse ngit-tr--negotiation-tips))))
       (unless (or tags no-tags)
         (let ((tagopt (ngit-config-get repo (concat "remote." remote ".tagOpt"))))
           (setq no-tags (equal tagopt "--no-tags") tags (equal tagopt "--tags"))))
