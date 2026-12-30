@@ -72,7 +72,8 @@ def one(seed, case, ngit, keep):
     os.chmod(signer, 0o755)
     repos = [os.path.join(top, n) for n in ("git", "ngit")]
     command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-tag", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "push-if-asked", "push-signed", "ref-sign", "ssh-sign", "ssh-verify", "ssh-default", "x509-sign", "x509-verify"])
-    ssh_mode = command in ("ssh-sign", "ssh-verify")
+    push_ssh = command == "push-signed" and bool(rng.randrange(2))
+    ssh_mode = command in ("ssh-sign", "ssh-verify") or push_ssh
     ssh_default_mode = command == "ssh-default"
     x509_mode = command in ("x509-sign", "x509-verify")
     ssh_key = os.path.join(top, "ssh-key")
@@ -281,6 +282,9 @@ def one(seed, case, ngit, keep):
         run(init_remote + [remote], top, env)
         run(["git", "--git-dir", remote, "config", "receive.certNonceSeed", "test-seed"], top, env)
         run(["git", "--git-dir", remote, "config", "gpg.program", signer], top, env)
+        if push_ssh:
+            run(["git", "--git-dir", remote, "config", "gpg.format", "ssh"], top, env)
+            run(["git", "--git-dir", remote, "config", "gpg.ssh.allowedSignersFile", ssh_allowed], top, env)
         hook_log = os.path.join(top, "push-cert-hook.log")
         hook_path = os.path.join(remote, "hooks", "pre-receive")
         with open(hook_path, "w", encoding="utf-8") as f:
@@ -383,6 +387,9 @@ def one(seed, case, ngit, keep):
         run(init_receiver + [receiver], top, env)
         run(["git", "--git-dir", receiver, "config", "receive.certNonceSeed", "test-seed"], top, env)
         run(["git", "--git-dir", receiver, "config", "gpg.program", signer], top, env)
+        if push_ssh:
+            run(["git", "--git-dir", receiver, "config", "gpg.format", "ssh"], top, env)
+            run(["git", "--git-dir", receiver, "config", "gpg.ssh.allowedSignersFile", ssh_allowed], top, env)
         receiver_log = os.path.join(top, "ngit-receiver-hook.log")
         open(receiver_log, "w", encoding="utf-8").close()
         receiver_hook = os.path.join(receiver, "hooks", "pre-receive")
