@@ -409,6 +409,48 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def remote_group_refetch_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home, GIT_COMMITTER_DATE="1700000000 +0000")
+    primary = (Path(root) / "repo.git").as_uri()
+    alternate = (Path(root) / "ref-remote.git").as_uri()
+    disabled = rng.choice([[], [], ["--no-auto-maintenance"], ["-c", "gc.autoPackLimit=0"]])
+    origins = []
+    for name in ("group-ref", "group-ngit"):
+        client = os.path.join(root, name)
+        for args in (["clone", "--quiet", primary, client],
+                     ["-C", client, "remote", "add", "second", alternate],
+                     ["-C", client, "config", "remotes.group", "origin second"],
+                     ["-C", client, "config", "gc.autoDetach", "false"]):
+            result = run([git, *args], env)
+            if result.returncode:
+                raise RuntimeError(git_stderr(result))
+        origins.append(client)
+    pushed = run([git, "-C", os.path.join(root, "work"), "push", "--quiet", primary,
+                  f"HEAD:refs/heads/{branch}"], env)
+    if pushed.returncode:
+        raise RuntimeError(git_stderr(pushed))
+    remotes = rng.choice([["group"], ["--multiple", "origin", "second"]])
+    flags = ["--keep", "--refetch", *remotes]
+    if disabled and disabled[0] == "--no-auto-maintenance":
+        flags = disabled + flags
+        disabled = []
+    outcomes = []
+    for executable, client in zip((git, ngit), origins):
+        result = run([executable, *disabled, "fetch", *flags], env, cwd=client)
+        refs = run([git, "for-each-ref"], env, cwd=client)
+        reflogs = run([git, "log", "-g", "--all", "--format=%gd %H %gs"], env, cwd=client)
+        fetch_head = (Path(client) / ".git" / "FETCH_HEAD").read_bytes()
+        outcomes.append((result.returncode, result.stdout, result.stderr,
+                         refs.stdout, reflogs.stdout, fetch_head,
+                         object_inventory(ngit, git, client, home)))
+    expected, actual = outcomes
+    return (expected == actual,
+            f"group refetch options={disabled + flags!r} Git={expected[:3]!r} ngit={actual[:3]!r} "
+            f"refs_equal={expected[3] == actual[3]} reflogs_equal={expected[4] == actual[4]} "
+            f"fetch_head_equal={expected[5] == actual[5]} objects_equal={expected[6] == actual[6]}",
+            "fetch-group-refetch")
+
+
 def signed_send_pack_validation_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     remote = os.path.join(root, "empty.git")
@@ -1542,6 +1584,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 199 == 0:
+            return remote_group_refetch_case(root, branch, rng, ngit, git, home)
         if seed % 197 == 0:
             return signed_send_pack_validation_case(root, rng, ngit, git, home)
         if seed % 193 == 0:
