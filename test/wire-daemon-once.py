@@ -12,7 +12,10 @@ listener = socket.socket()
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind(("127.0.0.1", port))
 listener.listen(2)
-listener.settimeout(30)
+# Some valid comparisons (for example push.default=upstream without a
+# configured upstream) finish locally and open no connection.  Do not keep
+# the random harness waiting for a request that the command correctly skips.
+listener.settimeout(3)
 with open(ready_file, "w", encoding="ascii") as stream:
     stream.write("ready\n")
 for index in range(2):
