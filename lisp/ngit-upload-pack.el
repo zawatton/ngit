@@ -313,6 +313,9 @@
             (ngit-upload--v2 conn repo refs)
           (ngit-upload--v0 conn repo refs (if (member "version=1" version) 1 0)))
       (ngit-transport-read-timed-out (signal (car err) (cdr err)))
+      (ngit-upload-shallow-no-commits
+       (ngit-native-write-stderr "fatal: no commits selected for shallow requests\n")
+       (kill-emacs 128))
       (ngit-upload-refused
        ;; The reason is on standard error already.
        (ngit-upload--send conn (concat "ERR " (cadr err)))

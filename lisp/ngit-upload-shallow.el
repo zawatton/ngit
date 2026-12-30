@@ -5,6 +5,8 @@
 
 (declare-function ngit-upload--oid "ngit-upload-pack" (oid))
 
+(define-error 'ngit-upload-shallow-no-commits "No commits selected for shallow requests")
+
 (defun ngit-upload-shallow--arg (repo arg state)
   (cond
    ((string-prefix-p "shallow " arg)
@@ -90,7 +92,7 @@
                 depth (1+ depth))))
       (setq selected (ngit-upload-shallow--ancestry repo roots server depth since excluded))
       (when (and (or since exclude) (= 0 (hash-table-count selected)))
-        (error "fatal: no commits selected for shallow requests"))
+        (signal 'ngit-upload-shallow-no-commits nil))
       (maphash (lambda (oid entry)
                  (when (or (member oid server)
                            (if depth
