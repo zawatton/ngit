@@ -1289,6 +1289,8 @@ then lets a repository of another format go on."
             (ngit-delete-file (concat tmp ".idx")))
           (when (file-exists-p tmp) (ngit-delete-file tmp)))))))
 
+(declare-function ngit--tag-version-cmp-repo "ngit-tag" (repo left right))
+
 (defun ngit-cmd-ls-remote (repo args)
   (let (heads tags symrefs refs-only quiet exit-code names remote sort-key literal sort-descending
         (ngit-tr--upload-program nil)
@@ -1333,14 +1335,25 @@ then lets a repository of another format go on."
               (let* ((adv (ngit-tr--advertise
                            conn nil (append (and tags '("refs/tags/"))
                                             (and heads '("refs/heads/")))))
-                     (refs (car adv)))
-                (when (and sort-key (not (eq sort-key 'url)))
+                     (refs (car adv))
+                     (sort-by-name (and sort-key (not (eq sort-key 'url))))
+                     (separate-peeled (and (not refs-only) (or sort-by-name names))))
+                (when separate-peeled
                   (setq refs
-                        (sort refs
-                              (lambda (left right)
-                                (if sort-descending
-                                    (string> (car left) (car right))
-                                  (string< (car left) (car right)))))))
+                        (cl-mapcan (lambda (ref)
+                                     (cons ref (when (nth 3 ref)
+                                                 (list (list (concat (car ref) "^{}") (nth 3 ref))))))
+                                   refs)))
+                (when sort-by-name
+                  (let ((version-sort (member sort-key '("version:refname" "v:refname"))))
+                    (when version-sort (require 'ngit-tag))
+                    (setq refs
+                          (sort refs
+                                (lambda (left right)
+                                  (let ((from (car (if sort-descending right left)))
+                                        (to (car (if sort-descending left right))))
+                                    (if version-sort (< (ngit--tag-version-cmp-repo repo from to) 0)
+                                      (string< from to))))))))
                 (unless (ngit-tr--inline-p conn) (ngit-transport-write conn "0000"))
                 (when (and implicit (not quiet)) (ngit-native-write-stderr (concat "From " (ngit-tr--display-url url) "\n")))
                 (dolist (ref refs)
@@ -1356,7 +1369,8 @@ then lets a repository of another format go on."
                       (setq count (1+ count))
                       (when (and symrefs (nth 2 ref)) (ngit--emit "ref: " (nth 2 ref) "\t" name "\n"))
                       (ngit--emit oid "\t" name "\n")
-                      (when (and (nth 3 ref) (not refs-only)) (ngit--emit (nth 3 ref) "\t" name "^{}\n")))))
+                      (when (and (nth 3 ref) (not refs-only) (not separate-peeled))
+                        (ngit--emit (nth 3 ref) "\t" name "^{}\n")))))
                 (if (and exit-code (= count 0)) 2 0))
             (ngit-tr--finish-write conn)
             (ngit-tr--close conn)))))))
