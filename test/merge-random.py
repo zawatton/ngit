@@ -172,13 +172,20 @@ def compare(ngit, template, root, seed, case, rng):
         attrs = directory + "/.gitattributes"
         rule, no_rule = b"* text eol=crlf\n", b"# no checkout rule\n"
         old_rule, new_rule = rng.choice([(rule, no_rule), (no_rule, rule)])
+        # Exercise both timestamp relationships with the same preconditions
+        # in the twins, regardless of when Git writes their index files.
+        racy = case % 2 == 0
+        stamp = int(time.time()) + 3600 if racy else 1700000000
         for repo in (gitrepo, ngitrepo):
             os.makedirs(os.path.join(repo, directory))
             for name, data in ((attrs, old_rule), (path, b"before\n")):
-                with open(os.path.join(repo, name), "wb") as stream:
+                filename = os.path.join(repo, name)
+                with open(filename, "wb") as stream:
                     stream.write(data)
+                os.utime(filename, (stamp, stamp))
             git(repo, "add", "--", directory)
             git(repo, "commit", "-qm", "patch base")
+            git(repo, "update-index", "--refresh")
         patchrepo = os.path.join(root, "patch-%d" % case)
         shutil.copytree(gitrepo, patchrepo, symlinks=True)
         for name, data in ((attrs, new_rule), (path, b"after\n")):
