@@ -238,6 +238,8 @@
 
 (defun ngit-am--mails (repo files format keep-cr)
   "The mails of FILES in FORMAT, nil to detect it (split_mail)."
+  (when (member "" files)
+    (ngit--die "fatal: could not open '' for reading: No such file or directory"))
   (let* ((top (ngit-repo-toplevel repo))
          (prefix (and top (file-relative-name default-directory top)))
          (prefix (if (or (null prefix) (string-prefix-p "." prefix)) "" (concat prefix "/")))
