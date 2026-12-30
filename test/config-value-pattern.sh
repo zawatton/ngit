@@ -15,9 +15,13 @@ git config http.proxy generic
 git config http.https://example.com/a.proxy path-a
 git config demo.color 'bold red'
 git config demo.normal normal
+git config demo.colorbool always
+git config demo.nocolor never
+git config demo.autocolor auto
+git config demo.badbool 'red bold'
 cp -a . "$root/ngit-repo"
 cd "$root/ngit-repo" || exit 1
-for args in '--get demo.value alpha' '--get demo.value beta' '--get demo.value z' '--get demo.value a.*' '--get-all demo.value a.*' '--get demo.empty ^$' '--fixed-value --get demo.value alpha' '--fixed-value --get demo.value a.*' '--fixed-value --get-all demo.value alpha' '--get-regexp demo.value' '--get-regexp demo.value alpha' '--get-regexp demo.value z' '--fixed-value --get-regexp demo.value alpha' '--get-regexp [' '--get-regexp' '--get-urlmatch http.proxy https://example.com/a/b' '--get-urlmatch http.proxy https://example.com/abc' '--get-urlmatch http.missing https://example.com/a' '--get-urlmatch http.proxy nope' '--get-urlmatch' '--fixed-value --get-urlmatch http.proxy https://example.com/' '--get-color demo.color' '--get-color demo.normal' '--get-color demo.missing' '--get-color demo.missing blue' '--get-color demo.empty'; do
+for args in '--get demo.value alpha' '--get demo.value beta' '--get demo.value z' '--get demo.value a.*' '--get-all demo.value a.*' '--get demo.empty ^$' '--fixed-value --get demo.value alpha' '--fixed-value --get demo.value a.*' '--fixed-value --get-all demo.value alpha' '--get-regexp demo.value' '--get-regexp demo.value alpha' '--get-regexp demo.value z' '--fixed-value --get-regexp demo.value alpha' '--get-regexp [' '--get-regexp' '--get-urlmatch http.proxy https://example.com/a/b' '--get-urlmatch http.proxy https://example.com/abc' '--get-urlmatch http.missing https://example.com/a' '--get-urlmatch http.proxy nope' '--get-urlmatch' '--fixed-value --get-urlmatch http.proxy https://example.com/' '--get-color demo.color' '--get-color demo.normal' '--get-color demo.missing' '--get-color demo.missing blue' '--get-color demo.empty' '--get-colorbool demo.colorbool' '--get-colorbool demo.colorbool true' '--get-colorbool demo.nocolor true' '--get-colorbool demo.autocolor' '--get-colorbool demo.missing' '--get-colorbool demo.missing true' '--get-colorbool demo.badbool true' '--get-colorbool'; do
   set +e
   git config $args >"$root/git.out" 2>"$root/git.err"; gs=$?
   "$ngit" config $args >"$root/ngit.out" 2>"$root/ngit.err"; ns=$?
@@ -29,4 +33,4 @@ for args in '--get demo.value alpha' '--get demo.value beta' '--get demo.value z
     exit 1
   fi
 done
-printf 'PASS config value patterns, get-regexp, get-urlmatch, and get-color: 25 cases\n'
+printf 'PASS config value patterns, get-regexp, get-urlmatch, and color: 32 cases\n'
