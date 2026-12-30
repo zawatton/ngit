@@ -69,7 +69,12 @@
         (complete (ngit--pq-new t))
         (tips (or (and selected-tips
                        (mapcar (lambda (revision)
-                                 (list revision (ngit-rev-parse repo revision)))
+                                 (let ((oid (condition-case nil
+                                                (ngit-rev-parse repo revision)
+                                              (ngit-rev-unknown-name nil))))
+                                   (unless oid
+                                     (ngit--die "fatal: %s is not a valid object" revision))
+                                   (list revision oid)))
                                selected-tips))
                   (ngit-list-refs repo)))
         (cutoff 0) c)
