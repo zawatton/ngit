@@ -117,7 +117,8 @@ networking disabled and image pulls disabled.
   hook variables. =test/sign-random.py= compares these paths with Git over
   local and smart HTTP transports, including SHA-256, fake signing failures
   and generated SSH keys. Its =--compatibility= cases compare verification of
-  each client's signatures, check dual signature headers and mergetags,
+  each client's signatures, including a generated X.509 certificate when
+  OpenSSL and gpgsm are installed. They check dual signature headers and mergetags,
   compare the todo list, refs and index after a failed signed rebase, and run
   both receivers over smart HTTP to check the nonce window and hook environment.
   =test/sign-manual-cases.py= follows the command synopses and tests paired
