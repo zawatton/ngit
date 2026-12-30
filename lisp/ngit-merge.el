@@ -658,9 +658,6 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
     ;; The subtree strategy performs its own non-fast-forward tree merge and
     ;; likewise does not use merge.ff=only as an early refusal.
     (when (and (member "subtree" strategies) (eq ff 'only)) (setq ff 'no))
-    ;; git's other strategies take their own options; ours ignores them.
-    (when (and xopts (not (member strategy '(nil "ort" "recursive" "ours" "subtree"))))
-      (ngit--die "ngit: merge -s %s with -X is not supported" strategy))
     (when (and quit (not alone))
       (ngit--die "ngit: merge --quit with other arguments is not supported"))
     (when (and (or abort continue) (not alone))
@@ -704,7 +701,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              (_ (when (and heads (car heads) (not (getenv "GIT_REFLOG_ACTION")))
                   (setq action (ngit-octopus-action heads))))
              (_ (when (and heads (= (length (car heads)) 1)
-                           (member strategy '(nil "ort" "recursive" "subtree")))
+                           (member strategy '(nil "ort" "recursive" "resolve" "subtree")))
                   ;; One head remains, so this is an ordinary merge.
                   (let ((only (car (car heads))))
                     (setq name (aref only 0) titled (nth 2 heads) heads nil))))
@@ -777,7 +774,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                           "hint: Diverging branches can't be fast-forwarded, you need to either:\nhint:\nhint: \tgit merge --no-ff\nhint:\nhint: or:\nhint:\nhint: \tgit rebase\nhint:\nhint: Disable this message with \"git config advice.diverging false\"\n" "")
                       "fatal: Not possible to fast-forward, aborting.")))
          (t
-          (when (and (cdr strategies) (not quiet))
+          (when (and (cdr strategies) (not quiet)
+                     (or (null head) (not (equal head remote))))
             (ngit--emit "Trying merge strategy " strategy "...\n"))
           (when (and (member strategy '("recursive" "subtree")) (>= verbosity 5))
             (ngit-merge--recursive-verbose repo head name bases))
