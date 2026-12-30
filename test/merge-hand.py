@@ -178,7 +178,7 @@ def fixture(root, name):
         git(repo, "commit", "-qam", "rename and modify")
         return repo
 
-    if name == "am-renamed-preimage":
+    if name in ("am-renamed-preimage", "recursive-renamed-preimage"):
         data = b"".join(f"line {i}\n".encode() for i in range(20))
         write(repo, "source", data)
         git(repo, "add", "source")
@@ -189,6 +189,9 @@ def fixture(root, name):
         git(repo, "commit", "-qam", "side edit")
         git(repo, "switch", "-q", "main")
         git(repo, "mv", "source", "moved")
+        if name == "recursive-renamed-preimage":
+            write(repo, "moved", data.replace(b"line 12\n", b"another edit\n"))
+            git(repo, "add", "moved")
         git(repo, "commit", "-qm", "move original")
         return repo
 
@@ -634,6 +637,8 @@ def cases():
                ("merge", "-s", "subtree", "--squash", "side"), (("add", "--", "a file"),))
     yield Case("two-renames-share-destination", "two-source-renames",
                ("merge", "--no-edit", "side"))
+    yield Case("recursive-rename-undo-source", "recursive-renamed-preimage",
+               ("merge", "-s", "recursive", "--no-edit", "side"))
     for renames in ("true", "false"):
         yield Case(f"am-fallback-renames-{renames}", "am-renamed-preimage",
                    ("-c", f"merge.renames={renames}", "am", "-3"), stdin=b"@patch:side@")
