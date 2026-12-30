@@ -15,6 +15,24 @@
                     (t "localhost"))))
     (format "fetch-pack %d on %s\n" (emacs-pid) host)))
 
+(defun ngit-fetch-pack--install (repo path check)
+  "Unpack small transfers into REPO or retain the received pack at PATH."
+  (let* ((limit (ngit-config-int repo "fetch.unpackLimit" -1))
+         (limit (if (< limit 0) (ngit-config-int repo "transfer.unpackLimit" 100) limit))
+         (limit (if (< limit 0) 100 limit))
+         (header (and (not ngit-tr--keep-received-pack)
+                      (>= (ngit-native-file-size path) 12)
+                      (ngit-native-read-bytes path 0 12))))
+    (if (and header (or (zerop limit) (< (ngit--be32 header 8) limit))
+             (not ngit-tr--filter))
+        (let* ((ngit-pack--thin-bases nil)
+               (records (ngit-pack--scan path nil repo)))
+          (dolist (record records)
+            (ngit-write-object repo (symbol-name (aref record 6)) (aref record 7))))
+      (let ((ngit-tr--keep-received-pack (or ngit-tr--keep-received-pack
+                                           (ngit-fetch-pack--keep-message))))
+        (ngit-tr--install-pack repo path check)))))
+
 (defun ngit-fetch-pack--diag-decode (url)
   "Decode the nonzero percent escapes in URL for display."
   (replace-regexp-in-string
@@ -84,6 +102,7 @@
         (ngit-tr--fetch-progress nil)
         (ngit-tr--thin-pack nil)
         (ngit-tr--keep-received-pack nil)
+        (ngit-tr--receive-pack-installer #'ngit-fetch-pack--install)
         (ngit-tr--kept-pack nil)
         (ngit-tr--depth nil)
         (ngit-tr--depth-relative nil)
