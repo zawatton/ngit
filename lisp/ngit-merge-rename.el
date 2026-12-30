@@ -15,13 +15,15 @@
 (defvar ngit-merge-ancestor-label)
 (defvar ngit-merge-marker-extra)
 (defvar ngit-merge-in-memory)
+(defvar ngit-merge-resolve-strategy nil)
 
 (defun ngit-merge-renames-p (repo)
   "Return whether the default ort-compatible merge detects file renames.
 Git 2.47 ort ignores detect_renames, including merge.renames=false;
-merge.renameLimit still bounds its similarity search."
+merge.renameLimit still bounds its similarity search.  Resolve merges
+the index by path without looking for renames."
   (ignore repo)
-  t)
+  (not ngit-merge-resolve-strategy))
 
 (autoload 'ngit-merge-rename--candidates "ngit-merge-rename-candidates")
 (autoload 'ngit-merge-directory-map "ngit-merge-rename-candidates")
