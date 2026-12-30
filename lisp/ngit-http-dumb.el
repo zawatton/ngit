@@ -67,7 +67,8 @@
       (setq refs (nreverse refs))
       (when oid (push (list "HEAD" oid target nil) refs)))
     (let ((format (if (= (or width 40) 64) "sha256" "sha1")))
-      (when width (ngit-tr--adopt-format format 0))
+      (when (and width (or ngit-tr--clone ngit-tr--any-format))
+        (ngit-tr--adopt-format format 0))
       (list refs (list (concat "object-format=" format)) 0))))
 
 (defun ngit-http-dumb--copy-file (file path)

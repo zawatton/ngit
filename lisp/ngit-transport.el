@@ -2312,6 +2312,12 @@ A tag that is only the source of a refspec is still followed, as in git."
                   (and (not (or tags no-tags))
                        (seq-some (lambda (item) (and (nth 2 item) (not (nth 5 item)))) mapping)))
                  wants)
+            ;; A dumb advertisement can be read even when no object from it
+            ;; could be stored in this repository. Check only selected refs.
+            (when (and mapping refs (fboundp 'ngit-http-dumb-p) (ngit-http-dumb-p conn)
+                       (/= (length (nth 1 (car refs))) ngit-hash-hex))
+              (ngit--die-with 1 "fatal: bad revision '%s'\nerror: URL did not send all necessary objects"
+                             (nth 1 (car mapping))))
             (unless (or update-head-ok (ngit-config-bool repo "core.bare" nil))
               (dolist (item mapping)
                 (when (and (nth 2 item) (string-prefix-p "refs/heads/" (nth 2 item)))
