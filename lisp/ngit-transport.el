@@ -734,10 +734,10 @@ then lets a repository of another format go on."
     ;; The mark must exist before the pack it protects does.
     (when ngit-tr--promisor
       (ngit-write-file (concat base ".promisor") ngit-tr--promisor))
-    (when shared
+    (when (or shared ngit-tr--keep-received-pack)
       (dolist (file (list path idx))
         (set-file-modes file (ngit-native-creation-mode #o444))
-        (ngit--adjust-shared-permissions file shared)))
+        (when shared (ngit--adjust-shared-permissions file shared))))
     (let* ((keep-path (and ngit-tr--keep-received-pack (concat base ".keep")))
            (locked (and ngit-tr--keep-received-pack
                         (condition-case nil
@@ -747,10 +747,18 @@ then lets a repository of another format go on."
            installed)
       (unwind-protect
           (progn
-            (ngit-rename-file path (concat base ".pack") t)
-            (ngit-rename-file idx final-index t)
-            (when ngit-tr--keep-received-pack
-              (ngit-pack--write-reverse-index repo final-index))
+            (if keep-path
+                (progn
+                  (condition-case nil
+                      (ngit-rename-file path (concat base ".pack"))
+                    (file-already-exists nil))
+                  (condition-case nil
+                      (ngit-rename-file idx final-index)
+                    (file-already-exists (ngit-delete-file idx)))
+                  (ngit-pack--write-reverse-index
+                   repo final-index nil (ngit-native-creation-mode #o444)))
+              (ngit-rename-file path (concat base ".pack") t)
+              (ngit-rename-file idx final-index t))
             (setq installed t)
             (when locked (setq ngit-tr--kept-pack (car indexed))))
         (when (and locked (not installed))

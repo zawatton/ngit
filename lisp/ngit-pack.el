@@ -1424,9 +1424,10 @@ resolving or installing objects."
       (ngit-rename-file tmp idx-path t))
     (cons (ngit-hex sum) records)))
 
-(defun ngit-pack--write-reverse-index (repo idx-path &optional force)
+(defun ngit-pack--write-reverse-index (repo idx-path &optional force mode)
   "Write IDX-PATH's reverse index if its pack does not already have one.
-Do nothing when pack.writeReverseIndex is false, unless FORCE."
+Do nothing when pack.writeReverseIndex is false, unless FORCE.
+Use MODE for the new file when supplied."
   (let* ((pack (ngit--open-pack idx-path))
          (count (aref pack 2))
          (reverse-path (concat (file-name-sans-extension idx-path) ".rev")))
@@ -1447,7 +1448,7 @@ Do nothing when pack.writeReverseIndex is false, unless FORCE."
           (store-substring data cursor
                            (ngit-native-read-bytes idx-path (- size (* 2 ngit-hash-raw))
                                                   ngit-hash-raw)))
-        (ngit-write-file reverse-path (concat data (ngit-native-hash data)) t nil #o444)
+        (ngit-write-file reverse-path (concat data (ngit-native-hash data)) t nil (or mode #o444))
         (ngit-repo-adjust-shared-permissions repo reverse-path)))))
 
 (defun ngit-pack--append-bytes (path bytes)

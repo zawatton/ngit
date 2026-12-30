@@ -226,6 +226,48 @@ def remote_helper_case(seed, ngit, git, home):
     return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
 
 
+def fetch_pack_keep_case(root, branch, tag, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    uploader = os.path.join(os.fsdecode(run([git, "--exec-path"], env).stdout).strip(),
+                            "git-upload-pack")
+    url = "file://" + os.path.join(root, "work")
+    config = ["-c", "protocol.version=" + rng.choice(["0", "1", "2"])]
+    options = rng.choice([["--keep"], ["-k"], ["-k", "--keep"]])
+    options += ["--no-progress", "--upload-pack=" + uploader]
+    refs = rng.choice([["refs/heads/" + branch], ["refs/tags/" + tag], []])
+    if not refs:
+        options.append("--all")
+    args = [*config, "fetch-pack", *options, url, *refs]
+
+    def artifacts(directory):
+        objects = os.path.join(directory, ".git", "objects")
+        result = {}
+        for folder, _, names in os.walk(objects):
+            for name in names:
+                path = os.path.join(folder, name)
+                with open(path, "rb") as stream:
+                    data = stream.read()
+                if name.endswith(".keep"):
+                    data = re.sub(rb"(?m)^fetch-pack [1-9][0-9]* on ", b"fetch-pack PID on ", data)
+                result[os.path.relpath(path, objects)] = os.stat(path).st_mode & 0o777, data
+        return result
+
+    outcomes = []
+    for executable, subdir in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        path = os.path.join(root, subdir)
+        result = run([executable, *args], env, cwd=path)
+        outcomes.append((result.returncode, result.stdout, result.stderr,
+                         directory_snapshot(path), artifacts(path)))
+    expected, actual = outcomes
+    if expected == actual:
+        return True, "", "fetch-pack"
+    names = sorted(expected[4].keys() | actual[4].keys())
+    differences = [name for name in names if expected[4].get(name) != actual[4].get(name)]
+    return (False, f"fetch-pack options={config + options + refs!r} "
+            f"Git={expected[:3]!r} ngit={actual[:3]!r} objects={differences!r} "
+            f"repository_files_equal={expected[3] == actual[3]}", "fetch-pack")
+
+
 def one(seed, case, ngit, git, home, keep):
     if seed % 17 == 0:
         return remote_helper_case(seed, ngit, git, home)
@@ -234,6 +276,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 19 == 0:
+            return fetch_pack_keep_case(root, branch, tag, rng, ngit, git, home)
         command = rng.choice(["ls-remote", "clone", "fetch", "push"])
         push_default = None
         protocol_version = "0"
