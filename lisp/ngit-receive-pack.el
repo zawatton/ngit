@@ -854,7 +854,9 @@ SEED and PATH are supplied for a stateless RPC request."
     (unless (= (length paths) 1)
       (ngit--die-with 129 "fatal: %s\n\n%s"
                       (if paths "too many arguments" "you must specify a directory")
-                      (string-remove-suffix "\n" ngit-receive--usage)))
+                      (concat (string-remove-suffix "\n" ngit-receive--usage)
+                              "    --[no-]advertise-refs ...\n"
+                              "                          alias of --http-backend-info-refs\n")))
     (list (car paths) stateless advertise)))
 
 (defun ngit-receive-pack (args)
