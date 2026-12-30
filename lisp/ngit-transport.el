@@ -2024,7 +2024,7 @@ A tag that is only the source of a refspec is still followed, as in git."
            (format "error: could not fetch %s\n" remote)))))
     result))
 
-(defun ngit-tr--fetch-upstream (repo remote branch mapping)
+(defun ngit-tr--fetch-upstream (repo remote branch mapping &optional dry-run)
   (let* ((sources (seq-filter (lambda (item) (not (nth 2 item))) mapping))
          (ref (caar sources))
          (warning
@@ -2039,10 +2039,11 @@ A tag that is only the source of a refspec is still followed, as in git."
            ((string-prefix-p "refs/tags/" ref) "not setting upstream for a remote tag")
            (t "unknown branch type"))))
     (if warning (ngit-native-write-stderr (concat "warning: " warning "\n"))
-      (require 'ngit-config-edit)
-      (let ((key (concat "branch." (ngit-refname-text branch) ".")))
-        (ngit-config-set repo (concat key "remote") remote)
-        (ngit-config-set repo (concat key "merge") (ngit-refname-text ref))))))
+      (unless dry-run
+        (require 'ngit-config-edit)
+        (let ((key (concat "branch." (ngit-refname-text branch) ".")))
+          (ngit-config-set repo (concat key "remote") remote)
+          (ngit-config-set repo (concat key "merge") (ngit-refname-text ref)))))))
 
 (defun ngit-tr--open-fetch (repo url)
   (ngit-tr--open-upload repo url))
@@ -2420,8 +2421,10 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (when (and (nth 2 item) (string-prefix-p "refs/heads/" (nth 2 item)))
                   (let ((where (ngit--branch-checked-out repo (nth 2 item))))
                     (when where
-                      (ngit--die "fatal: refusing to fetch into branch '%s' checked out at '%s'\nfatal: the remote end hung up unexpectedly"
-                                 (nth 2 item) (directory-file-name where)))))))
+                      (ngit--die "fatal: refusing to fetch into branch '%s' checked out at '%s'%s"
+                                 (nth 2 item) (directory-file-name where)
+                                 (if (ngit-shallow-oids repo)
+                                     "\nfatal: the remote end hung up unexpectedly" "")))))))
             (setq wants (nreverse (mapcar #'cadr mapping)))
             ;; Follow tags whose advertised targets are already wanted or
             ;; present.  Other tags are discovered after receiving the pack.
@@ -2690,8 +2693,8 @@ A tag that is only the source of a refspec is still followed, as in git."
             (when (and atomic (not failed) (not dry-run))
               (require 'ngit-transport-fetch-atomic)
               (ngit-tr--atomic-fetch-refs repo (nreverse updates) (nreverse deletions)))
-            (when (and upstream (not dry-run) (not failed))
-              (ngit-tr--fetch-upstream repo remote branch mapping))
+            (when (and upstream (not failed))
+              (ngit-tr--fetch-upstream repo remote branch mapping dry-run))
             (unless (or no-write (and atomic failed))
               (ngit-write-file
              (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo))
@@ -3492,6 +3495,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
   "Non-nil while adapting push transport for the send-pack command.")
 (defvar ngit-tr--fetch-pack-mode nil
   "Non-nil while adapting fetch transport for the fetch-pack command.")
+(defvar ngit-tr--transport-verbose nil)
 (defvar ngit-tr--last-push-remote nil)
 
 (defun ngit-cmd-push (repo args)
@@ -3687,11 +3691,12 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             parsed-specs (mapcar #'ngit-tr--refspec
                                  (or (if tags (cons "refs/tags/*" specs) specs) '(":"))))
       (ngit-tr--push-check-sources repo parsed-specs local-refs url)
-      (setq conn (ngit-tr--open-service
-                  repo url "git-receive-pack"
-                  (or receive-program
-                      (ngit-config-get repo (concat "remote." remote ".receivepack")))
-                  "receive-pack"))
+      (let ((ngit-tr--transport-verbose verbose))
+        (setq conn (ngit-tr--open-service
+                    repo url "git-receive-pack"
+                    (or receive-program
+                        (ngit-config-get repo (concat "remote." remote ".receivepack")))
+                    "receive-pack")))
       (unwind-protect
           (let* ((adv (ngit-tr--advertise conn t)) (refs (car adv))
                  (caps (nth 1 adv))

@@ -7,22 +7,28 @@
 (defconst ngit-git--socket-syscall 41)
 (defconst ngit-git--connect-syscall 42)
 (defconst ngit-git--shutdown-syscall 48)
+(defvar ngit-tr--transport-verbose nil)
 
 (defun ngit-git--ipv4 (host)
   "Resolve HOST to an IPv4 address string."
-  (if (string-match-p "\\`[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\'" host)
-      host
-    (let ((conn (ngit-transport--spawn
-                 (list (ngit-transport--executable "getent") "ahostsv4" host)
-                 process-environment nil)))
-      (unwind-protect
-          (let (line byte)
-            (while (and (setq byte (ngit-transport-read conn 1))
-                        (not (= (aref byte 0) ?\n)))
-              (setq line (concat line byte)))
-            (or (car (split-string (or line "")))
-                (ngit-transport--fail "fatal: unable to resolve host '%s'" host)))
-        (ngit-transport-close conn)))))
+  (let ((address
+         (if (string-match-p "\\`[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\'" host)
+             host
+           (let ((conn (ngit-transport--spawn
+                        (list (ngit-transport--executable "getent") "ahostsv4" host)
+                        process-environment nil)))
+             (unwind-protect
+                 (let (line byte)
+                   (while (and (setq byte (ngit-transport-read conn 1))
+                               (not (= (aref byte 0) ?\n)))
+                     (setq line (concat line byte)))
+                   (car (split-string (or line ""))))
+               (ngit-transport-close conn))))))
+    (unless address
+      (ngit-transport--fail "fatal: unable to resolve host '%s'" host))
+    (when ngit-tr--transport-verbose
+      (ngit-native-write-stderr (format "Looking up %s ... done.\n" host)))
+    address))
 
 (defun ngit-git-transport-open (parsed service &optional version)
   "Open the git:// endpoint PARSED for SERVICE and request its service."
@@ -44,6 +50,9 @@
         (progn
           (let* ((addr (nl-ffi-memory-address sockaddr))
                  (number (string-to-number port)))
+            (when ngit-tr--transport-verbose
+              (ngit-native-write-stderr
+               (format "Connecting to %s (port %s) ... " host port)))
             (ptr-write-u8 addr 0 2)
             (ptr-write-u8 addr 1 0)
             (ptr-write-u8 addr 2 (logand (ash number -8) 255))
@@ -62,6 +71,8 @@
               (when (< rc 0)
                 (ngit-transport--fail "fatal: unable to connect to %s:%s (errno %d)"
                                       host port (- rc))))
+            (when ngit-tr--transport-verbose
+              (ngit-native-write-stderr (format "%s done.\n" address)))
             (setq conn (vector ngit-transport--tag 0 fd fd nil nil nil nil nil nil 'socket))
             (let* ((request (concat service " " path "\0host=" host ":" port "\0"
                                     (if (and version (> version 0))
