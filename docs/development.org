@@ -199,6 +199,12 @@ networking disabled and image pulls disabled.
   tree merge.  The cold =lisp/ngit-merge-shift.el= helper aligns the
   incoming and ancestor trees to the current tree when a subtree option
   is active.  Rebase's apply backend and merge signatures are unsupported.
+- =lisp/ngit-log-remerge.el= reconstructs the merge of a two-parent commit
+  for =log --remerge-diff=. It writes temporary objects to an alternate
+  object store, keeps the objects needed for the displayed patch in memory,
+  and removes the temporary store before printing the patch.
+- =lisp/ngit-merge-index.el= runs index merge programs in operand order.
+  It invokes ngit's =merge-one-file= directly when that program is selected.
 - =lisp/ngit-rebase-merges.el= — cold module of =rebase --rebase-merges=:
   the todo list with its labels, the =label=, =reset= and =merge= commands,
   =--continue= after a merge and the removal of =refs/rewritten=
@@ -957,6 +963,8 @@ python3 test/merge-mix.py     # random histories, sparse and not, against git; n
 sh test/merge-driver.sh     # merge attribute, merge.default and merge.<name>.driver in every command that merges contents
 sh test/rerere.sh           # recorded conflict resolutions in every command that can conflict, and git rerere (NGIT_RERERE_FULL=1 for all combinations)
 python3 test/merge-random.py bin/ngit --seeds 1 --cases 200 # merge, rerere, driver, helper and replay comparisons
+python3 test/merge-hand.py bin/ngit # compare the synopsis cases against Git
+python3 test/merge-hand.py bin/ngit --list # print the case table, including stdin
 python3 test/merge-peer-random.py bin/ngit 1000 25 4 # command sequences against Git with up to four workers
 sh test/format-patch-select.sh  # format-patch commit selection: -N and ranges across merges, date order, X^-N (also log/show/cherry-pick)
 sh test/history-silent-fixes.sh # history pretty formats, notes and empty format-patch commits vs Git
