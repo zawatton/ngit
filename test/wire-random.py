@@ -355,6 +355,59 @@ def rejected_push_pack_case(root, branch, tag, rng, ngit, git, home):
             "push-rejected-pack")
 
 
+def signed_push_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    signer = os.path.join(root, "wire-signer")
+    with open(signer, "w", encoding="utf-8") as stream:
+        stream.write("""#!/bin/sh
+cat >"$WIRE_CERTIFICATE"
+if test "$WIRE_SIGNER" = fail; then
+    printf 'signer unavailable\n' >&2
+    exit 2
+fi
+printf '%s\n' '-----BEGIN PGP SIGNATURE-----' '' 'd2lyZQ==' '-----END PGP SIGNATURE-----'
+printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 0000000000000000000000000000000000000000' >&2
+""")
+    os.chmod(signer, 0o755)
+    source = os.path.join(root, "work")
+    remote = os.path.join(root, "push.git")
+    mode = rng.choice(["signed", "signed", "unsigned", "failure", "dry-run", "unsupported"])
+    command = rng.choice(["send-pack", "push"])
+    options = ["--signed=if-asked"] if mode == "unsupported" else rng.choice([["--signed"], ["--signed=true"]])
+    if mode == "unsigned":
+        options.append("--no-signed")
+    if mode == "dry-run":
+        options.append("--dry-run")
+    if rng.choice([False, True]):
+        options.extend(["--push-option=one", "--push-option=two"])
+    states = []
+    for executable, name in ((git, "git"), (ngit, "ngit")):
+        shutil.copytree(os.path.join(root, "repo.git"), remote)
+        if mode != "unsupported":
+            run([git, "config", "receive.certNonceSeed", "wire-seed"], env, cwd=remote).check_returncode()
+        certificate = os.path.join(root, name + "-certificate")
+        result = run([executable, "-c", "gpg.program=" + signer, command, *options,
+                      "--receive-pack=git receive-pack", "../push.git", "HEAD:refs/heads/" + branch],
+                     dict(env, WIRE_CERTIFICATE=certificate,
+                          WIRE_SIGNER="fail" if mode == "failure" else "ok"), cwd=source)
+        body = None
+        if os.path.exists(certificate):
+            with open(certificate, "rb") as stream:
+                body = stream.read()
+            body = re.sub(rb"(?m)^(pusher .*>) [0-9]+ ([+-][0-9]{4})$", rb"\1 TIME \2", body)
+            body = re.sub(rb"(?m)^nonce [0-9]+-[0-9a-f]+$", b"nonce NONCE", body)
+        inventory = run([git, "cat-file", "--batch-all-objects", "--batch-check"], env, cwd=remote)
+        inventory.check_returncode()
+        states.append(((result.returncode, result.stdout, result.stderr), body,
+                       inventory.stdout, directory_snapshot(remote)))
+        shutil.rmtree(remote)
+    expected, actual = states
+    return (expected == actual, f"signed push mode={mode} command={command} options={options!r} "
+            f"Git={expected[0]!r} ngit={actual[0]!r} input_equal={expected[1] == actual[1]} "
+            f"objects_equal={expected[2] == actual[2]} files_equal={expected[3] == actual[3]}",
+            "push-signed")
+
+
 def push_negotiation_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     source = os.path.join(root, "work")
@@ -1009,6 +1062,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 109 == 0:
+            return signed_push_case(root, branch, rng, ngit, git, home)
         if seed % 103 == 0:
             return push_negotiation_case(root, branch, rng, ngit, git, home)
         if seed % 97 == 0:
