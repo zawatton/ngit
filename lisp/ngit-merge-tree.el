@@ -389,7 +389,7 @@ With LABELLED, return (TREE . ANCESTOR-LABEL) for an internal content merge."
     (ngit-parse-commit-object repo two)
     (ngit-merge--base repo one two 0)))
 
-(defun ngit-merge--refuse (local untracked dirs &optional status)
+(defun ngit-merge--refuse (local untracked dirs &optional status suffix)
   (when local
     (ngit-native-write-stderr
      (concat "error: Your local changes to the following files would be overwritten by merge:\n"
@@ -407,7 +407,9 @@ With LABELLED, return (TREE . ANCESTOR-LABEL) for an internal content merge."
              (mapconcat (lambda (p) (concat "\t" p "\n"))
                         (sort untracked #'string<) "")
              "Please move or remove them before you merge.\n")))
-  (when (or local untracked dirs) (ngit--die-with (or status 1) "Aborting")))
+  (when (or local untracked dirs)
+    (ngit--die-with (or status 1)
+                    (concat "Aborting" (if suffix (concat "\n" suffix) "")))))
 
 (defun ngit-merge--untracked-targets (repo writes old)
   "Find untracked paths that can overlap WRITES without walking unrelated dirs."

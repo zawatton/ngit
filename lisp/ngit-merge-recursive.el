@@ -14,6 +14,21 @@
    (format "usage: git %s <base>... -- <head> <remote> ...\n" command))
   (ngit--die-with 129 ""))
 
+(defun ngit-merge-recursive--verbose (repo head-name remote-name head-hex remote-hex)
+  "Print direct merge-recursive diagnostics for HEAD-NAME and REMOTE-NAME."
+  (require 'ngit-branch)
+  (require 'ngit-log)
+  (let* ((head (ngit-commit head-hex)) (remote (ngit-commit remote-hex))
+         (bases (ngit-merge-bases repo head (list remote))))
+    (ngit--emit "Merging " head-name " with " remote-name "\n"
+                "Merging:\n" (ngit-abbrev repo head-hex) " " (ngit--subject-of repo head-hex) "\n"
+                (ngit-abbrev repo remote-hex) " " (ngit--subject-of repo remote-hex) "\n"
+                "found " (number-to-string (length bases)) " common ancestor"
+                (if (= (length bases) 1) "" "s") ":\n")
+    (dolist (base bases)
+      (let ((hex (ngit--c-hex base)))
+        (ngit--emit (ngit-abbrev repo hex) " " (ngit--subject-of repo hex) "\n")))))
+
 (defun ngit-merge-recursive-run (repo args command &optional favor)
   "Run recursive merge helper COMMAND with optional conflict FAVOR."
   (let ((separator (cl-position "--" args :test #'equal)))
@@ -37,9 +52,18 @@
            (ours-tree (ngit-unhex (ngit--c-tree head)))
            (theirs-tree (ngit-unhex (ngit--c-tree remote)))
            (base-tree (ngit-merge-base-tree repo head-hex remote-hex))
+           (ngit-merge-verbosity (ngit-config-int repo "merge.verbosity" 2))
            (ngit-merge-favor favor)
            (result nil))
       (dolist (base bases) (ngit-merge-tree-cmd--commit repo base))
+      (when (>= ngit-merge-verbosity 5)
+        (ngit-merge-recursive--verbose repo head-name remote-name head-hex remote-hex))
+      (ngit-merge--refuse
+       (mapcar (lambda (change) (aref change 0))
+               (ngit-diff-tree-index repo base-tree))
+       nil nil 128
+       (format "error: merging of trees %s and %s failed"
+               (ngit--c-tree head) (ngit--c-tree remote)))
       (setq result
             (ngit-merge-trees repo base-tree ours-tree theirs-tree
                               (ngit-abbrev repo head-hex)
