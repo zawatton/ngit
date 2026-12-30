@@ -923,6 +923,7 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-bundle "ngit-bundle")
 (autoload 'ngit-cmd-daemon "ngit-daemon")
 (autoload 'ngit-cmd-send-pack "ngit-send-pack")
+(autoload 'ngit-cmd-fetch-pack "ngit-fetch-pack")
 
 (declare-function ngit-update-index-command "ngit-update-index" (repo args))
 
@@ -1045,6 +1046,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("pull" . ngit-cmd-pull)
     ("push" . ngit-cmd-push)
     ("send-pack" . ngit-cmd-send-pack)
+    ("fetch-pack" . ngit-cmd-fetch-pack)
     ("remote" . ngit-cmd-remote)
     ("ls-remote" . ngit-cmd-ls-remote)
     ("daemon" . ngit-cmd-daemon)
