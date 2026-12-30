@@ -175,8 +175,8 @@ git remote -v
 #+end_src
 
 Check [[#compatibility-limits][the compatibility limits]] for submodules, sparse
-checkouts, interactive operations, remaining rebase limits, and signed push
-certificates. Existing system, global and repository configuration is read;
+checkouts, interactive operations and remaining rebase limits. Existing
+system, global and repository configuration is read;
 there is no separate ngit identity or remote database. Only implemented
 configuration settings affect behavior.
 
@@ -390,6 +390,11 @@ exit status and a small reproducer. Remove credentials and private data.
 :CUSTOM_ID: compatibility-limits
 :END:
 
+OpenPGP, X.509 and SSH commit and tag signatures, signature verification,
+signed pushes and receiver-side =GIT_PUSH_CERT*= hook variables work over
+local and smart HTTP transports. =receive.certNonceSlop= accepts valid signed
+push certificates within the configured timestamp window.
+
 Dumb HTTP, interactive credential prompts, OAuth and git:// transports,
 partial fetch, packfile-uris, bundle-uri and object-info,
 =--force-if-includes= pushes,
@@ -400,7 +405,6 @@ push.default=matching/nothing, parallel submodule fetches
 rename thresholds, custom merge
 drivers, the apply backend of rebase
 (=--apply=, =--whitespace=), the =renormalize= and =subtree= strategy options,
-signed push certificates and receiver-side =GIT_PUSH_CERT*= hook variables,
 rerere, the same choices of deltas and order of objects inside a pack
 (new deltas are searched only for objects of up to 4 KiB, and =repack -f=,
 =repack -F=, =pack-objects --no-reuse-delta= and =gc --aggressive= compute

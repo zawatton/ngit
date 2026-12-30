@@ -113,8 +113,9 @@ networking disabled and image pulls disabled.
   diffs for merges, annotated tags, trees and blobs.
 - =lisp/ngit-sign.el=, =lisp/ngit-verify-sign.el= — OpenPGP, X.509 and SSH
   commit and annotated-tag signing and verification, signature-aware log and
-  ref formats, and merge verification. =test/sign-random.py= compares these
-  paths with Git, including SHA-256, fake signing failures and generated SSH
+  ref formats, merge verification, signed push certificates and receive-pack
+  hook variables. =test/sign-random.py= compares these paths with Git over
+  local and smart HTTP transports, including SHA-256, fake signing failures and generated SSH
   keys.
 - =lisp/ngit-tag.el= — tag: listing with filters and sorting, lightweight
   and annotated creation, -f and -d.
