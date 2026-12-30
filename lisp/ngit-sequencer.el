@@ -507,6 +507,7 @@ when the command fails before committing; return 2."
 (autoload 'ngit-seq-strategy-run "ngit-sequencer-strategy")
 (autoload 'ngit-read-tree-resolve-options "ngit-read-tree")
 (autoload 'ngit-read-tree-resolve-output "ngit-read-tree")
+(autoload 'ngit-octopus--one-file "ngit-merge-octopus")
 
 (defun ngit-seq-pick (repo hex action opts &optional rebase)
   "Replay HEX through the tree merger; return nonzero on a conflict."
@@ -672,7 +673,14 @@ when the command fails before committing; return 2."
      ((or (plist-get result :conflicted) (plist-get result :conflicts))
       (when (equal strategy "resolve")
         (dolist (path (plist-get result :conflicts))
-          (ngit-native-write-stderr (concat "ERROR: content conflict in " path "\n")))
+          (let ((stages (seq-filter (lambda (entry) (equal path (aref entry 0)))
+                                    (plist-get result :entries))))
+            (if (and (seq-some (lambda (entry) (= (aref entry 3) 2)) stages)
+                     (seq-some (lambda (entry) (= (aref entry 3) 3)) stages))
+                (ngit-native-write-stderr (concat "ERROR: content conflict in " path "\n"))
+              ;; The resolve helper diagnoses unsupported stage combinations
+              ;; without writing a replacement into the working tree.
+              (ngit-octopus--one-file repo path stages))))
         (ngit-native-write-stderr "fatal: merge program failed\n"))
       (when rebase (ngit-ref-delete-state repo "CHERRY_PICK_HEAD"))
       (ngit-seq-report-pick-failure repo action hex subject)

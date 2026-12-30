@@ -10,6 +10,7 @@
 (defvar ngit-merge-apply-backend nil)
 (defvar ngit-merge-legacy-messages nil)
 (defvar ngit-merge-resolve-strategy nil)
+(autoload 'ngit-octopus--temp-name "ngit-merge-octopus")
 
 ;;; Code:
 
@@ -101,8 +102,11 @@ prints them while it walks the entries backwards (git am).")
                       :virtual (> depth 0)
                       :extra-marker (+ (* depth 2) ngit-merge-marker-extra))))
         (when (eq (car merged) 'binary)
-          (push (concat "warning: Cannot merge binary files: " path " ("
-                        ours-label " vs. " theirs-label ")") messages))
+          (if ngit-merge-resolve-strategy
+              (ngit-native-write-stderr
+               (format "error: Cannot merge binary files: %s\n" (ngit-octopus--temp-name)))
+            (push (concat "warning: Cannot merge binary files: " path " ("
+                          ours-label " vs. " theirs-label ")") messages)))
         (when (or (eq (car merged) 'error) (null (cdr merged)))
           (signal 'ngit-merge-driver-failed (list path)))
         (setq bin (ngit-write-object repo "blob" (cdr merged)))
@@ -280,7 +284,9 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
          ((or o th)
           (let ((modified (if o ours-label theirs-label))
                 (deleted (if o theirs-label ours-label)))
-            (aset rec 4 (if (> depth 0) b (or o th)))
+            (aset rec 4 (cond ((> depth 0) b)
+                              (ngit-merge-resolve-strategy o)
+                              (t (or o th))))
             (aset rec 5 t)
             (aset rec 6 (list (concat "CONFLICT (modify/delete): " path " deleted in "
                                      deleted " and modified in " modified
@@ -614,8 +620,9 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
     (unless (and (eq quiet 'rebase) (not (or (plist-get result :conflicted)
                                           (plist-get result :conflicts))))
       (when (and ngit-merge-resolve-strategy
-                 (seq-some (lambda (msg) (string-prefix-p "Auto-merging " msg))
-                           (plist-get result :messages)))
+                 (or (plist-get result :conflicts)
+                     (seq-some (lambda (msg) (string-prefix-p "Auto-merging " msg))
+                               (plist-get result :messages))))
         (ngit--emit "Simple merge failed, trying Automatic merge.\n"))
       (dolist (msg (plist-get result :messages))
         (unless (or (and ngit-merge-suppress-auto-merging
