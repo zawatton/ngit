@@ -326,8 +326,8 @@ def main(mode):
                                 expected = run(["git", "-C", str(reference), *argv])
                                 check("single-branch fetch tags without HEAD", ["-C", str(actual), *argv],
                                       expected=expected)
-                                invariant("single-branch tag refs", git("show-ref", "--tags", cwd=reference) ==
-                                          git("show-ref", "--tags", cwd=actual))
+                                invariant("single-branch tag refs", run(["git", "show-ref", "--tags"], reference) ==
+                                          run(["git", "show-ref", "--tags"], actual))
                     del plain.routes["/repo.git" + suffix], plain.routes["/repo.git/HEAD"]
                     for client_format, server_format in (("sha1", "sha256"), ("sha256", "sha1")):
                         name = "static-" + server_format + ".git"
