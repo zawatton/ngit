@@ -16,15 +16,18 @@
   "Run the resolve strategy helper for one head and one remote."
   (when (member "-h" args) (ngit-merge-resolve--usage))
   (let ((separator (cl-position "--" args :test #'equal)))
+  (when (and separator (= separator 0)) (ngit--die-with 2 ""))
   (unless (if separator
-              (and (> separator 0) (= (- (length args) separator) 3))
+              (and (> separator 0) (memq (- (length args) separator) '(2 3)))
             (>= (length args) 3))
     (if args
         (ngit--die-with 2 "fatal: Not a valid object name %s" (car args))
       (ngit--die-with 2 "")))
   (let* ((base-names (if separator (cl-subseq args 0 separator) (butlast args 2)))
          (head-name (if separator (nth (1+ separator) args) (nth (- (length args) 2) args)))
-         (remote-name (if separator (nth (+ separator 2) args) (car (last args))))
+         (remote-name (if separator (or (nth (+ separator 2) args)
+                                        (nth (1+ separator) args))
+                        (car (last args))))
          (names (append base-names (list head-name remote-name)))
          (checked (mapcar (lambda (name)
                             (or (ngit-rev-try repo name)
@@ -46,8 +49,10 @@
                                  (sort local #'string<) ""))
           (ngit--die-with 2 "")))
       (setq result
-            (ngit-octopus-merge repo (ngit--c-hex head)
-                                (list (ngit--c-hex remote)) (list remote-name)))
+            (if (equal (ngit--c-hex head) (ngit--c-hex remote))
+                (progn (ngit--emit "Trying simple merge.\n") (list 0))
+              (ngit-octopus-merge repo (ngit--c-hex head)
+                                  (list (ngit--c-hex remote)) (list remote-name))))
       (car result))))
 
 (provide 'ngit-merge-resolve)
