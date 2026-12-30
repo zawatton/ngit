@@ -50,6 +50,10 @@ def one_seed(seed, ngit, keep, count):
     os.chmod(extended_helper, 0o700)
     helper_command = ["-c", "credential.helper=" + helper, "credential", "fill"]
     extended_command = ["-c", "credential.helper=" + extended_helper, "credential", "fill"]
+    reset_command = ["-c", "credential.helper=" + helper, "-c", "credential.helper=",
+                     "-c", "credential.helper=" + extended_helper, "credential", "fill"]
+    url_command = ["-c", "credential.https://url.invalid.username=config-user",
+                   "-c", "credential.helper=" + helper, "credential", "fill"]
     cases = [(["credential", "capability"], b""),
              (["credential", "-h"], b""),
              (["credential", "capability", rng.choice(["x", "--wat", "fill"])], b""),
@@ -65,7 +69,9 @@ def one_seed(seed, ngit, keep, count):
              (["credential-cache", "exit"], b""),
              (["credential-cache"], b""),
              (helper_command, b"protocol=https\nhost=helper.invalid\n\n"),
-             (extended_command, b"protocol=https\nhost=extended.invalid\ncapability[]=authtype\n\n")]
+             (extended_command, b"protocol=https\nhost=extended.invalid\ncapability[]=authtype\n\n"),
+             (reset_command, b"protocol=https\nhost=reset.invalid\ncapability[]=authtype\n\n"),
+             (url_command, b"protocol=https\nhost=url.invalid\n\n")]
     for _ in range(max(0, count - len(cases))):
         operation = rng.choice(["fill", "approve", "reject"])
         host = rng.choice(["example.invalid", "localhost", "a.b.invalid"])
