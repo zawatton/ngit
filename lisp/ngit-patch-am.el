@@ -246,7 +246,8 @@
   "The mails of FILES in FORMAT, nil to detect it (split_mail)."
   (let* ((top (ngit-repo-toplevel repo))
          (prefix (and top (file-relative-name default-directory top)))
-         (prefix (if (or (null prefix) (string-prefix-p "." prefix)) "" (concat prefix "/")))
+         (prefix (if (or (null prefix) (equal prefix "./") (string-prefix-p "../" prefix))
+                     "" (concat prefix "/")))
          (shown (lambda (f) (if (file-name-absolute-p f) f (concat prefix f))))
          ;; An explicit "-" is prefixed like any other relative mailbox name.
          (prefixed-dash (and (not (equal prefix "")) (member "-" files)))
