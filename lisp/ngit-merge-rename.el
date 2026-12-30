@@ -24,13 +24,11 @@
   "Return whether the current merge detects file renames."
   (or (not ngit-merge-recursive-order)
       (if (eq ngit-merge-rename-selection 'config)
-          (let ((merge (ngit-config-get repo "merge.renames")))
-            (if merge
-                (ngit--config-boolean-value merge "merge.renames")
-              (let ((diff (ngit-config-get repo "diff.renames")))
-                (or (null diff)
-                    (and (stringp diff) (member (downcase diff) '("copy" "copies")))
-                    (ngit--config-boolean-value diff "diff.renames")))))
+          (let* ((merge (ngit-config-get repo "merge.renames"))
+                 (value (or merge (ngit-config-get repo "diff.renames"))))
+            (or (null value)
+                (and (stringp value) (member (downcase value) '("copy" "copies")))
+                (ngit--config-boolean-value value (if merge "merge.renames" "diff.renames"))))
         ngit-merge-rename-selection)))
 
 (autoload 'ngit-merge-rename--candidates "ngit-merge-rename-candidates")
@@ -249,6 +247,7 @@ consume a source even when two different sources meet at one destination."
                   (aset dest (if od 2 3) (ngit-merge--copy merged d))
                   (aset dest (if od 3 2) collision)
                   (unless (or (and o th) replacement-o replacement-th)
+                    (aset dest 7 'path-conflict)
                     (aset dest 6
                           (list (ngit-merge-rename--delete-message s d (if od ol tl) (if od tl ol)))))
                   ;; Type replacement plus an occupied destination uses the
