@@ -111,6 +111,12 @@ clean topic extra
     yield Case("rebase", "backend precedence for conflicting empty controls", "topic",
                ("rebase --apply --no-keep-empty --keep-empty clean",
                 "rebase --apply --keep-empty --no-keep-empty --empty=drop clean"))
+    for encoding in ("utf8", "raw", "latin1"):
+        for graph in ("linear", "merges"):
+            options = "--rebase-merges " if graph == "merges" else ""
+            yield Case("rebase", f"todo bytes {encoding} {graph}", f"todo-{encoding}",
+                       (f"rebase -i {options}--update-refs --autosquash --exec false main",
+                        "rebase --edit-todo", "rebase --quit"))
     for control in ("continue", "skip", "abort", "quit", "edit-todo", "show-current-patch"):
         yield Case("rebase", f"inactive --{control}", "topic", (f"rebase --{control}",))
     for backend in ("--apply", "--merge"):
@@ -490,7 +496,46 @@ def fixture(git, root, env, object_format="sha1"):
     return repo
 
 
+def setup_todo(git, repo, env, encoding):
+    def git_set(*args):
+        return git_ok(git, repo, env, *args)
+
+    def record(message):
+        oid = git_set("rev-parse", "HEAD").strip().decode()
+        header = git_set("cat-file", "commit", oid).split(b"\n\n", 1)[0]
+        if encoding == "latin1":
+            header += b"\nencoding ISO-8859-1"
+        status, new, error = run(git, ["hash-object", "-t", "commit", "-w", "--stdin"],
+                                 repo, env, header + b"\n\n" + message + b"\n")
+        if status:
+            raise RuntimeError(error)
+        git_set("reset", "-q", "--hard", new.strip().decode())
+
+    suffix = {"utf8": "é 雪 🎵".encode(), "latin1": b"caf\xe9", "raw": b"raw\xff \xc3\xa9"}[encoding]
+    git_set("switch", "-qc", "todo-side", "base")
+    (repo / "todo-side").write_text("side\n", encoding="utf-8")
+    git_set("add", "todo-side")
+    git_set("commit", "-qm", "side")
+    record(b"side " + suffix)
+    git_set("switch", "-qc", "todo-topic", "base")
+    (repo / "todo-topic").write_text("topic\n", encoding="utf-8")
+    git_set("add", "todo-topic")
+    git_set("commit", "-qm", "topic")
+    record(b"topic " + suffix)
+    git_set("branch", "todo-update")
+    (repo / "todo-topic").write_text("topic edit\n", encoding="utf-8")
+    git_set("commit", "-qam", "topic edit")
+    record(b"amend! topic " + suffix + b"\n\ntopic " + suffix)
+    git_set("merge", "-q", "--no-ff", "-m", "merge", "todo-side")
+    record(b"Merge " + suffix)
+    if encoding == "latin1":
+        git_set("config", "i18n.commitEncoding", "ISO-8859-1")
+
+
 def setup(case, git, repo, env):
+    if case.start.startswith("todo-"):
+        setup_todo(git, repo, env, case.start[5:])
+        return
     branch = "main" if case.start in ("dirty", "staged") else case.start
     git_ok(git, repo, env, "switch", "-q", branch)
     if case.start in ("dirty", "staged"):

@@ -31,24 +31,33 @@
     (string-match "\\`\\([^ \t]*\\)[ \t]*\\(.*\\)\\'" rest)
     (list flag (match-string 1 rest) (match-string 2 rest))))
 
-(defun ngit-rebase-todo-subject (repo hex)
-  (let ((fmt (ngit-config-get repo "rebase.instructionformat")))
-    (if (member fmt '(nil ""))
-        (ngit--subject-of repo hex)
-      (require 'ngit-log)
-      ;; The walk has not read the commit a `reset' line names.
-      (let ((commit (ngit-commit hex)))
-        (ngit-parse-commit-object repo commit)
-        (ngit-format-user commit fmt nil)))))
+(defun ngit-rebase-todo-subject (repo hex &optional utf8)
+  "Return the subject of HEX as todo bytes.  Linear lists request UTF8."
+  (let* ((fmt (ngit-config-get repo "rebase.instructionformat"))
+         (format-subject (not (member fmt '(nil ""))))
+         (recode (and utf8 (not (ngit-i18n-utf8-p (ngit-i18n-target repo))))))
+    (ngit-refname-bytes
+     (if (not (or recode format-subject))
+         (ngit--subject-of repo hex)
+       (require 'ngit-log)
+       (let* ((ngit-i18n-target (if recode "UTF-8" ngit-i18n-target))
+              (commit (ngit-commit hex)))
+         ;; Leave the cached commit in the encoding the replay uses.
+         (when recode
+           (setq commit (copy-sequence commit))
+           (aset commit 10 nil))
+         (ngit-parse-commit-object repo commit)
+         (if format-subject (ngit-format-user commit fmt nil)
+           (ngit--subject (ngit--c-message commit))))))))
 
 (defun ngit-rebase-todo-generate (repo commits execs)
   "The todo lines, with full object names, for COMMITS."
   (let (out)
     (dolist (hex commits)
       (progn
-        (push (concat "pick " hex " " (ngit-rebase-todo-subject repo hex)
+        (push (concat "pick " hex " " (ngit-rebase-todo-subject repo hex t)
                       (if (equal (ngit-seq-tree repo hex) (ngit-seq-parent-tree repo hex))
-                          (concat " " (ngit-editor-comment repo) " empty") ""))
+                          (concat " " (ngit-refname-bytes (ngit-editor-comment repo)) " empty") ""))
               out)))
     (setq out (nreverse out))
     (when ngit-rebase-todo-autosquash
@@ -59,7 +68,7 @@
         (while out
           (push (pop out) result)
           (unless (and out (string-match-p "\\`\\(fixup\\|squash\\) " (car out)))
-            (dolist (command execs) (push (concat "exec " command) result))))
+            (dolist (command execs) (push (concat "exec " (ngit-refname-bytes command)) result))))
         (nreverse result)))))
 
 (defvar ngit-rebase-todo-autosquash nil)
@@ -83,11 +92,22 @@
                          (seq-find (lambda (g) (and (car g) (string-prefix-p text (car g)))) (reverse groups)))
                     (seq-find (lambda (g) (and (car g) (string-prefix-p text (cadr g)))) (reverse groups)))))
         (if target
-            (push (concat (cond ((equal kind "fixup") "fixup")
-                                ((equal kind "amend") "fixup -C")
-                                (t "squash"))
-                          (substring line 4))
-                  (cddr target))
+            (progn
+              ;; Autosquash uses the configured encoding for the target's
+              ;; subject, even when the original pick was written as UTF-8.
+              (unless (ngit-i18n-utf8-p (ngit-i18n-target repo))
+                (let* ((pick (last (cddr target)))
+                       (prefix (concat "pick " (car target) " "))
+                       (utf8 (concat prefix (ngit-rebase-todo-subject repo (car target) t))))
+                  (when (string-prefix-p utf8 (car pick))
+                    (setcar pick (concat prefix
+                                         (ngit-rebase-todo-subject repo (car target))
+                                         (substring (car pick) (length utf8)))))))
+              (push (concat (cond ((equal kind "fixup") "fixup")
+                                  ((equal kind "amend") "fixup -C")
+                                  (t "squash"))
+                            (substring line 4))
+                    (cddr target)))
           (push (list hex subject line) groups))))
     (apply #'append (mapcar (lambda (g) (reverse (cddr g))) (reverse groups)))))
 
@@ -117,7 +137,7 @@
      lines "")))
 
 (defun ngit-rebase-todo-comment (repo text)
-  (let ((comment (ngit-editor-comment repo)))
+  (let ((comment (ngit-refname-bytes (ngit-editor-comment repo))))
     (if (equal comment "#") text
       (mapconcat (lambda (line)
                    (if (string-prefix-p "#" line) (concat comment (substring line 1)) line))
@@ -153,7 +173,7 @@
 (defun ngit-rebase-todo-read (repo text done)
   "Parse the edited todo TEXT; DONE says whether a pick already happened.
 Return (LINES . BAD), BAD non-nil after the errors have been reported."
-  (let* ((comment (ngit-editor-comment repo))
+  (let* ((comment (ngit-refname-bytes (ngit-editor-comment repo)))
         (number 0) (lines nil) (bad nil)
         (all (ngit-rebase-todo-strip comment text))
         ;; Merge and update-ref groups carry their blank separators.
@@ -387,7 +407,7 @@ and signal the exit."
                  (if (and (car read) (not (cdr read)))
                      (concat (string-trim-right (ngit-rebase-todo-display repo (car read) full) "\n+") "\n")
                    (concat raw "\n"))))
-             (ngit-rebase-todo-strip (ngit-editor-comment repo) typed)
+             (ngit-rebase-todo-strip (ngit-refname-bytes (ngit-editor-comment repo)) typed)
              ""))
 
 (defun ngit-rebase-todo-edit (repo)
@@ -481,7 +501,7 @@ and signal the exit."
        1))))
 
 (defun ngit-rebase-todo-commented (repo text)
-  (let ((comment (ngit-editor-comment repo)))
+  (let ((comment (ngit-refname-bytes (ngit-editor-comment repo))))
     (mapconcat (lambda (line) (if (equal line "") comment (concat comment " " line)))
                (split-string (string-trim-right text "\n+") "\n") "\n")))
 
@@ -500,7 +520,7 @@ and signal the exit."
 
 (defun ngit-rebase-todo-squash-message (repo command flag hex)
   "Add HEX to the message of the current fixup chain; return the text."
-  (let* ((comment (ngit-editor-comment repo))
+  (let* ((comment (ngit-refname-bytes (ngit-editor-comment repo)))
          ;; The messages a given up chain left behind are not continued.
          (previous (if (member (ngit-seq-read repo "rebase-merge/current-fixups") '(nil ""))
                        (progn (ngit-seq-remove repo "rebase-merge/message-fixup") nil)
@@ -829,7 +849,7 @@ and signal the exit."
                                    (ngit-list-refs repo "refs/heads/"))))
         (state "") (result nil)
         (busy (ngit-rebase-todo-busy-refs repo))
-        (comment (ngit-editor-comment repo)))
+        (comment (ngit-refname-bytes (ngit-editor-comment repo))))
     (while lines
       (let* ((line (pop lines))
              (hex (car (ngit-rebase-todo-hexes (list line)))))

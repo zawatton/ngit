@@ -17,7 +17,7 @@
 (defun ngit-rebase-merges--trim-label (repo subject max)
   "SUBJECT as git makes a label of it, below MAX bytes."
   (ignore repo)
-  (let* ((bytes (if (multibyte-string-p subject) (encode-coding-string subject 'utf-8) subject))
+  (let* ((bytes (ngit-refname-bytes subject))
          (size (length bytes)) (i 0) (out "") (full nil))
     (while (and (< i size) (not full))
       (let* ((byte (aref bytes i))
@@ -36,7 +36,7 @@
          ((and (> (length out) 0) (/= (aref out (1- (length out))) ?-))
           (setq out (concat out (unibyte-string ?-)))))
         (setq i end)))
-    (decode-coding-string out 'utf-8)))
+    out))
 
 (defun ngit-rebase-merges--label (repo hex name labels used max)
   "Label the commit HEX with NAME, or with its short name when NAME is nil.
@@ -74,7 +74,7 @@ LABELS maps commits to labels and USED holds the labels given."
 Only those of KEPT are picked or merged.  BASE is the merge base the list
 calls `onto', ROOT-ONTO is non-nil for `--root' with `--onto', COUSINS for
 rebase-cousins."
-  (let* ((comment (ngit-editor-comment repo))
+  (let* ((comment (ngit-refname-bytes (ngit-editor-comment repo)))
          (max (let ((v (ngit-config-get repo "rebase.maxlabellength")))
                 (if v (string-to-number v) 234)))
          (labels (make-hash-table :test 'equal))
@@ -147,12 +147,12 @@ rebase-cousins."
       (let (result pending)
         (dolist (line out)
           (when (and pending (not (string-match-p "\\`\\(fixup\\|squash\\) " line)))
-            (dolist (command execs) (push (concat "exec " command) result))
+            (dolist (command execs) (push (concat "exec " (ngit-refname-bytes command)) result))
             (setq pending nil))
           (push line result)
           (when (string-match-p "\\`\\(pick\\|merge\\) " line) (setq pending t)))
         (when pending
-          (dolist (command execs) (push (concat "exec " command) result)))
+          (dolist (command execs) (push (concat "exec " (ngit-refname-bytes command)) result)))
         (nreverse result)))))
 
 ;;; The commands.

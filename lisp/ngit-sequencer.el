@@ -1098,7 +1098,10 @@ when the command fails before committing; return 2."
           "#\n# However, if you remove everything, the rebase will be aborted.\n#\n"))
 
 (defun ngit-rebase-write (repo name value)
-  (ngit--merge-write repo (concat "rebase-merge/" name) value))
+  (ngit--merge-write repo (concat "rebase-merge/" name)
+                     (if (member name '("done" "git-rebase-todo" "git-rebase-todo.backup"))
+                         (ngit-refname-bytes value)
+                       value)))
 
 (defun ngit-rebase-value (repo name)
   (let* ((apply-state (and ngit-rebase-apply-backend
@@ -1394,11 +1397,12 @@ TODO is the list as it was before LINE was taken from it."
                            (replace-regexp-in-string "\n\n+\\'" "\n" rest))
         ;; Comments and blank lines go to `done' with the command after them.
         (ngit-write-file (ngit--merge-file repo "rebase-merge/done")
-                         (let ((taken (substring todo 0 (- (length todo)
-                                                           (length rest)))))
-                           (cond ((equal taken "") (concat line "\n"))
-                                 ((string-suffix-p "\n" taken) taken)
-                                 (t (concat taken "\n"))))
+                         (ngit-refname-bytes
+                          (let ((taken (substring todo 0 (- (length todo)
+                                                            (length rest)))))
+                            (cond ((equal taken "") (concat line "\n"))
+                                  ((string-suffix-p "\n" taken) taken)
+                                  (t (concat taken "\n")))))
                          nil t)
         (ngit-rebase-write repo "msgnum" (format "%d\n" number))
         (unless (ngit-rebase-value repo "quiet")
