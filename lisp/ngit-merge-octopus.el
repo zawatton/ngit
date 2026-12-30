@@ -604,6 +604,9 @@ says that the script fails without writing the file."
     (dolist (u unmerged) (setq entries (append (cdr u) entries)))
     (vconcat (sort entries #'ngit--entry-less))))
 
+(defvar ngit-octopus--last-step nil
+  "Standalone octopus checkout state after its last completed read-tree.")
+
 (defun ngit-octopus--run (repo head remotes names base-trees &optional resolve-trees trivial)
   "Merge REMOTES, called NAMES, into HEAD.
 Return (STATUS TABLE UNMERGED IMAGE CONFLICTS); STATUS is 0, 1 for conflicts
@@ -702,7 +705,11 @@ TRIVIAL stops at the first file-level merge."
          ;; object even if a later round leaves an unmerged index.
          (when (and (cdr remaining) (not failed))
            (ngit-ct-update repo (ngit-ct-new) (ngit-octopus--index table nil)))
-         (setq tips (append tips (list remote)))))))
+         (setq tips (append tips (list remote))))))
+     (when (and ngit-octopus-standalone (cdr remaining))
+       (setq ngit-octopus--last-step
+             (list (copy-hash-table ngit-octopus-raw-checkout)
+                   table unmerged image (reverse conflicts)))))
     (list (if failed 1 0) table unmerged image (nreverse conflicts))))
 
 (defun ngit-octopus--leave-written (repo tree)
@@ -730,19 +737,23 @@ TRIVIAL stops at the first file-level merge."
 
 (defun ngit-octopus-merge (repo head remotes names &optional base-trees clean-only checked-head)
   "Run the octopus strategy and install its result.
-Return (STATUS . PLIST).  Nothing is changed when STATUS is 2.
+Return (STATUS . PLIST).  In porcelain, status 2 leaves the index and
+worktree unchanged; the standalone helper installs its last completed step.
 When CLEAN-ONLY is non-nil, leave conflicts uninstalled.
 CHECKED-HEAD is the commit whose index was already checked by the caller."
   (let* ((head-tree (ngit--switch-tree repo head))
          (staged (unless (equal checked-head head) (ngit-diff-tree-index repo head-tree)))
          (ngit-octopus-raw-checkout (make-hash-table :test 'equal))
-         ngit-octopus-conflict-texts result)
+         ngit-octopus-conflict-texts ngit-octopus--last-step result)
     (cond
      (staged
       (ngit-octopus--report-staged staged)
       (cons 2 nil))
      (t
       (setq result (catch 'ngit-octopus (ngit-octopus--run repo head remotes names base-trees)))
+      (when (and ngit-octopus--last-step (memq result '(2 no-common-base)))
+        (setq ngit-octopus-raw-checkout (car ngit-octopus--last-step)
+              result (cons (if (eq result 2) 2 1) (cdr ngit-octopus--last-step))))
       (cond
        ((eq result 2) (cons 2 nil))
        ((eq result 'no-common-base) (cons 1 nil))

@@ -473,7 +473,11 @@ def fixture(root, name):
     ):
         git(repo, "switch", "-q", "-C", branch, "base")
         for path in paths_to_change:
-            write(repo, path, branch.encode() + b"\n")
+            if name == "octopus-symlink" and branch != "clean":
+                (repo / path).unlink()
+                (repo / path).symlink_to(branch)
+            else:
+                write(repo, path, branch.encode() + b"\n")
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", branch)
 
@@ -862,6 +866,15 @@ def cases():
         yield Case(case, fixture_name, ("merge", *refusals[first], *refusals[second], "side"))
     yield Case("merge-refusal-pair-pickhead-squash-commit", "refusal-state-pickhead",
                ("merge", "--squash", "--commit", "side"))
+    yield Case("octopus-partial-helper-conflict", "octopus-symlink",
+               ("merge-octopus", "base", "--", "HEAD", "side", "clean"),
+               (("update-index", "--refresh"),))
+    yield Case("octopus-partial-helper-missing-head", "normal",
+               ("merge-octopus", "base", "--", "HEAD", "clean", "missing"),
+               (("update-index", "--refresh"),))
+    yield Case("octopus-partial-porcelain-rollback", "normal",
+               ("merge", "-s", "octopus", "side", "clean"),
+               (("update-index", "--refresh"),))
     for case, heads in (("single", ("side",)), ("reduced", ("side", "base"))):
         yield Case(f"octopus-dirty-order-merge-{case}", "dirty",
                    ("merge", "-s", "octopus", "-s", "ours", *heads),
