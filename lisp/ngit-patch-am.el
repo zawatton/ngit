@@ -20,6 +20,7 @@
 (declare-function ngit--config-pager-tty-p "ngit-config" (fd))
 (defvar ngit-merge-no-directory-renames)
 (defvar ngit-merge-recursive-order)
+(defvar ngit-merge-skip-conflict-tree)
 
 ;;;; Session state
 
@@ -446,6 +447,7 @@ QUIET drops what it has to say."
         (ngit-am--say "Falling back to patching base and 3-way merge...\n")
         (let* ((ngit-merge-ancestor-label "constructed merge base")
                (ngit-merge-recursive-order t)
+               (ngit-merge-skip-conflict-tree t)
                (ngit-merge-no-directory-renames t)
                (ours (or ours (ngit-ct-update repo (ngit-ct-new) [])))
                (result (condition-case nil
@@ -457,18 +459,16 @@ QUIET drops what it has to say."
               (progn (ngit-rerere repo (ngit-am--get :rerere))
                      (funcall error "Failed to merge in the changes."))
           (when (ngit-am--get :quiet) (setq result (plist-put result :messages nil)))
-          ;; merge-recursive, which am uses, spaces this one its own way
-          ;; and warns about binary files on stderr as it goes.
+          ;; The recursive fallback reports binary merge warnings on stderr.
           (setq result (plist-put result :messages
                                   (delq nil
                                         (mapcar (lambda (m)
                                                   (if (string-prefix-p "warning: Cannot merge binary files: " m)
                                                       (progn (ngit-native-write-stderr (concat m "\n")) nil)
-                                                    (string-replace ".  Version " ". Version " m)))
+                                                    m))
                                                 (plist-get result :messages)))))
           (if (condition-case err
-                  (progn (ngit-merge-apply repo result ours)
-                         (ngit-ref-delete-state repo "AUTO_MERGE")
+                  (progn (ngit-merge-apply repo (plist-put result :keep-auto-merge t) ours)
                          (not (or (plist-get result :conflicted) (plist-get result :conflicts))))
                 (ngit-fatal (ngit-native-write-stderr (concat (cadr err) "\n")) nil))
               t
