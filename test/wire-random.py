@@ -251,12 +251,15 @@ def send_pack_case(root, branch, rng, ngit, git, home):
         if rng.randrange(3) == 0:
             options.append(rng.choice(["--all", "--mirror"]))
     local = rng.randrange(3) == 0
+    remote_mode = rng.choice([None, None, "configured", "split", "mismatched", "unknown",
+                              "negated", "rewritten"])
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         port = reserved.getsockname()[1]
     argv = [git, "daemon", "--listen=127.0.0.1", f"--port={port}", "--export-all",
             "--base-path=" + root, "--disable=upload-pack", "--enable=receive-pack"]
     results = []
+    caller_snapshots = []
     with subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL) as daemon:
         try:
@@ -264,10 +267,37 @@ def send_pack_case(root, branch, rng, ngit, git, home):
                 raise TimeoutError("receive-only test daemon did not listen")
             for executable, name in zip((git, ngit), names):
                 url = os.path.join(root, name) if local else f"git://127.0.0.1:{port}/{name}"
-                result = run([executable, "-C", work, "-c", "push.default=nothing",
-                              "send-pack", *options, url, *refs], env, stdin_data=stdin_data)
+                caller = work
+                remote_options = []
+                if remote_mode:
+                    caller = os.path.join(root, name + "-client")
+                    shutil.copytree(work, caller)
+                    setting = url
+                    if remote_mode == "mismatched":
+                        setting = os.path.join(root, "another-repository")
+                    elif remote_mode == "rewritten":
+                        setting = "wire-alias:" + name
+                        replacement = root + "/" if local else f"git://127.0.0.1:{port}/"
+                        run([git, "-C", caller, "config", f"url.{replacement}.insteadOf",
+                             "wire-alias:"], env).check_returncode()
+                    run([git, "-C", caller, "remote", "add", "advertised", setting], env).check_returncode()
+                    run([git, "-C", caller, "remote", "set-url", "--add", "--push", "advertised",
+                         os.path.join(root, "unused-push-address")], env).check_returncode()
+                    remote_options = {
+                        "unknown": ["--remote=unknown"],
+                        "split": ["--remote", "advertised"],
+                        "negated": ["--remote=unknown", "--no-remote"],
+                    }.get(remote_mode, ["--remote=advertised"])
+                result = run([executable, "-C", caller, "-c", "push.default=nothing",
+                              "send-pack", *options, *remote_options, url, *refs],
+                             env, stdin_data=stdin_data)
                 results.append((result.returncode, result.stdout,
                                 result.stderr.replace(name.encode(), b"remote.git")))
+                if remote_mode:
+                    snapshot = directory_snapshot(caller)
+                    kind, config = snapshot[".git/config"]
+                    snapshot[".git/config"] = kind, config.replace(name.encode(), b"remote.git")
+                    caller_snapshots.append(snapshot)
         finally:
             if daemon.poll() is None:
                 daemon.terminate()
@@ -278,12 +308,14 @@ def send_pack_case(root, branch, rng, ngit, git, home):
                     daemon.wait()
     repos = [os.path.join(root, name) for name in names]
     files_equal = directory_snapshot(repos[0]) == directory_snapshot(repos[1])
+    if remote_mode:
+        files_equal = files_equal and caller_snapshots[0] == caller_snapshots[1]
     object_lists = [run([git, "-C", path, "cat-file", "--batch-all-objects",
                          "--batch-check"], env).stdout for path in repos]
     objects_equal = object_lists[0] == object_lists[1]
     return (results[0] == results[1] and files_equal and objects_equal,
             f"send-pack options={options + refs!r} state={mode} local={local} "
-            f"stdin={stdin_data!r} Git={results[0]!r} "
+            f"stdin={stdin_data!r} remote={remote_mode} Git={results[0]!r} "
             f"ngit={results[1]!r} files_equal={files_equal} objects_equal={objects_equal}",
             "send-pack")
 
