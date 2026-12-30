@@ -277,8 +277,11 @@ consume a source even when two different sources meet at one destination."
                 (let* ((ngit-merge-marker-extra (1+ ngit-merge-marker-extra))
                        (inner (if (and ngit-merge-recursive-order (not od))
                                   (ngit-merge-rename--merged repo d b th o ol tl depth t)
-                                (ngit-merge-rename--merged repo d b o th ol tl depth t))))
-                  (aset dest (if od 2 3) (ngit-merge--copy (car inner) d))
+                                (ngit-merge-rename--merged repo d b o th ol tl depth t)))
+                       (same-destination (and (not ngit-merge-recursive-order)
+                                              (ngit-merge--same (aref prior 2) (aref prior 3)))))
+                  (aset dest (if od 2 3)
+                        (if same-destination collision (ngit-merge--copy (car inner) d)))
                   (aset dest (if od 3 2) collision)
                   (when (and ngit-merge-recursive-order o th
                              (not (or replacement-o replacement-th))
@@ -293,15 +296,17 @@ consume a source even when two different sources meet at one destination."
                     (aset dest 7 'path-conflict)
                     (aset dest 6
                           (list (ngit-merge-rename--delete-message s d (if od ol tl) (if od tl ol)))))
-                  (when (and (not ngit-merge-recursive-order) (not (nth 1 inner)))
-                    (aset src 6 (append (aref src 6) (list (concat "Auto-merging " s))))
-                    (aset dest 6
-                          (append (aref dest 6)
-                                  (list (format
-                                         (concat "CONFLICT (rename involved in collision): rename of %s -> %s"
-                                                 " has content conflicts AND collides with another path;"
-                                                 " this may result in nested conflict markers.")
-                                         s d)))))
+                  (unless ngit-merge-recursive-order
+                    (when (or (nth 2 inner) (not (nth 1 inner)))
+                      (aset src 6 (append (aref src 6) (list (concat "Auto-merging " s)))))
+                    (unless (nth 1 inner)
+                      (aset dest 6
+                            (append (aref dest 6)
+                                    (list (format
+                                           (concat "CONFLICT (rename involved in collision): rename of %s -> %s"
+                                                   " has content conflicts AND collides with another path;"
+                                                   " this may result in nested conflict markers.")
+                                           s d))))))
                   ;; Type replacement plus an occupied destination uses the
                   ;; same base rule as the two-source collision above.
                   (when (or replacement-o replacement-th)
