@@ -419,6 +419,29 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
           (ngit--option-help "read-tree")))))
     (cons (nreverse names) options)))
 
+(defun ngit-read-tree--validate-modes (options trees)
+  "Check the option combinations for reading TREES."
+  (let ((merge (alist-get 'merge options))
+        (reset (alist-get 'reset options))
+        (prefix (alist-get 'prefix options))
+        (update (alist-get 'update options))
+        (index-only (alist-get 'index-only options))
+        (empty (alist-get 'empty options)))
+    (when (> (length (delq nil (list merge reset prefix))) 1)
+      (ngit--die "fatal: Which one? -m, --reset, or --prefix?"))
+    (when (and prefix (string-prefix-p "/" prefix))
+      (ngit--die "fatal: Invalid prefix, prefix cannot start with '/'"))
+    (setq merge (or merge reset prefix))
+    (when (and merge (null trees))
+      (ngit--die "fatal: you must specify at least one tree to merge"))
+    (when (and empty trees)
+      (ngit--die "fatal: passing trees as arguments contradicts --empty"))
+    (when (and update index-only)
+      (ngit--die "fatal: -u and -i at the same time makes no sense"))
+    (when (and (or update index-only) (not merge))
+      (ngit--die "fatal: %s is meaningless without -m, --reset, or --prefix"
+                 (if update "-u" "-i")))))
+
 (defun ngit-read-tree-resolve-arguments (options)
   "Return the read-tree switches for the resolve strategy's OPTIONS."
   (append '("-u" "-m" "--aggressive")
@@ -429,9 +452,11 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
   (let (parsed failure)
     (let ((usage (with-output-to-string
                    (condition-case err
-                       (setq parsed
-                             (cdr (ngit-read-tree--options
-                                   (ngit-read-tree-resolve-arguments options))))
+                       (progn
+                         (setq parsed
+                               (cdr (ngit-read-tree--options
+                                     (ngit-read-tree-resolve-arguments options))))
+                         (ngit-read-tree--validate-modes parsed t))
                      (ngit-fatal (setq failure (cadr err)))))))
       (unless (equal usage "") (ngit-native-write-stderr usage))
       (when (and failure (not (equal failure "")))
@@ -454,16 +479,8 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
          (trivial (alist-get 'trivial options))
          (aggressive (alist-get 'aggressive options))
          (output (alist-get 'output options)))
-    (when (> (length (delq nil (list merge reset prefix))) 1)
-      (ngit--die "fatal: Which one? -m, --reset, or --prefix?"))
-    (when (and prefix (string-prefix-p "/" prefix))
-      (ngit--die "fatal: Invalid prefix, prefix cannot start with '/'"))
+    (ngit-read-tree--validate-modes options names)
     (setq merge (or merge reset prefix))
-    (when (and merge (null names)) (ngit--die "fatal: you must specify at least one tree to merge"))
-    (when (and empty names) (ngit--die "fatal: passing trees as arguments contradicts --empty"))
-    (when (and update index-only) (ngit--die "fatal: -u and -i at the same time makes no sense"))
-    (when (and (or update index-only) (not merge))
-      (ngit--die "fatal: %s is meaningless without -m, --reset, or --prefix" (if update "-u" "-i")))
     (when (and (or update (and merge (not index-only))) (not (ngit-repo-toplevel repo)))
       (ngit--die "fatal: this operation must be run in a work tree"))
     (when (and (null names) (not empty))
