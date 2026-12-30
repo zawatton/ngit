@@ -392,8 +392,10 @@ exit status and a small reproducer. Remove credentials and private data.
 
 OpenPGP, X.509 and SSH commit and tag signatures, signature verification,
 signed pushes and receiver-side =GIT_PUSH_CERT*= hook variables work over
-local and smart HTTP transports. =receive.certNonceSlop= accepts valid signed
-push certificates within the configured timestamp window.
+local and smart HTTP transports. For compatibility with the Git 2.47.3
+reference, only an exact advertised push-certificate nonce is reported as
+=OK=; a previously issued nonce is reported as =BAD= even when
+=receive.certNonceSlop= is positive.
 
 Dumb HTTP, interactive credential prompts, OAuth and git:// transports,
 partial fetch, packfile-uris, bundle-uri and object-info,

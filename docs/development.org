@@ -116,7 +116,8 @@ networking disabled and image pulls disabled.
   ref formats, merge verification, signed push certificates and receive-pack
   hook variables. =test/sign-random.py= compares these paths with Git over
   local and smart HTTP transports, including SHA-256, fake signing failures and generated SSH
-  keys.
+  keys. =test/sign-manual-cases.py= and the nonce tests cover hand cases and
+  receive-pack nonce behavior.
 - =lisp/ngit-tag.el= — tag: listing with filters and sorting, lightweight
   and annotated creation, -f and -d.
 - =lisp/ngit-checkout.el= — work-tree writes (entry.c write_entry with
@@ -206,7 +207,7 @@ networking disabled and image pulls disabled.
   merge, pull and rebase refuse the apply backend,
   the =renormalize= and =subtree= strategy options. Signed pushes with an
   advertised push-certificate capability and receive-side certificate hooks
-  remain outside the implementation.
+  are implemented in =ngit-sign= and =ngit-receive-pack=.
 - =lisp/ngit-rebase-merges.el= — cold module of =rebase --rebase-merges=:
   the todo list with its labels, the =label=, =reset= and =merge= commands,
   =--continue= after a merge and the removal of =refs/rewritten=
