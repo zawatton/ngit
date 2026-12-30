@@ -327,6 +327,21 @@ def fixture(root, name):
         git(repo, "commit", "-qm", "main rename")
         return repo
 
+    if name == "two-source-renames-edited":
+        for path in ("first", "second"):
+            write(repo, path, "".join(f"{path} {line}\n" for line in range(12)).encode())
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "sources")
+        git(repo, "switch", "-qc", "side")
+        git(repo, "mv", "second", "shared")
+        write(repo, "first", (repo / "first").read_bytes().replace(b"first 4", b"ours from side"))
+        git(repo, "commit", "-qam", "move second and edit first")
+        git(repo, "switch", "-q", "main")
+        git(repo, "mv", "first", "shared")
+        write(repo, "shared", (repo / "shared").read_bytes().replace(b"first 4", b"ours from main"))
+        git(repo, "commit", "-qam", "move and edit first")
+        return repo
+
     if name in ("two-source-renames", "two-source-renames-unmerged"):
         write(repo, "first", b"first source\n")
         write(repo, "second", b"second source\n")
@@ -999,6 +1014,8 @@ def cases():
                stdin=b"main side\nside main\ncross-main cross-side\ncross-side cross-main\n")
     yield Case("merge-index-renamed-add-add-without-empty-blob", "two-source-renames-unmerged",
                ("merge-index", "-o", "-q", "git-merge-one-file", "-a"))
+    yield Case("two-renames-nested-content-conflict", "two-source-renames-edited",
+               ("-c", "merge.conflictStyle=diff3", "merge", "-Xno-renames", "--no-edit", "side"))
     yield Case("recursive-two-renames-share-destination", "two-source-renames",
                ("merge-recursive-ours", "base", "--", "HEAD", "side"),
                (("update-index", "--refresh"),))

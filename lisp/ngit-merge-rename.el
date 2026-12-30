@@ -134,6 +134,11 @@ own search diagnostics."
                (t (ngit-merge-rename--content repo path b o th ol tl depth)))))
     (if details result (car result))))
 
+(defun ngit-merge-rename--collision-message (source destination)
+  (concat "CONFLICT (rename involved in collision): rename of " source " -> " destination
+          " has content conflicts AND collides with another path;"
+          " this may result in nested conflict markers."))
+
 (defun ngit-merge-rename--split-peer (repo destination side original renames identities ol tl depth)
   "Return the other side of a split rename at DESTINATION.
 A distinct rename arriving at the destination must first merge any edits
@@ -293,10 +298,14 @@ consume a source even when two different sources meet at one destination."
             (let* ((other-identity (gethash other identities))
                    (oi (if od identity other-identity))
                    (ti (if td identity other-identity))
-                   (mo (ngit-merge-rename--merged repo d (aref oi 0)
-                                                  (aref oi 1) (aref oi 2) ol tl depth))
-                   (mt (ngit-merge-rename--merged repo d (aref ti 0)
-                                                  (aref ti 1) (aref ti 2) ol tl depth))
+                   (inner-extra (if ngit-merge-recursive-order ngit-merge-marker-extra
+                                  (1+ ngit-merge-marker-extra)))
+                   (rename-ours (let ((ngit-merge-marker-extra inner-extra))
+                                  (ngit-merge-rename--merged repo d (aref oi 0)
+                                                            (aref oi 1) (aref oi 2) ol tl depth t)))
+                   (rename-theirs (let ((ngit-merge-marker-extra inner-extra))
+                                    (ngit-merge-rename--merged repo d (aref ti 0)
+                                                              (aref ti 1) (aref ti 2) ol tl depth t)))
                    (ordered (if (string< s other)
                                 (list identity other-identity)
                               (list other-identity identity)))
@@ -326,10 +335,19 @@ consume a source even when two different sources meet at one destination."
                               "->" d " in " ol ". Rename " (aref (aref ti 0) 0)
                               "->" d " in " tl)
                       messages))
+              (unless ngit-merge-recursive-order
+                (dolist (inner (list (cons oi rename-ours) (cons ti rename-theirs)))
+                  (let* ((source (aref (aref (car inner) 0) 0))
+                         (result (cdr inner)))
+                    (when (or (nth 2 result) (not (nth 1 result)))
+                      (let ((record (gethash source table)))
+                        (aset record 6 (append (aref record 6) (list (concat "Auto-merging " source))))))
+                    (unless (nth 1 result)
+                      (push (ngit-merge-rename--collision-message source d) messages)))))
               (aset dest 6 (nreverse messages))
               (aset dest 1 anchor)
-              (aset dest 2 (ngit-merge--copy mo d))
-              (aset dest 3 (ngit-merge--copy mt d))
+              (aset dest 2 (ngit-merge--copy (car rename-ours) d))
+              (aset dest 3 (ngit-merge--copy (car rename-theirs) d))
               (when anchor
                 (aset dest 8 (ngit-merge-rename--labels anchor (aref dest 2)
                                                       (aref dest 3) ol tl)))))
@@ -379,11 +397,7 @@ consume a source even when two different sources meet at one destination."
                     (unless (nth 1 inner)
                       (aset dest 6
                             (append (aref dest 6)
-                                    (list (format
-                                           (concat "CONFLICT (rename involved in collision): rename of %s -> %s"
-                                                   " has content conflicts AND collides with another path;"
-                                                   " this may result in nested conflict markers.")
-                                           s d))))))
+                                    (list (ngit-merge-rename--collision-message s d))))))
                   ;; Type replacement plus an occupied destination uses the
                   ;; same base rule as the two-source collision above.
                   (when (or replacement-o replacement-th)
