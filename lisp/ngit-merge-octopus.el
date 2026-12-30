@@ -128,7 +128,9 @@ Return (KEPT . SUBSUMED); SUBSUMED says that HEAD itself is contained."
         (push (car items) parts)))
     ;; ngit--merge-title already knows which branch names are not mentioned.
     (let* ((probe (ngit--merge-title repo "HEAD" into-name))
-           (into (and (string-match " into \\([^ \n]+\\)\n\\'" probe) (match-string 1 probe))))
+           (into (or into-name
+                     (and (string-match " into \\([^ \n]+\\)\n\\'" probe)
+                          (match-string 1 probe)))))
       (concat "Merge " (mapconcat #'identity (nreverse parts) "; ")
               (if into (concat " into " into) "") "\n"))))
 

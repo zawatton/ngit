@@ -22,13 +22,18 @@
 
 (defun ngit-fmt-merge-msg--records (text)
   "Return mergeable (HEX DESCRIPTION) records from FETCH_HEAD TEXT."
-  (let (records)
-    (dolist (line (split-string text "\n" t))
+  (let ((line-number 0) records)
+    (dolist (line (split-string text "\n" nil))
+      (setq line-number (1+ line-number))
+      (unless (equal line "")
       (let ((tabs (split-string line "\t" nil)))
+        (when (and (string-match-p "\\`[0-9a-f]+\\'" (car tabs))
+                   (< (length tabs) 3))
+          (ngit--die "fatal: error in line %d: %s" line-number line))
         (when (and (>= (length tabs) 3)
                    (string-match-p "\\`[0-9a-f]\\{40,64\\}\\'" (car tabs))
                    (equal (cadr tabs) ""))
-          (push (cons (car tabs) (mapconcat #'identity (cddr tabs) "\t")) records))))
+          (push (cons (car tabs) (mapconcat #'identity (cddr tabs) "\t")) records)))))
     (nreverse records)))
 
 (defun ngit-cmd-fmt-merge-msg (repo args)
@@ -53,7 +58,7 @@
                   ((equal arg "--into-name") (setq into-name value))
                   (t (setq file value)))))
          ((string-prefix-p "--message=" arg) (push (substring arg 10) messages))
-         ((string-prefix-p "--into-name=" arg) (setq into-name (substring arg 13)))
+         ((string-prefix-p "--into-name=" arg) (setq into-name (substring arg 12)))
          ((string-prefix-p "--file=" arg) (setq file (substring arg 7)))
          ((equal arg "--no-message") (setq messages nil no-message t))
          ((equal arg "--no-into-name") (setq into-name nil))
@@ -61,22 +66,30 @@
          (t (ngit--option-error "fmt-merge-msg" arg "error: unknown option `%s'"
                                 (if (string-prefix-p "--" arg) (substring arg 2) arg))))))
     (let* ((text (if file
-                     (let ((path (expand-file-name file (ngit-repo-toplevel repo))))
+                     (let ((path (expand-file-name file)))
                        (unless (file-exists-p path)
-                         (ngit--die-with 128 "fatal: could not open '%s' for reading: No such file or directory" file))
+                         (ngit--die-with 128 "fatal: cannot open '%s': No such file or directory"
+                                         (file-relative-name path (ngit-repo-toplevel repo))))
                        (ngit--read-file path))
                    (ngit-native-read-stdin)))
+           (head (ngit-resolve-ref repo "HEAD"))
            (records (ngit-fmt-merge-msg--records text))
            ;; A fetch from the current repository is intentionally omitted by
            ;; fmt-merge-msg; merge itself still formats local branch names.
            (records (seq-remove (lambda (record)
                                   (string-suffix-p " of ." (cdr record)))
                                 records))
+           (records (if head
+                        (let ((mentioned (ngit-octopus-commit-parents
+                                          repo (mapcar #'car records))))
+                          (seq-filter (lambda (record)
+                                        (member (car record) mentioned))
+                         records)
+                      records)))
            (descriptions (mapcar #'cdr records))
            (remotes (mapcar #'car records))
            (parsed (mapcar #'ngit-octopus--parse descriptions))
            (names (mapcar (lambda (item) (aref item 2)) parsed))
-           (head (ngit-resolve-ref repo "HEAD"))
            (message (ngit-octopus-message repo descriptions head remotes
                                           (and (not no-message) (nreverse messages))
                                           log-count "whitespace" nil into-name names)))
