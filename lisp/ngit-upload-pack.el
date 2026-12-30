@@ -9,7 +9,11 @@
 (declare-function ngit-filter-spec-kinds "ngit-filter-spec" (spec))
 (declare-function ngit-filter-spec-apply "ngit-filter-spec")
 
+(defvar ngit-upload--timeout nil)
+
 (defun ngit-upload--read (conn &optional eof-ok)
+  (when (and ngit-upload--timeout (> ngit-upload--timeout 0) (not (ngit-windows-p)))
+    (syscall-direct 37 ngit-upload--timeout 0 0 0 0 0))
   (let ((header (ngit-transport-read conn 4)))
     (cond ((null header) (unless eof-ok (error "fatal: early EOF")))
           ((not (ngit-hex-p header 4)) (error "fatal: invalid packet length"))
@@ -201,24 +205,26 @@
       (ngit-upload--send conn (concat (car entry) "=" (or (cdr entry) "")))))
   (ngit-transport-write conn "0000"))
 
-(defun ngit-upload--v2 (conn repo refs)
+(defun ngit-upload--v2 (conn repo refs &optional stateless advertise-only)
   (let ((unborn (or (ngit-config-get repo "lsrefs.unborn") "advertise"))
         (ref-in-want (ngit-config-bool repo "uploadpack.allowrefinwant" nil))
         (sideband-all (ngit-config-bool repo "uploadpack.allowsidebandall" nil))
         (allow-filter (ngit-config-bool repo "uploadpack.allowfilter" nil))
         (bundle-uri (ngit-config-bool repo "uploadpack.advertisebundleuris" nil))
         (object-info (ngit-config-bool repo "transfer.advertiseobjectinfo" nil))
-        line)
-    (dolist (cap (append (list "version 2" "agent=ngit/2.47.3"
-                       (if (equal unborn "advertise") "ls-refs=unborn" "ls-refs")
-                       (concat "fetch=shallow wait-for-done" (when ref-in-want " ref-in-want")
-                               (when sideband-all " sideband-all") (when allow-filter " filter"))
-                       "server-option" (concat "object-format=" ngit-hash-name))
-                         (and object-info '("object-info"))
-                         (and bundle-uri '("bundle-uri"))))
-      (ngit-upload--send conn (concat cap "\n")))
-    (ngit-transport-write conn "0000")
-    (while (and (setq line (ngit-upload--read conn t)) (not (eq line 'flush)))
+        line finished)
+    (when (or advertise-only (not stateless))
+      (dolist (cap (append (list "version 2" "agent=ngit/2.47.3"
+                         (if (equal unborn "advertise") "ls-refs=unborn" "ls-refs")
+                         (concat "fetch=shallow wait-for-done" (when ref-in-want " ref-in-want")
+                                 (when sideband-all " sideband-all") (when allow-filter " filter"))
+                         "server-option" (concat "object-format=" ngit-hash-name))
+                           (and object-info '("object-info"))
+                           (and bundle-uri '("bundle-uri"))))
+        (ngit-upload--send conn (concat cap "\n")))
+      (ngit-transport-write conn "0000"))
+    (while (and (not advertise-only) (not finished) (setq line (ngit-upload--read conn t))
+                (not (eq line 'flush)))
       (unless (and (stringp line) (string-prefix-p "command=" line))
         (error "fatal: expected protocol v2 command"))
       (let ((command (substring line 8)) args)
@@ -238,13 +244,14 @@
                (ngit-upload--object-info conn repo (nreverse args)))
               ((and bundle-uri (equal command "bundle-uri"))
                (ngit-upload--bundle-uri conn repo))
-              (t (error "%s" (format "fatal: invalid command '%s'" command))))))))
+              (t (error "%s" (format "fatal: invalid command '%s'" command)))))
+      (setq finished stateless))))
 
 (defun ngit-upload--send-shallows (conn plan &optional band)
   (dolist (line (car plan))
     (ngit-upload--send conn line band)))
 
-(defun ngit-upload--v0 (conn repo refs version)
+(cl-defun ngit-upload--v0 (conn repo refs version &optional stateless advertise-only)
   (let* ((head (assoc "HEAD" refs)) (sym (nth 2 head))
          (allow-filter (ngit-config-bool repo "uploadpack.allowfilter" nil))
          (server (ngit-upload-shallow--server repo))
@@ -259,18 +266,23 @@
                        " include-tag shallow deepen-since deepen-not deepen-relative"
                        " object-format=" ngit-hash-name " agent=ngit/2.47.3\n"))
          (first t) progress wants haves band ofs tags filter shallow plan line)
-    (when (= version 1) (ngit-upload--send conn "version 1\n"))
-    (dolist (ref refs)
-      (let ((oid (nth 1 ref)) (name (car ref)))
-        (when (and oid (not (ngit-upload--hidden-ref-p repo name)))
-          (ngit-upload--send conn (concat oid " " name (if first caps "\n")))
-          (setq first nil)
-          (let ((peeled (ngit-upload--peeled repo ref)))
-            (when peeled
-              (ngit-upload--send conn (concat peeled " " name "^{}\n")))))))
-    (dolist (oid server) (ngit-upload--send conn (concat "shallow " oid "\n")))
-    (ngit-transport-write conn "0000")
+    (when (or advertise-only (not stateless))
+      (when (= version 1) (ngit-upload--send conn "version 1\n"))
+      (dolist (ref refs)
+        (let ((oid (nth 1 ref)) (name (car ref)))
+          (when (and oid (not (ngit-upload--hidden-ref-p repo name)))
+            (ngit-upload--send conn (concat oid " " name (if first caps "\n")))
+            (setq first nil)
+            (let ((peeled (ngit-upload--peeled repo ref)))
+              (when peeled
+                (ngit-upload--send conn (concat peeled " " name "^{}\n")))))))
+      (dolist (oid server) (ngit-upload--send conn (concat "shallow " oid "\n")))
+      (ngit-transport-write conn "0000"))
+    (when advertise-only (cl-return-from ngit-upload--v0))
     (setq line (ngit-upload--read conn t) first t)
+    (when (and stateless (null line))
+      (ngit-native-write-stderr "fatal: the remote end hung up unexpectedly\n")
+      (kill-emacs 128))
     (unless line
       (ngit-native-write-stderr "fatal: the remote end hung up unexpectedly\n")
       (kill-emacs 128))
@@ -301,7 +313,9 @@
         (ngit-upload--send-shallows conn plan)
         (ngit-transport-write conn "0000"))
       (while (not (equal (setq line (ngit-upload--read conn)) "done"))
-        (cond ((eq line 'flush) (unless haves (ngit-upload--send conn "NAK\n")))
+        (cond ((eq line 'flush)
+               (unless haves (ngit-upload--send conn "NAK\n"))
+               (when stateless (cl-return-from ngit-upload--v0)))
               ((and (stringp line) (string-prefix-p "have " line))
                (let ((oid (ngit-upload--oid (substring line 5))))
                  (when (and (null haves) (ngit-upload--have repo oid))
@@ -311,23 +325,83 @@
       (unless haves (ngit-upload--send conn "NAK\n"))
       (ngit-upload--pack conn repo wants haves band ofs tags filter plan progress))))
 
+(defconst ngit-upload--usage
+  (concat "usage: git-upload-pack [--[no-]strict] [--timeout=<n>] [--stateless-rpc]\n"
+          "                       [--advertise-refs] <directory>\n\n"
+          "    --[no-]stateless-rpc  quit after a single request/response exchange\n"
+          "    --[no-]strict         do not try <directory>/.git/ if <directory> is no Git directory\n"
+          "    --[no-]timeout <n>    interrupt transfer after <n> seconds of inactivity\n\n"))
+
+(defun ngit-upload--usage-error (message &optional stdout)
+  (when message (ngit-native-write-stderr (concat message "\n")))
+  (if stdout (princ ngit-upload--usage) (ngit-native-write-stderr ngit-upload--usage))
+  (ngit--die-with 129 ""))
+
 (defun ngit-upload-pack (args)
   "Serve a Git upload-pack session on stdin and stdout."
-  ;; As Git: serving must not make this repository fetch.
-  (setenv "GIT_NO_LAZY_FETCH" "1")
-  (when (equal (car args) "--") (pop args))
-  (unless (= (length args) 1) (ngit--die "usage: ngit upload-pack <directory>"))
-  (ngit-upload-pack--serve (ngit-pack-server-repo (car args))))
+  (let (operands stateless advertise-only strict timeout literal)
+    (while args
+      (let ((arg (pop args)))
+        (cond
+         ((or literal (equal arg "-") (not (string-prefix-p "-" arg))) (push arg operands))
+         ((equal arg "--") (setq literal t))
+         ((equal arg "-h") (ngit-upload--usage-error nil t))
+         ((string-prefix-p "--" arg)
+          (let* ((separator (string-search "=" arg))
+                 (name (substring arg 2 separator))
+                 (positive (string-remove-prefix "no-" name))
+                 (enabled (equal name positive))
+                 (options '("stateless-rpc" "strict" "timeout" "advertise-refs"))
+                 (matching (if (member positive options) (list positive)
+                             (seq-filter (lambda (option) (string-prefix-p positive option))
+                                         options)))
+                 (option (car matching)))
+            (unless matching
+              (ngit-upload--usage-error (format "error: unknown option `%s'" name)))
+            (when (cdr matching)
+              (let ((choices (last matching 2)) (prefix (if enabled "--" "--no-")))
+                (ngit-upload--usage-error
+                 (format "error: ambiguous option: %s (could be %s%s or %s%s)"
+                         name prefix (car choices) prefix (cadr choices))
+                 t)))
+            (when (and separator (or (not enabled) (not (equal option "timeout"))))
+              (ngit-upload--usage-error (format "error: option `%s' takes no value" name)))
+            (pcase option
+              ("stateless-rpc" (setq stateless enabled))
+              ("strict" (setq strict enabled))
+              ("advertise-refs" (setq advertise-only enabled))
+              ("timeout"
+               (setq timeout
+                     (when enabled
+                       (let ((value (if separator (substring arg (1+ separator)) (pop args))))
+                         (unless value
+                           (ngit-upload--usage-error "error: option `timeout' requires a value"))
+                         (unless (string-match-p "\\`[+-]?[0-9]+\\'" value)
+                           (ngit-upload--usage-error "error: option `timeout' expects a numerical value"))
+                         (string-to-number value))))))))
+         (t (ngit-upload--usage-error
+             (format "error: unknown switch `%c'" (aref arg 1)))))))
+    (unless (= (length operands) 1) (ngit-upload--usage-error nil))
+    (when (equal (car operands) "") (ngit--die "fatal: '' does not appear to be a git repository"))
+    ;; Serving must not make this repository fetch.
+    (setenv "GIT_NO_LAZY_FETCH" "1")
+    (let ((ngit-upload--timeout timeout))
+      (unwind-protect
+          (ngit-upload-pack--serve (ngit-pack-server-repo (car operands) nil strict)
+                                   nil stateless advertise-only)
+        (when (and timeout (> timeout 0) (not (ngit-windows-p)))
+          (syscall-direct 37 0 0 0 0 0 0))))))
 
-(defun ngit-upload-pack--serve (repo &optional daemon)
+(defun ngit-upload-pack--serve (repo &optional daemon stateless advertise-only)
   "Serve upload-pack for the already opened REPO on standard descriptors."
   (let* ((refs (ngit-upload--refs repo))
          (version (split-string (or (getenv "GIT_PROTOCOL") "") ":" t))
          (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
     (condition-case err
         (if (member "version=2" version)
-            (ngit-upload--v2 conn repo refs)
-          (ngit-upload--v0 conn repo refs (if (member "version=1" version) 1 0)))
+            (ngit-upload--v2 conn repo refs stateless advertise-only)
+          (ngit-upload--v0 conn repo refs (if (member "version=1" version) 1 0)
+                           stateless advertise-only))
       (ngit-transport-read-timed-out (signal (car err) (cdr err)))
       (ngit-upload-shallow-no-commits
        (ngit-native-write-stderr "fatal: no commits selected for shallow requests\n")
