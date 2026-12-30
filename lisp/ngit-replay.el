@@ -83,12 +83,50 @@ REFS groups the references to report by their original object IDs."
             (setq tip new)))))
     tip))
 
+(defun ngit-replay--revision-arguments (repo arguments)
+  "Expand explicit revision flags from ARGUMENTS, preserving their order."
+  (let (negative revisions)
+    (dolist (arg arguments)
+      (cond
+       ((equal arg "--not") (setq negative (not negative)))
+       (t
+        (let ((tips (cond ((equal arg "--all") (mapcar #'car (ngit-list-refs repo "refs/" nil)))
+                          ((string-prefix-p "-" arg)
+                           (ngit--die-with 128 "error: unrecognized argument: %s" arg))
+                          (t (list arg)))))
+          (dolist (tip tips)
+            (push (cond
+                   ((not negative) tip)
+                   ((string-prefix-p "^" tip) (substring tip 1))
+                   ((string-match "\\`\\(.*\\)\\.\\.\\([^.].*\\)\\'" tip)
+                    (concat (match-string 2 tip) ".." (match-string 1 tip)))
+                   (t (concat "^" tip)))
+                  revisions))))))
+    (nreverse revisions)))
+
+(defun ngit-replay--select-paths (repo commits paths)
+  "Limit the proposed commits to changes matching PATHS."
+  (if (not paths) commits
+    (require 'ngit-pathspec)
+    (let ((items (mapcar (lambda (path)
+                           (or (ngit-pathspec-compile repo path)
+                               (ngit-pathspec-compile repo (concat ":()" path))))
+                         paths)))
+      (seq-filter
+       (lambda (hex)
+         (seq-some (lambda (change) (ngit-pathspec-match-p items (aref change 0)))
+                   (ngit-diff-trees repo (ngit-seq-parent-tree repo hex)
+                                   (ngit-seq-tree repo hex))))
+       commits))))
+
 (defun ngit-replay--sources (ranges)
   "Return the positive tip revisions from RANGES, in argument order."
   (let (sources)
     (dolist (range ranges (nreverse sources))
       (unless (string-prefix-p "^" range)
         (let ((parts (split-string range "\\.\\.\\.?" nil)))
+          (when (string-search "..." range)
+            (push (if (equal (car parts) "") "HEAD" (car parts)) sources))
           (push (if (equal (car (last parts)) "") "HEAD" (car (last parts))) sources))))))
 
 (defun ngit-replay--refs (repo sources contained)
@@ -112,14 +150,15 @@ REFS groups the references to report by their original object IDs."
 (defun ngit-cmd-replay (repo args)
   "Run the experimental replay plumbing command."
   (catch 'ngit-replay-exit
-   (let ((mode nil) (target nil) contained (ranges nil) parsed-in-order)
+   (let ((mode nil) (target nil) contained ranges paths)
     (while args
       (let ((arg (pop args)))
         (cond
          ((member arg '("-h" "--help" "--help-all"))
           (throw 'ngit-replay-exit (ngit-replay--usage)))
          ((equal arg "--")
-          (setq ranges (append (nreverse ranges) args) args nil parsed-in-order t))
+          (if ranges (setq paths args) (setq ranges (nreverse args)))
+          (setq args nil))
          ((equal arg "--no-contained") (setq contained nil))
          ((equal arg "--contained") (setq contained t))
          ((member arg '("--no-onto" "--no-advance"))
@@ -140,36 +179,37 @@ REFS groups the references to report by their original object IDs."
                             mode (match-string 1 arg)))
           (setq mode (concat "--" (match-string 1 arg)) target (match-string 2 arg)))
          (t (push arg ranges)))))
-    (unless parsed-in-order (setq ranges (nreverse ranges)))
+
     (unless mode
       (throw 'ngit-replay-exit
              (ngit-replay--usage "error: option --onto or --advance is mandatory\n")))
-    (unless ranges (ngit--die "fatal: need some commits to replay"))
-    (dolist (arg ranges)
-      (when (string-prefix-p "-" arg)
-        (ngit--die-with 128 "error: unrecognized argument: %s" arg)))
+    (setq ranges (ngit-replay--revision-arguments repo (nreverse ranges)))
+    (dolist (path paths)
+      (unless (or (file-exists-p path) (file-symlink-p path))
+        (ngit-replay--ambiguous-argument path)))
     (when (and contained (not (equal mode "--onto")))
       (ngit--die-with 128 "fatal: options '%s' and '--contained' cannot be used together"
                       mode))
-    (when (and (equal mode "--advance")
-               (not (ngit-resolve-ref
-                     repo (if (string-prefix-p "refs/" target) target
-                            (concat "refs/heads/" target)))))
-      (ngit--die "fatal: argument to --advance must be a reference"))
     (dolist (range ranges) (ngit-replay--range-error repo range))
     (let* ((sources (ngit-replay--sources ranges))
-           (advance (equal mode "--advance"))
-           (start (if advance
+           (advance (equal mode "--advance")))
+      (unless sources (ngit--die "fatal: need some commits to replay"))
+      (when (and (equal mode "--advance")
+                 (not (ngit-resolve-ref
+                       repo (if (string-prefix-p "refs/" target) target
+                              (concat "refs/heads/" target)))))
+        (ngit--die "fatal: argument to --advance must be a reference"))
+      (when (and advance (cdr sources))
+        (ngit--die "fatal: cannot advance target with multiple sources because ordering would be ill-defined"))
+      (let* ((start (if advance
                       (ngit-seq-resolve repo target)
                     (let ((hex (ngit-rev-try repo target)))
                       (or (and hex (ngit-rev-lookup-commit repo hex t))
-                          (ngit--die "fatal: Replaying down to root commit is not supported yet!"))))))
-      (unless sources (ngit--die "fatal: need some commits to replay"))
-      (when (and advance (cdr sources))
-        (ngit--die "fatal: cannot advance target with multiple sources because ordering would be ill-defined"))
-      (let ((commits (if (seq-some #'ngit-seq--range-arg-p ranges)
-                         (ngit-seq-commits repo ranges nil "replay")
-                       (ngit--die "fatal: replaying down to root commit is not supported yet!"))))
+                          (ngit--die "fatal: Replaying down to root commit is not supported yet!")))))
+             (commits (if (seq-some #'ngit-seq--range-arg-p ranges)
+                          (ngit-seq-commits repo ranges nil "replay")
+                        (ngit--die "fatal: replaying down to root commit is not supported yet!"))))
+        (setq commits (ngit-replay--select-paths repo commits paths))
         (unless commits (ngit--die-with 1 ""))
         (let* ((refs (unless advance (ngit-replay--refs repo sources contained)))
                (tip (ngit-replay--rewrite repo commits start refs)))
