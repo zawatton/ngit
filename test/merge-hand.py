@@ -888,6 +888,9 @@ def cases():
         yield Case(f"octopus-dirty-order-helper-{case}", "dirty",
                    ("merge-octopus", "base", "--", *heads),
                    (("add", "--", "a file"),))
+    yield Case("cherry-pick-root-empty-tree-label", "normal",
+               ("-c", "merge.conflictStyle=diff3", "cherry-pick",
+                "-Xno-renormalize", "-Xrename-threshold=60%", "base"))
     yield Case("revert-empty-status-from-subdirectory", "dirty",
                ("revert", "--no-edit", "clean"), subdirectory="sub")
     yield Case("am-empty-patch-status", "am-empty-patch", ("status",))

@@ -460,7 +460,10 @@ when the command fails before committing; return 2."
                  (if parent (ngit-seq-tree repo parent) (ngit-unhex ngit-hash-empty-tree))))
          (subject (ngit-seq-subject (ngit--c-message c)))
          (label (concat (ngit-abbrev repo hex) " (" subject ")"))
-         (ngit-merge-ancestor-label (if revert label (concat "parent of " label)))
+         (ngit-merge-ancestor-label
+          (cond (revert label)
+                (parent (concat "parent of " label))
+                (t "(empty tree)")))
          (reference (and revert (plist-get opts :reference)))
          (cleanup (plist-get opts :cleanup))
          (edit (and (not rebase) (eq (plist-get opts :edit) 'yes)))
