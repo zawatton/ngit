@@ -409,6 +409,44 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def shallow_clone_tags_case(root, branch, tag, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    address = (Path(root) / "repo.git").as_uri()
+    work = os.path.join(root, "work")
+    annotated = tag + "-annotated"
+    run([git, "-C", work, "tag", "-a", annotated, "HEAD^", "-m", "first release"],
+        env).check_returncode()
+    run([git, "-C", work, "push", "--quiet", address, f"HEAD:refs/heads/{branch}",
+         f"refs/tags/{annotated}"], env).check_returncode()
+    options = rng.choice([["--depth=1"], ["--depth=2"], ["--shallow-since=2000-01-01"],
+                          ["--depth=2", "--no-single-branch"], ["--single-branch"]])
+    if rng.choice([False, False, True]):
+        options = [*options, "--no-tags"]
+    outcomes = []
+    for executable, name in zip((git, ngit), ("clone-ref", "clone-ngit")):
+        client = Path(root) / name
+        result = run([executable, "clone", "--quiet", "--no-checkout", *options, address, str(client)], env)
+        refs, shallow, objects = b"", b"", {}
+        loose_tags = {}
+        if result.returncode == 0:
+            refs = run([git, "-C", str(client), "for-each-ref", "--format=%(refname) %(objectname)"],
+                       env).stdout
+            shallow_file = client / ".git" / "shallow"
+            if shallow_file.is_file():
+                shallow = shallow_file.read_bytes()
+            for path in (client / ".git" / "refs" / "tags").rglob("*"):
+                if path.is_file():
+                    loose_tags[str(path.relative_to(client))] = path.read_bytes()
+            objects = object_inventory(ngit, git, str(client), home)
+        outcomes.append((result.returncode, result.stdout, result.stderr, refs, shallow, loose_tags, objects))
+    expected, actual = outcomes
+    return (expected == actual,
+            f"shallow clone tags options={options!r} Git={expected[:3]!r} ngit={actual[:3]!r} "
+            f"refs_equal={expected[3] == actual[3]} shallow_equal={expected[4] == actual[4]} "
+            f"loose_tags_equal={expected[5] == actual[5]} objects_equal={expected[6] == actual[6]}",
+            "clone-shallow-tags")
+
+
 def unsupported_filter_rounds_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     address = (Path(root) / "repo.git").as_uri()
@@ -1672,6 +1710,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 229 == 0:
+            return shallow_clone_tags_case(root, branch, tag, rng, ngit, git, home)
         if seed % 223 == 0:
             return unsupported_filter_rounds_case(root, branch, rng, ngit, git, home)
         if seed % 211 == 0:
