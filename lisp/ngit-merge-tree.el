@@ -7,6 +7,8 @@
 ;; A result carries the conflicted index and a stage-zero work-tree image;
 ;; the latter is also the tree recorded by AUTO_MERGE.
 
+(defvar ngit-merge-apply-backend nil)
+
 ;;; Code:
 
 (defvar ngit-merge-suppress-auto-merging nil)
@@ -262,7 +264,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
             (aset rec 4 (if (> depth 0) b (or o th)))
             (aset rec 5 t)
             (aset rec 6 (list (concat "CONFLICT (modify/delete): " path " deleted in "
-                                     deleted " and modified in " modified ".  Version "
+                                     deleted " and modified in " modified
+                                     (if ngit-merge-apply-backend ". Version " ".  Version ")
                                      modified " of " path " left in tree."))))))
         (let ((directory (and directory-metadata (gethash path directory-metadata))))
           (when (car directory) (aset rec 5 t))

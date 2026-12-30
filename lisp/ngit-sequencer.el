@@ -523,11 +523,13 @@ when the command fails before committing; return 2."
                           (equal ngit-rebase-whitespace "fix"))))
          (ngit-write-created-objects nil)
          (ngit-merge-suppress-auto-merging (and rebase ngit-rebase-apply-backend))
-         (result nil))
-    (when (and rebase (equal ngit-rebase-whitespace "fix"))
+         (ngit-merge-apply-backend (and rebase ngit-rebase-apply-backend))
+         (result nil) (apply-fallback nil))
+    (when (and rebase (member ngit-rebase-whitespace '("fix" "strip")))
       (setq next (ngit-rebase-whitespace-fix-tree repo base next)))
     (when (and rebase ngit-rebase-apply-backend)
-      (ngit-rebase-apply-fallback-message repo base ours next))
+      (setq apply-fallback (ngit-rebase-apply-fallback-message repo base ours next))
+      (ngit-rebase-apply-whitespace-check repo hex apply-fallback))
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
       (ngit--die-with
@@ -678,9 +680,12 @@ when the command fails before committing; return 2."
                                       (and (equal (plist-get result :tree) ours)
                                            '("--allow-empty"))))
         0))
-     (t (ngit-seq-commit repo hex action
-                         (if cleanup (ngit-seq-cleanup cleanup message) message)
-                         rebase rebase nil nil (plist-get result :tree)))))))
+     (t (let ((status (ngit-seq-commit repo hex action
+                                       (if cleanup (ngit-seq-cleanup cleanup message) message)
+                                       rebase rebase nil nil (plist-get result :tree))))
+          (when (and (= status 0) apply-fallback)
+            (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (plist-get result :tree))))
+          status))))))
 
 (defconst ngit-seq-empty-advice
   "The previous cherry-pick is now empty, possibly due to conflict resolution.\nIf you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\nOtherwise, please use 'git ")
@@ -1131,8 +1136,6 @@ when the command fails before committing; return 2."
       (when refs
         (require 'ngit-rebase-todo)
         (ngit-rebase-todo-finish-refs repo))
-      (when ngit-rebase-apply-backend
-        (ngit-seq-remove repo "AUTO_MERGE"))
       (ngit-seq-remove repo "SQUASH_MSG")
       (when ngit-rebase-apply-backend
         (ngit-seq-remove repo "REBASE_HEAD"))
@@ -1307,19 +1310,69 @@ TODO is the list as it was before LINE was taken from it."
 (defun ngit-rebase-apply-fallback-message (repo base ours next)
   "Report apply's three-way fallback for paths changed on both sides."
   (let ((ours-paths (mapcar (lambda (c) (aref c 0))
-                            (ngit-diff-trees repo base ours))) overlap)
+                            (ngit-diff-trees repo base ours))) overlap
+        (applied (ngit-diff-trees repo ours next)))
     (dolist (change (ngit-diff-trees repo base next))
-      (when (member (aref change 0) ours-paths)
+      (when (and (member (aref change 0) ours-paths)
+                 (let ((applied-change (seq-find (lambda (c) (equal (aref c 0) (aref change 0))) applied)))
+                   (and applied-change (not (eq (aref applied-change 1) ?M)))))
         (push change overlap)))
     (when overlap
       (ngit--emit "Using index info to reconstruct a base tree...\n")
       (dolist (change (nreverse overlap))
-        (ngit--emit (char-to-string (aref change 1)) "\t"
-                    (decode-coding-string (aref change 0) 'utf-8) "\n"))
+        (let ((applied-change (seq-find (lambda (c) (equal (aref c 0) (aref change 0))) applied)))
+        (ngit--emit (char-to-string (aref applied-change 1)) "\t"
+                    (decode-coding-string (aref change 0) 'utf-8) "\n")))
       (ngit--emit "Falling back to patching base and 3-way merge...\n")
       (dolist (change overlap)
-        (ngit--emit "Auto-merging "
-                    (decode-coding-string (aref change 0) 'utf-8) "\n")))))
+        (let ((applied-change (seq-find (lambda (c) (equal (aref c 0) (aref change 0))) applied)))
+          (when (eq (aref applied-change 1) ?M)
+            (ngit--emit "Auto-merging "
+                        (decode-coding-string (aref change 0) 'utf-8) "\n"))))
+      t)))
+
+(defun ngit-rebase-apply-whitespace-check (repo hex &optional fallback)
+  "Report whitespace in the patch for HEX; FALLBACK is the three-way pass."
+  (let ((mode (or ngit-rebase-whitespace
+                  (ngit-config-get repo "apply.whitespace") "nowarn")))
+    (unless (equal mode "nowarn")
+      (require 'ngit-rebase-apply-state)
+      (require 'ngit-patch-whitespace)
+      (let* ((mail (ngit-rebase-apply-state--mail repo hex))
+             (diff-at (string-match "^diff --git " mail))
+             (patch (if diff-at (substring mail diff-at) ""))
+             (rules (ngit-patch--parse-whitespace-rules (ngit-config-get repo "core.whitespace")))
+             (ngit-patch--whitespace-rules (car rules))
+             (ngit-patch--whitespace-tabwidth (cdr rules))
+             (count 0) errors (line-no 0))
+        (dolist (line (split-string patch "\n"))
+          (setq line-no (1+ line-no))
+          (when (and (> (length line) 1) (string-prefix-p "+" line)
+                     (not (string-prefix-p "+++" line)))
+            (let* ((text (substring line 1))
+                   (problem (and (not (string-empty-p text))
+                                 (ngit-patch--ws-error-string text))))
+              (when problem
+                (setq count (1+ count))
+                (push (list line-no problem text) errors)))))
+        (when (> count 0)
+          (dolist (err (nreverse errors))
+            (ngit-native-write-stderr
+             (format ".git/rebase-apply/patch:%d: %s.\n%s\n"
+                     (car err) (cadr err) (caddr err))))
+          (ngit-native-write-stderr
+           (format "warning: %d line%s adds whitespace errors.\n"
+                   count (if (= count 1) "" "s")))
+          (when (member mode '("fix" "strip"))
+            (when fallback
+              (dolist (err (nreverse errors))
+                (ngit-native-write-stderr
+                 (format ".git/rebase-apply/patch:%d: %s.\n%s\n"
+                         (car err) (cadr err) (caddr err))))
+              (ngit-native-write-stderr
+               (format "warning: %d line%s applied after fixing whitespace errors.\n"
+                       count (if (= count 1) "" "s"))))))
+        count))))
 
 (defun ngit-rebase-tree-collect-objects (repo tree seen)
   (unless (gethash tree seen)
@@ -1912,7 +1965,7 @@ TODO is the list as it was before LINE was taken from it."
                  (keep-empty . ,keep-empty-explicit)
                  (exec . ,execs)
                  (root . ,(and root (not onto-name)))
-                 (ignore-date . ,idate)
+                 (ignore-date . ,(and interactive idate))
                  (strategy . ,strategy)
                  (strategy-option . ,xopts)
                  (interactive . ,interactive)))
