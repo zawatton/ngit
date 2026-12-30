@@ -90,6 +90,17 @@ def fixture(root, name):
                 raise RuntimeError(f"could not install one-file fixture stages: {stderr!r}")
         return repo
 
+    if name == "legacy-add-add":
+        git(repo, "config", "merge.take.driver", "cp %B %A")
+        git(repo, "switch", "-qc", "side")
+        write(repo, "shared note", b"incoming\n")
+        git(repo, "add", "shared note")
+        git(repo, "commit", "-qm", "incoming addition")
+        git(repo, "switch", "-q", "main")
+        write(repo, "shared note", b"local\n")
+        git(repo, "add", "shared note")
+        git(repo, "commit", "-qm", "local addition")
+        return repo
     if name in ("rename-limit-unneeded", "rename-limit-needed"):
         data = b"".join(f"line {i}\n".encode() for i in range(20))
         write(repo, "source", data)
@@ -705,6 +716,12 @@ def cases():
                    ("-c", f"diff.renames={renames}", "merge", "-Xno-renames", "side"))
     yield Case("staged-rename-refusal-rewind", "staged-rename",
                ("merge", "-s", "octopus", "-s", "ours", "--no-commit", "side", "third"))
+    for driver in ("union", "take"):
+        for strategy in ("ort", "recursive"):
+            yield Case(f"merge-add-add-{strategy}-{driver}", "legacy-add-add",
+                       ("-c", f"merge.default={driver}", "merge", "-s", strategy, "side"))
+        yield Case(f"am-add-add-{driver}", "legacy-add-add",
+                   ("-c", f"merge.default={driver}", "am", "-3"), stdin=b"@patch:side@")
     for strategy in ("octopus", "resolve"):
         yield Case(f"legacy-raw-text-{strategy}", "legacy-merge-eol",
                    ("merge", "-s", strategy, "--no-edit", "side"))
