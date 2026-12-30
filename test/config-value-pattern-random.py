@@ -31,6 +31,8 @@ def one_seed(seed, ngit, base, keep, cases):
                           ("http.https://example.com/a.proxy", "path-a"),
                           ("http.https://example.com:8443.proxy", "port")]:
         run(["git", "-C", gitrepo, "config", scoped, value], top)
+    for color, value in [("demo.color", "bold red"), ("demo.normal", "normal")]:
+        run(["git", "-C", gitrepo, "config", color, value], top)
     shutil.copytree(os.path.join(gitrepo, ".git"), os.path.join(ngitrepo, ".git"))
     options = []
     for value in values + ["missing"]:
@@ -39,13 +41,17 @@ def one_seed(seed, ngit, base, keep, cases):
     for case in range(cases):
         pattern = rng.choice(options)
         args = ["config"]
-        action = rng.choice(["--get", "--get-all", "--get-regexp", "--get-urlmatch"])
-        if action != "--get-urlmatch" and rng.random() < 0.5:
+        action = rng.choice(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color"])
+        if action in ("--get", "--get-all", "--get-regexp") and rng.random() < 0.5:
             args.append("--fixed-value")
         if action == "--get-urlmatch":
             args += [action, rng.choice(["http.proxy", "http.missing"]),
                      rng.choice(["https://example.com/a/b", "https://example.com/x",
                                  "https://example.com:8443/a", "http://example.com/a", "nope"])]
+        elif action == "--get-color":
+            args += [action, rng.choice(["demo.color", "demo.normal", "demo.missing"])]
+            if rng.random() < 0.5:
+                args.append(rng.choice(["blue", "normal"]))
         else:
             if action == "--get-regexp":
                 args.append(action)

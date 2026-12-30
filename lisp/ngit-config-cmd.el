@@ -235,6 +235,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--get") (setq action 'get))
               ((string= arg "--get-regexp") (setq action 'get-regexp))
               ((string= arg "--get-urlmatch") (setq action 'get-urlmatch))
+              ((string= arg "--get-color") (setq action 'get-color))
               ((member arg '("--list" "-l")) (setq action 'list))
               ((string= arg "--unset") (setq action 'unset))
               ((string= arg "--add") (setq action 'add))
@@ -338,6 +339,17 @@ was set, including an unset miss and a single-value write over duplicates."
          (if (null entry) 1
            (ngit--emit (if (eq (cdr entry) t) "" (cdr entry)) "\n")
            0)))
+      ('get-color
+       (unless (memq (length rest) '(1 2))
+         (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
+       (let* ((entries (ngit-config-cmd--entries repo file includes explicit-file))
+              (found (ngit-config-cmd--get entries (car rest)))
+              (value (if (car found) (cdr found) (cadr rest))))
+         (when (and value (not (eq value t)) (not (string= value ""))
+                    (not (string= (string-trim value) "normal")))
+           (require 'ngit-log)
+           (ngit--emit (ngit--format-color value)))
+         0))
       (_
        (let ((file (or file (ngit-config-cmd--local-file repo))))
          (pcase action
