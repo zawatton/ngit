@@ -1153,6 +1153,7 @@ sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)
 python3 tools/network-compat-verify.py (controls|regression|e2e)
 sh test/config-includes.sh (read|conditional|boundaries|e2e)
+sh test/config-value-pattern.sh bin/ngit  # --get/--get-all regex and fixed-value matching
 sh test/similarity-read.sh (status|diff|boundaries|e2e)
 sh test/credential-helpers.sh (helpers|auth|boundaries|e2e)
 python3 test/http-peer-random.py bin/ngit 1000 200 4

@@ -498,7 +498,10 @@ that crash.
 Global options other than -c, -C, --config-env, -P/--no-pager/-p/--paginate,
 --git-dir, --work-tree and --bare (the last three only set GIT_DIR and
 GIT_WORK_TREE; status and rev-parse under them can differ from Git), and git
-config value patterns and --replace-all/--unset-all on multi-valued variables.
+For =config=, =--get= and =--get-all= accept regex value patterns and
+=--fixed-value=. Patterns for =--replace-all=, =--unset=, =--unset-all=,
+=set --value= and =get-urlmatch=, along with the other config options in the
+manual, remain outside compatibility.
 
 Reftable, split
 indexes (refused), writing sparse indexes, index.version for new indexes,
