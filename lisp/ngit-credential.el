@@ -220,8 +220,11 @@ destination parser remains the only entry point for actual request URLs."
 (defun ngit-credential-create (repo url)
   "Snapshot ordered matching helper configuration for immutable destination URL.
 Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
-  (let* ((parts (ngit-credential--url url)) (helpers nil) (config-bytes 0) username path)
+  (let* ((parts (ngit-credential--url url)) (helpers nil) (config-bytes 0)
+         username path askpass interactive sanitize)
     (dolist (entry (ngit-config-entries repo))
+      (when (equal (car entry) "core.askpass")
+        (setq askpass (ngit-credential--safe (if (stringp (cdr entry)) (cdr entry) ""))))
       (when (string-match "\\`credential\\(?:\\.\\(.*\\)\\)?\\.\\([^.]+\\)\\'" (car entry))
         (let ((sub (match-string 1 (car entry))) (key (match-string 2 (car entry))) (value (cdr entry)))
           (when (or (null sub) (ngit-credential--match sub parts))
@@ -232,13 +235,17 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
                    (ngit-credential--safe value)
                    (if (equal value "") (setq helpers nil) (push value helpers)))
                   ((equal key "username") (setq username (ngit-credential--safe value)))
+                  ((equal key "interactive") (setq interactive value))
+                  ((equal key "sanitizeprompt") (setq sanitize value))
                   ((equal key "usehttppath") (setq path (or (eq value t) (member (downcase value) '("true" "yes" "1" "on"))))))))))
     (vector (list (nth 0 parts) (nth 1 parts) (nth 2 parts))
             (append (list (cons "protocol" (nth 0 parts)) (cons "host" (nth 1 parts)))
                     (and path (list (cons "path" (string-trim-right (nth 2 parts) "/"))))
                     (and (or (nth 3 parts) username) (list (cons "username" (or (nth 3 parts) username))))
                     (and (nth 4 parts) (list (cons "password" (nth 4 parts)))))
-            (nreverse helpers) path nil nil)))
+            (nreverse helpers) path nil nil
+            (list (cons "askpass" askpass) (cons "interactive" interactive)
+                  (cons "sanitizeprompt" sanitize)))))
 
 (defun ngit-credential--complete (context)
   (let* ((fields (aref context 1)) (expiry (cdr (assoc "password_expiry_utc" fields))))
@@ -314,6 +321,131 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
     (unwind-protect (aset context 5 (+ 30000 (ngit-credential--clock clock)))
       (nl-ffi-memory-release clock))))
 
+(defun ngit-credential--askpass (context prompt)
+  "Ask the configured nonterminal helper for PROMPT, returning a value."
+  (let* ((settings (aref context 6))
+         (configured (or (let ((value (getenv "GIT_ASKPASS")))
+                          (and value (not (equal value "")) value))
+                        (cdr (assoc "askpass" settings))
+                        (let ((value (getenv "SSH_ASKPASS")))
+                          (and value (not (equal value "")) value))))
+         (interactive (cdr (assoc "interactive" settings))))
+    (unless (member (downcase (or interactive "true"))
+                    '("false" "never" "no" "0"))
+      (when configured
+        (let ((program (if (file-executable-p configured)
+                           (ngit-transport--shell-quote configured) configured))
+              output)
+          (setq output (ngit-credential--exchange
+                       (concat program " " (ngit-transport--shell-quote prompt))
+                       "" (aref context 5)))
+          (setq output (decode-coding-string output 'utf-8))
+          (setq output (replace-regexp-in-string "[\r\n]+\\'" "" output))
+          (ngit-credential--safe output))))))
+
+(defun ngit-credential--prompt-url (context)
+  "Return the prompt URL for CONTEXT, including any known username."
+  (let* ((parts (aref context 0))
+         (username (cdr (assoc "username" (aref context 1)))))
+    (concat (car parts) "://"
+            (if username (concat username "@") "")
+            (cadr parts))))
+
+(defun ngit-credential--prompt-askpass (context)
+  "Fill missing user and password fields using configured askpass programs."
+  (let* ((url (ngit-credential--prompt-url context))
+         (fields (aref context 1))
+         (credential (assoc "credential" fields))
+         (user (assoc "username" fields))
+         (password (assoc "password" fields)))
+    (unless (or credential user)
+      (let ((answer (ngit-credential--askpass context
+                                               (format "Username for '%s': " url))))
+        (when answer (aset context 1 (append (aref context 1)
+                                              (list (cons "username" answer)))))))
+    (unless (or credential password)
+      (let ((answer (ngit-credential--askpass context
+                                               (format "Password for '%s': " url))))
+        (when answer (aset context 1 (append (aref context 1)
+                                              (list (cons "password" answer)))))))
+    (ngit-credential--complete context)))
+
+(defun ngit-credential--interactive-disabled-p (context)
+  (member (downcase (or (cdr (assoc "interactive" (aref context 6))) "true"))
+          '("false" "never" "no" "0")))
+
+(defun ngit-credential--terminal-read (prompt password)
+  "Read PROMPT from /dev/tty, suppressing echo for PASSWORD."
+  (let ((pbytes (encode-coding-string prompt 'utf-8))
+        (owner nil) (base nil) (fd -1) (saved nil) (changed nil)
+        (done nil) (count 0) chunks (value nil))
+    (setq owner (nl-ffi-memory-allocate (+ 65600 (length pbytes)))
+          base (nl-ffi-memory-address owner))
+    (unwind-protect
+        (progn
+          (ptr-write-bytes (+ base 65536) "/dev/tty\0")
+          (setq fd (syscall-direct 2 (+ base 65536) #x80002 0 0 0 0))
+          (when (< fd 0) (ngit-credential--fail))
+          (when password
+            (unless (zerop (syscall-direct 16 fd #x5401 base 0 0 0))
+              (ngit-credential--fail))
+            (setq saved (ptr-read-bytes base 64))
+            (ptr-write-u32 base 12 (logand (ptr-read-u32 base 12) (lognot #o10)))
+            (unless (zerop (syscall-direct 16 fd #x5402 base 0 0 0))
+              (ngit-credential--fail))
+            (setq changed t))
+          (ptr-write-bytes (+ base 65600) pbytes)
+          (unless (= (syscall-direct 1 fd (+ base 65600) (length pbytes) 0 0 0)
+                     (length pbytes))
+            (ngit-credential--fail))
+          (while (not done)
+            (let ((rc (syscall-direct 0 fd base 1 0 0 0)))
+              (cond ((= rc -4) nil)
+                    ((/= rc 1) (ngit-credential--fail))
+                    ((equal (ptr-read-bytes base 1) "\n") (setq done t))
+                    (t
+                     (setq count (1+ count))
+                     (when (> count 65535) (ngit-credential--fail))
+                     (push (ptr-read-bytes base 1) chunks)))))
+          (when changed
+            (let ((restore (+ base 65536)))
+              (ptr-write-bytes restore saved)
+              (syscall-direct 16 fd #x5402 restore 0 0 0))
+            (setq changed nil)
+            (ptr-write-bytes (+ base 65600) "\n")
+            (syscall-direct 1 fd (+ base 65600) 1 0 0 0))
+          (setq value (decode-coding-string (apply 'concat (nreverse chunks)) 'utf-8))
+          (when (string-suffix-p "\r" value) (setq value (substring value 0 -1)))
+          (ngit-credential--safe value))
+      (when (and changed (>= fd 0) saved)
+        (let ((restore (+ base 65536)))
+          (ptr-write-bytes restore saved)
+          (syscall-direct 16 fd #x5402 restore 0 0 0)))
+      (when (>= fd 0) (syscall-direct 3 fd 0 0 0 0 0))
+      (nl-ffi-memory-release owner))))
+
+(defun ngit-credential--prompt-terminal (context)
+  "Read missing basic fields from the terminal when prompting is enabled."
+  (when (and (not (equal (getenv "GIT_TERMINAL_PROMPT") "0"))
+             (not (ngit-credential--interactive-disabled-p context)))
+    (let ((url (ngit-credential--prompt-url context)))
+      (unless (or (assoc "credential" (aref context 1))
+                  (assoc "username" (aref context 1)))
+        (aset context 1
+              (append (aref context 1)
+                      (list (cons "username"
+                                  (ngit-credential--terminal-read
+                                   (format "Username for '%s': " url) nil))))))
+      (setq url (ngit-credential--prompt-url context))
+      (unless (or (assoc "credential" (aref context 1))
+                  (assoc "password" (aref context 1)))
+        (aset context 1
+              (append (aref context 1)
+                      (list (cons "password"
+                                  (ngit-credential--terminal-read
+                                   (format "Password for '%s': " url) t))))))
+      (ngit-credential--complete context))))
+
 (defun ngit-credential-fill (context)
   (ngit-credential--deadline context)
   (let ((helpers (aref context 2)) quit)
@@ -333,6 +465,9 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
                                     "bearer")
                              (string-match-p "\\`[A-Za-z0-9._~+/-]+=*\\'" token))))
           (ngit-credential--fail))))
+    (unless (ngit-credential--complete context)
+      (unless (ngit-credential--prompt-askpass context)
+        (ngit-credential--prompt-terminal context)))
     (unless (ngit-credential--complete context) (ngit-credential--fail))
     (aset context 1 (seq-remove (lambda (entry) (equal (car entry) "wwwauth[]"))
                                 (aref context 1))))

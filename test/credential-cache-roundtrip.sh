@@ -71,4 +71,63 @@ for action in store get erase exit expire-store expire-get expire-exit; do
     cmp "git.$action.$suffix" "ngit.$action.$suffix" || exit 1
   done
 done
+
+cat > 'ask pass' <<'EOF'
+#!/bin/sh
+case "$1" in
+  Username*) printf '%s\n' 'fixture-user' ;;
+  Password*) printf '%s\n' 'made-up-askpass-password' ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod 700 'ask pass'
+printf 'protocol=https\nhost=askpass.invalid\n\n' > askpass-request
+chmod 600 askpass-request
+for specification in "$git_bin:git" "$ngit_bin:ngit"; do
+  program=${specification%:*}
+  name=${specification##*:}
+  GIT_ASKPASS="$PWD/ask pass" GIT_TERMINAL_PROMPT=0 "$program" credential fill \
+    < askpass-request > "$name.askpass.out" 2> "$name.askpass.err"
+  printf '%s\n' "$?" > "$name.askpass.status"
+done
+for suffix in out err status; do
+  cmp "git.askpass.$suffix" "ngit.askpass.$suffix" || exit 1
+done
+for specification in "$git_bin:git" "$ngit_bin:ngit"; do
+  program=${specification%:*}
+  name=${specification##*:}
+  GIT_TERMINAL_PROMPT=0 "$program" -c "core.askPass=$PWD/ask pass" credential fill \
+    < askpass-request > "$name.core-askpass.out" 2> "$name.core-askpass.err"
+  printf '%s\n' "$?" > "$name.core-askpass.status"
+  GIT_TERMINAL_PROMPT=0 DISPLAY=:7 SSH_ASKPASS="$PWD/ask pass" "$program" credential fill \
+    < askpass-request > "$name.ssh-askpass.out" 2> "$name.ssh-askpass.err"
+  printf '%s\n' "$?" > "$name.ssh-askpass.status"
+  GIT_ASKPASS="$PWD/ask pass" GIT_TERMINAL_PROMPT=0 "$program" \
+    -c credential.interactive=false credential fill \
+    < askpass-request > "$name.interactive.out" 2> "$name.interactive.err"
+  printf '%s\n' "$?" > "$name.interactive.status"
+done
+for source in core-askpass ssh-askpass interactive; do
+  for suffix in out err status; do
+    cmp "git.$source.$suffix" "ngit.$source.$suffix" || exit 1
+  done
+done
+printf 'fixture-user\nmade-up-terminal-password\n' > tty-input
+chmod 600 tty-input
+for specification in "$git_bin:git" "$ngit_bin:ngit"; do
+  program=${specification%:*}
+  name=${specification##*:}
+  (sleep 0.5; printf 'fixture-user\n'; sleep 0.5; printf 'made-up-terminal-password\n') |
+    script -q -e -c "$program credential fill < askpass-request > $name.tty.out 2> $name.tty.err" \
+      "$name.tty.transcript" > "$name.tty-driver"
+  printf '%s\n' "$?" > "$name.tty.status"
+done
+for suffix in out err status; do
+  cmp "git.tty.$suffix" "ngit.tty.$suffix" || exit 1
+done
+cmp git.tty-driver ngit.tty-driver || exit 1
+if grep -F 'made-up-terminal-password' ngit.tty-driver >/dev/null; then
+  echo "password was echoed by terminal prompt" >&2
+  exit 1
+fi
 printf 'credential-cache roundtrip matched git\n'

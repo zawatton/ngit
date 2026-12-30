@@ -61,13 +61,16 @@
 
 (defun ngit-cred--prompt-disabled (context)
   "Report Git's terminal-disabled prompt error for credential CONTEXT."
-  (when (equal (getenv "GIT_TERMINAL_PROMPT") "0")
-    (let* ((parts (aref context 0))
-           (fields (aref context 1))
-           (prompt (if (assoc "username" fields) "Password" "Username"))
-           (url (concat (car parts) "://" (cadr parts))))
-      (ngit--die-with 128 "fatal: could not read %s for '%s': terminal prompts disabled"
-                      prompt url))))
+  (when (or (equal (getenv "GIT_TERMINAL_PROMPT") "0")
+            (ngit-credential--interactive-disabled-p context))
+    (if (ngit-credential--interactive-disabled-p context)
+        (ngit--die-with 128 "fatal: unable to get password from user")
+      (let* ((parts (aref context 0))
+             (fields (aref context 1))
+             (prompt (if (assoc "username" fields) "Password" "Username"))
+             (url (concat (car parts) "://" (cadr parts))))
+        (ngit--die-with 128 "fatal: could not read %s for '%s': terminal prompts disabled"
+                        prompt url)))))
 
 (defun ngit-cmd-credential (_repo args)
   "Run credential plumbing ARGS."
