@@ -733,6 +733,9 @@ then lets a repository of another format go on."
       (setq ngit-tr--filter nil))
     (when (and ngit-tr--filter v2)
       (push (ngit-tr--pkt (concat "filter " ngit-tr--filter "\n")) parts))
+    (when (and v2 stateless)
+      (dolist (oid ngit-tr--shallow-oids)
+        (push (ngit-tr--pkt (concat "shallow " oid)) parts)))
     (dolist (oid wants)
       (push (ngit-tr--pkt
              (concat "want " oid
@@ -766,7 +769,9 @@ then lets a repository of another format go on."
           (ngit--die "fatal: the receiving end does not support shallow requests"))
         (when (and (not v2) ngit-tr--depth-relative (not (member "deepen-relative" caps)))
           (ngit--die "fatal: the receiving end does not support --deepen")))
-      (dolist (oid ngit-tr--shallow-oids) (push (ngit-tr--pkt (concat "shallow " oid "\n")) parts))
+      (unless (and v2 stateless)
+        (dolist (oid ngit-tr--shallow-oids)
+          (push (ngit-tr--pkt (concat "shallow " oid "\n")) parts)))
       (when ngit-tr--depth
         (push (ngit-tr--pkt (format "deepen %d\n" ngit-tr--depth)) parts))
       (when (and v2 ngit-tr--depth-relative) (push (ngit-tr--pkt "deepen-relative\n") parts))
