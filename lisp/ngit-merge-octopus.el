@@ -326,7 +326,7 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                       "hint: Diverging branches can't be fast-forwarded, you need to either:\nhint:\nhint: \tgit merge --no-ff\nhint:\nhint: or:\nhint:\nhint: \tgit rebase\nhint:\nhint: Disable this message with \"git config advice.diverging false\"\n" "")
                   "fatal: Not possible to fast-forward, aborting.")))
      (t
-      (when (and (not (cdr heads)) (cdr (plist-get options :strategies)) (not quiet))
+      (when (and (not (cdr heads)) (cdr (plist-get options :strategies)))
         (ngit--emit "Trying merge strategy " strategy "...\n"))
       (ngit-ident repo "COMMITTER")
       (unless (plist-get options :no-commit) (ngit-ident repo "AUTHOR"))
@@ -403,7 +403,7 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                        (equal (cadr (plist-get options :strategies)) "ours"))
               (setq fallback-used t)
               (ngit--emit "Rewinding the tree to pristine...\n")
-              (unless quiet (ngit--emit "Trying merge strategy ours...\n"))
+              (ngit--emit "Trying merge strategy ours...\n")
               (require 'ngit-reset)
               (ngit--reset-hard repo ours "HEAD")
               (setq strategy "ours" tree (ngit-unhex (ngit-hex ours))
