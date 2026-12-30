@@ -4022,6 +4022,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                      (if (cddr options) "," "") (car (last options)))))
       (when (and delete (null specs))
         (ngit--die "fatal: --delete doesn't make sense without any refs"))
+      (when (and (not ngit-tr--send-pack-mode) (equal remote ""))
+        (ngit--die "fatal: bad repository ''"))
       (unless (or explicit-remote (equal remote ".")
                   (ngit-config-get repo (concat "remote." remote ".pushurl"))
                   (ngit-config-get repo (concat "remote." remote ".url")))
@@ -4059,13 +4061,15 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                  (same (equal remote default-remote))
                  (upstream-mode (member mode '("upstream" "tracking")))
                  (head (concat "refs/heads/" branch)))
-            (when (and (not auto) (null merge)
-                       (or upstream-mode (null mode) (equal mode "simple")))
-              (ngit--die "fatal: The current branch %s has no upstream branch.\nTo push the current branch and set the remote as upstream, use\n\n    git push --set-upstream %s %s\n\nTo have this happen automatically for branches without a tracking\nupstream, see 'push.autoSetupRemote' in 'git help config'.\n" branch remote branch))
             (when (and upstream-mode (not same))
               (ngit--die "fatal: You are pushing to remote '%s', which is not the upstream of\nyour current branch '%s', without telling me what to push\nto update which remote branch." remote branch))
+            (when (and (not auto) (null merge)
+                       (or upstream-mode (and same (member mode '(nil "simple")))))
+              (ngit--die "fatal: The current branch %s has no upstream branch.\nTo push the current branch and set the remote as upstream, use\n\n    git push --set-upstream %s %s\n\nTo have this happen automatically for branches without a tracking\nupstream, see 'push.autoSetupRemote' in 'git help config'.\n" branch remote branch))
             (when (and same (member mode '(nil "simple")) merge (not (equal merge head)))
-              (ngit--die "fatal: The upstream branch of your current branch does not match\nthe name of your current branch.  To push to the upstream branch\non the remote, use\n\n    git push %s HEAD:%s\n\nTo push to the branch of the same name on the remote, use\n\n    git push %s HEAD\n\nTo choose either option permanently, see push.default in 'git help config'.\n\nTo avoid automatically configuring an upstream branch when its name\nwon't match the local branch, see option 'simple' of branch.autoSetupMerge\nin 'git help config'." remote (ngit-tr--short merge) remote))
+              (ngit--die "fatal: The upstream branch of your current branch does not match\nthe name of your current branch.  To push to the upstream branch\non the remote, use\n\n    git push %s HEAD:%s\n\nTo push to the branch of the same name on the remote, use\n\n    git push %s HEAD\n\n%sTo avoid automatically configuring an upstream branch when its name\nwon't match the local branch, see option 'simple' of branch.autoSetupMerge\nin 'git help config'.\n"
+                         remote (ngit-tr--short merge) remote
+                         (if mode "" "To choose either option permanently, see push.default in 'git help config'.\n\n")))
             (when (and auto (null merge)) (setq upstream t))
             (setq specs (list (concat head ":" (if (and merge upstream-mode) merge head))))))))
       (when delete
