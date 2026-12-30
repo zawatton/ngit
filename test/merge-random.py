@@ -220,6 +220,11 @@ def compare(ngit, template, root, seed, case, rng):
     if rng.random() < 0.1:
         helper_args, data = rng.choice([
             (["--write-tree", "main", "side"], None),
+            (["--write", "main", "side"], None),
+            (["--trivial", "main~1", "main", "side"], None),
+            (["--m", "main", "side"], None),
+            (["--no-m", "main", "side"], None),
+            (["--help-all", "main", "side"], None),
             (["-z", "--name-only", "--messages", "main", "side"], None),
             (["--merge-base", "main~1", "main", "side"], None),
             (["--trivial-merge", "main~1", "main", "side"], None),
