@@ -658,6 +658,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
         (xopts nil) (unrelated nil) (keep-ignored nil)
         (verbosity (ngit-config-int repo "merge.verbosity" 2)))
     (when (equal args '("-h")) (ngit--option-help "merge"))
+    (unless (ngit-repo-toplevel repo)
+      (ngit--die "fatal: this operation must be run in a work tree"))
     ;; Merge always enables diffstat rename detection, but still parses the
     ;; diff configuration.
     (let ((setting (ngit-config-get repo "diff.renames")))
@@ -678,7 +680,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
         (let ((a (pop args)))
           (cond
            ((member a '("-q" "--quiet")) (setq quiet t))
-           ((member a '("-v" "--verbose")) (setq quiet nil))
+           ((member a '("-v" "--verbose" "--no-verbose" "--no-quiet")) (setq quiet nil))
+           ((member a '("-h" "--help" "--help-all"))
+            (require 'ngit-cli-usage)
+            (ngit--emit (ngit-cli--usage-text "merge"))
+            (ngit--die-with 129 ""))
            ((member a '("-X" "--strategy-option"))
             (push (or (pop args) (ngit--option-missing "merge" a)) xopts))
            ((string-prefix-p "--strategy-option=" a) (push (substring a 18) xopts))
@@ -695,6 +701,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
            ((member a '("-m" "--message"))
             (push (or (pop args) (ngit--option-missing "merge" a)) messages))
            ((string-prefix-p "--message=" a) (push (substring a 10) messages))
+           ((string= a "--no-message") (setq messages nil))
+           ((string= a "--no-strategy") (setq strategies nil))
            ((or (member a '("-s" "--strategy" "-F" "--file"))
                 (string-prefix-p "--strategy=" a) (string-prefix-p "--file=" a)
                 (and (> (length a) 2) (or (string-prefix-p "-s" a) (string-prefix-p "-F" a))))
@@ -705,7 +713,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                 ((and (not long) (> (length a) 2)) (substring a 2))
                                 (t (or (pop args) (ngit--option-missing "merge" a))))))
               (cond ((member flag '("-F" "--file"))
-                     (push (ngit--read-file (expand-file-name value)) messages))
+                     (push (condition-case nil
+                               (ngit--read-file (expand-file-name value))
+                             (file-error
+                              (ngit--die-with 129 "error: could not read file '%s'" value)))
+                           messages))
                     (t (push (ngit-merge--strategy-argument value) strategies)))))
            ((string= a "--signoff") (setq signoff t))
            ((string= a "--no-signoff") (setq signoff nil))
@@ -713,6 +725,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
            ((string= a "--autostash") (setq autostash t))
            ((string= a "--no-autostash") (setq autostash nil))
            ((and (string-prefix-p "-m" a) (> (length a) 2)) (push (substring a 2) messages))
+           ((string= a "--no-into-name") (setq into-name nil))
            ((or (string= a "--into-name") (string-prefix-p "--into-name=" a))
             (setq into-name (if (string= a "--into-name")
                                 (or (pop args) (ngit--option-missing "merge" a))
