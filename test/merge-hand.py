@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 
 ENV = dict(os.environ, LC_ALL="C", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TEMPLATE_DIR="",
            GIT_CONFIG_COUNT="0", GIT_PAGER="cat", GIT_EDITOR="true", GIT_MERGE_AUTOEDIT="no",
@@ -127,6 +128,24 @@ def fixture(root, name):
         git(repo, "switch", "-q", "main")
         write(repo, path, data.replace(b"line 3\n", b"local\n"))
         git(repo, "commit", "-qam", "main")
+        return repo
+
+    if name == "rebase-attribute-warnings":
+        write(repo, ".gitattributes", b"f base\n")
+        write(repo, "retained", b"unchanged\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "base attributes")
+        git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-q", "-C", "side", "base")
+        write(repo, ".gitattributes", b"f side\n")
+        git(repo, "commit", "-qam", "invalid(side)")
+        git(repo, "switch", "-q", "main")
+        write(repo, ".gitattributes", b"f main\nattrs/* text eol=crlf\n")
+        write(repo, "attrs/new", b"new file\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "invalid(main)")
+        stamp = int(time.time()) + 3600
+        os.utime(repo / "retained", (stamp, stamp))
         return repo
 
     if name == "conflicted-checkout-attrs":
@@ -424,6 +443,9 @@ def cases():
         yield Case(f"{fixture}-ort", fixture, ("merge", "side"))
     yield Case("merge-stash-before-strategy", "dirty",
                ("merge", "--autostash", "-s", "octopus", "-s", "ours", "side"))
+    yield Case("rebase-invalid-conflict-attrs", "rebase-attribute-warnings",
+               ("rebase", "side"),
+               (("update-index", "--refresh"), ("config", "rerere.enabled", "true")))
     yield Case("merge-conflicted-checkout-attrs", "conflicted-checkout-attrs",
                ("merge", "side"))
     for setting in ("merge.renames", "diff.renames"):
