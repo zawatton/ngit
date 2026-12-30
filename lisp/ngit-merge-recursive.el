@@ -30,6 +30,39 @@
       (let ((hex (ngit--c-hex base)))
         (ngit--emit (ngit-abbrev repo hex) " " (ngit--subject-of repo hex) "\n")))))
 
+(defun ngit-merge-recursive--local-changes (repo ours base theirs)
+  "Find staged changes and stale stats on paths touched by the incoming side."
+  (let* ((paths (mapcar (lambda (change) (aref change 0)) (ngit-diff-tree-index repo ours)))
+         (top (ngit-repo-toplevel repo)))
+    (when top
+      (ngit-wt-setup top)
+      (let* ((index (ngit-read-index repo))
+             (entries (aref index 0))
+             (raw (aref index 1))
+             (minimal (equal (ngit-config-get repo "core.checkStat") "minimal"))
+             (trust-ctime (ngit-config-bool repo "core.trustctime" t)))
+        (dolist (change (ngit-diff-trees repo base theirs))
+          (let* ((path (aref change 0))
+                 (entry (ngit-index-lookup entries path))
+                 (pos (and entry (aref entry 4))))
+            (when (and pos
+                       (/= (aref entry 2) ngit-mode-gitlink)
+                       (not (memq 'skip-worktree (aref entry 5)))
+                       (not (and (= (aref entry 2) (aref change 4))
+                                 (equal (aref entry 1) (aref change 5)))))
+              (let ((stat (ngit-wt-lstat path)))
+                (unless (and stat
+                             (= (ngit--be32 raw (+ pos 8)) (logand (aref stat 3) #xffffffff))
+                             (= (ngit--be32 raw (+ pos 36)) (logand (aref stat 2) #xffffffff))
+                             (or (not trust-ctime)
+                                 (= (ngit--be32 raw pos) (logand (aref stat 5) #xffffffff)))
+                             (or minimal
+                                 (and (= (ngit--be32 raw (+ pos 12)) (aref stat 4))
+                                      (= (ngit--be32 raw (+ pos 20))
+                                         (logand (aref stat 1) #xffffffff)))))
+                  (push path paths))))))))
+    paths))
+
 (defun ngit-merge-recursive-run (repo args command)
   "Run the recursive strategy helper COMMAND."
   (let ((separator (cl-position "--" args :test #'equal)))
@@ -64,8 +97,7 @@
         (when (>= ngit-merge-verbosity 5)
           (ngit-merge-recursive--verbose repo head-name remote-name head-hex remote-hex))
         (ngit-merge--refuse
-         (mapcar (lambda (change) (aref change 0))
-                 (ngit-diff-tree-index repo ours-tree))
+         (ngit-merge-recursive--local-changes repo ours-tree base-tree theirs-tree)
          nil nil 128
          (and (>= ngit-merge-verbosity 5)
               (format "error: merging of trees %s and %s failed"
