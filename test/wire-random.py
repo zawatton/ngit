@@ -262,7 +262,13 @@ def fetch_pack_case(root, branch, tag, rng, ngit, git, home):
     os.chmod(proxy, 0o700)
     url = "file://" + os.path.join(root, "work")
     config = ["-c", "protocol.version=" + rng.choice(["0", "1", "2"])]
-    options = rng.choice([["--keep"], ["-k"], ["-k", "--keep"]])
+    options = rng.choice([["--keep"], ["-k"], ["-k", "--keep"], [], [], []])
+    if not options:
+        limit = rng.choice([None, "fetch.unpackLimit=0", "fetch.unpackLimit=1",
+                            "fetch.unpackLimit=6", "fetch.unpackLimit=7",
+                            "transfer.unpackLimit=6", "fetch.unpackLimit=100"])
+        if limit is not None:
+            config += ["-c", limit]
     options += ["--no-progress", "--upload-pack=" + proxy]
     options += rng.choice([[], ["--thin"], ["--no-thin"]])
     refs = rng.choice([["refs/heads/" + branch], ["refs/tags/" + tag], []])
