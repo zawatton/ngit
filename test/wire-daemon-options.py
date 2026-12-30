@@ -5,6 +5,7 @@ import argparse
 import atexit
 import os
 from pathlib import Path
+import pwd
 import random
 import re
 import select
@@ -79,11 +80,11 @@ def query(exe, git, env, port, options, directory, client=("ls-remote",), traili
                     server.wait()
 
 
-def inetd_query(exe, git, env, options, directory):
+def inetd_query(exe, git, env, options, directory, path_prefix="/"):
     command = [exe, "daemon", "--inetd", *options]
     template = " ".join(arg.replace("%", "%%").replace(" ", "% ") for arg in command)
     return result([git, "-c", "protocol.ext.allow=always", "ls-remote",
-                   f"ext::{template} %G/{directory}"], env, b"")
+                   f"ext::{template} %G{path_prefix}{directory}"], env, b"")
 
 
 def log_stderr(value):
@@ -450,12 +451,44 @@ def main():
     for pattern, host in interpolation:
         compare_interpolation(f"interpolated-{pattern}-host={host!r}", pattern, host, "repo.git")
 
+    account = pwd.getpwuid(os.getuid())
+    user_area = os.path.relpath(base, account.pw_dir)
+    user_path = "--user-path=" + user_area
+    user = "~" + account.pw_name
+    user_cases = (
+        ("enabled", [user_path], user + "/repo.git"),
+        ("enabled-no-dotgit", [user_path], user + "/repo"),
+        ("enabled-utf8", [user_path], user + "/café.git"),
+        ("disabled", [], user + "/repo.git"),
+        ("empty", ["--user-path="], user + "/" + Path(root).name + ".git"),
+        ("bare-flag", ["--user-path"], user + "/" + Path(root).name + ".git"),
+        ("absolute-request", [user_path], "/" + user + "/repo.git"),
+        ("absolute-option", ["--user-path=" + base], user + "/repo.git"),
+        ("unknown-user", [user_path], "~missing-wire-test-account/repo.git"),
+        ("missing-user", [user_path], "~/repo.git"),
+        ("parent", [user_path], user + "/../repo.git"),
+        ("double-slash", [user_path], user + "//repo.git"),
+        ("dot", [user_path], user + "/./repo.git"),
+        ("base-request", [user_path, "--base-path=base"], "/repo.git"),
+    )
+
+    def compare_user_path(name, options, path):
+        compare(name, [inetd_query(exe, git, env, ["--export-all", *options], path, "")
+                       for exe in (git, ngit)])
+
+    for label, options, path in user_cases:
+        compare_user_path("user-path-" + label, options, path)
+
     for seed in range(args.seed, args.seed + args.count):
         rng = random.Random(seed)
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        scenario = rng.randrange(12)
+        scenario = rng.randrange(13)
+        if scenario == 12:
+            label, flags, path = rng.choice(user_cases)
+            compare_user_path(f"seed={seed} case=user-path-{label}", flags, path)
+            continue
         if scenario == 11:
             pattern, host = rng.choice(interpolation)
             directory = rng.choice(["repo.git", "repo", "missing.git"])
@@ -512,7 +545,7 @@ def main():
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
     hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts) + len(limits) + len(inetd_cases) + 2 * len(destinations) + len(pid_forms)
-    hand_count += len(packets) * len(destinations) + len(verbose_cases) + len(interpolation)
+    hand_count += len(packets) * len(destinations) + len(verbose_cases) + len(interpolation) + len(user_cases)
     print(f"wire-daemon-options: {hand_count} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
