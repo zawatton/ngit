@@ -377,6 +377,62 @@ UPLOAD = [
 ]
 
 
+def archive_request(arguments):
+    records = [("argument " + arg + "\n").encode() for arg in arguments]
+    return b"".join(f"{len(record) + 4:04x}".encode() + record for record in records) + b"0000"
+
+
+UPLOAD_ARCHIVE = [
+    (label, ["@"], archive_request(args))
+    for label, args in [
+        ("head", ["HEAD"]), ("branch", ["main"]), ("full-ref", ["refs/heads/main"]),
+        ("tag", ["v1"]), ("utf8-branch", ["café"]), ("missing-ref", ["missing"]),
+        ("empty-ref", [""]), ("unreachable-expression", ["HEAD^"]),
+        ("directory-treeish", ["HEAD:dir"]), ("empty-treeish-path", ["HEAD:"]),
+        ("single-file", ["HEAD", "first"]), ("two-files", ["HEAD", "first", "dir/second"]),
+        ("directory", ["HEAD", "dir"]), ("missing-file", ["HEAD", "missing"]),
+        ("listed-file", ["HEAD", "--", "first"]), ("absolute-file", ["HEAD", "/first"]),
+        ("glob", ["HEAD", "dir/*"]), ("repeated-path", ["HEAD", "first", "first"]),
+        ("format-tar", ["--format=tar", "HEAD"]), ("format-separate", ["--format", "tar", "HEAD"]),
+        ("format-zip", ["--format=zip", "HEAD"]), ("format-tgz", ["--format=tgz", "HEAD"]),
+        ("format-unknown", ["--format=unknown", "HEAD"]), ("format-empty", ["--format=", "HEAD"]),
+        ("format-cleared", ["--format=zip", "--no-format", "HEAD"]),
+        ("prefix", ["--prefix=top/", "HEAD"]), ("prefix-separate", ["--prefix", "top/", "HEAD"]),
+        ("prefix-utf8", ["--prefix=café/", "HEAD"]), ("prefix-empty", ["--prefix=", "HEAD"]),
+        ("prefix-cleared", ["--prefix=top/", "--no-prefix", "HEAD"]),
+        ("compression-fast", ["--format=tgz", "-1", "HEAD"]),
+        ("compression-best", ["--format=tgz", "-9", "HEAD"]),
+        ("compression-invalid", ["--format=zip", "-10", "HEAD"]),
+        ("compression-tar", ["--format=tar", "-1", "HEAD"]),
+        ("mtime", ["--mtime=2000-01-01T00:00:00+00:00", "HEAD"]),
+        ("mtime-invalid", ["--mtime=not-a-date", "HEAD"]),
+        ("worktree-attributes", ["--worktree-attributes", "HEAD"]),
+        ("no-worktree-attributes", ["--no-worktree-attributes", "HEAD"]),
+        ("verbose", ["--verbose", "HEAD"]), ("quiet-verbose", ["-v", "--no-verbose", "HEAD"]),
+        ("list", ["--list"]), ("short-list", ["-l"]), ("no-list", ["--no-list", "HEAD"]),
+        ("virtual-file-rejected", ["--add-virtual-file=extra:content", "HEAD"]),
+        ("virtual-file-cleared", ["--add-virtual-file=extra:content", "--no-add-virtual-file", "HEAD"]),
+        ("output", ["--output=archive.tar", "HEAD"]),
+        ("output-folder-missing", ["-o", "absent/archive.tar", "HEAD"]),
+        ("no-output", ["--output=archive.tar", "--no-output", "HEAD"]),
+        ("remote-unexpected", ["--remote=missing", "HEAD"]),
+        ("exec-unexpected", ["--exec=unused", "HEAD"]),
+        ("end-options", ["--", "HEAD", "first"]), ("just-marker", ["--"]),
+        ("help", ["-h"]), ("unknown-long", ["--unsupported", "HEAD"]),
+        ("unknown-short", ["-Z", "HEAD"]), ("format-prefix", ["--for=tar", "HEAD"]),
+        ("prefix-prefix", ["--pre=top/", "HEAD"]), ("ambiguous-prefix", ["--a", "HEAD"]),
+        ("missing-option-value", ["--format"]), ("no-arguments", []),
+    ]
+] + [
+    ("command-help", ["-h"]), ("command-missing-repository", []),
+    ("command-extra-argument", ["@", "extra"]), ("command-unknown-option", ["--unknown"]),
+    ("command-marker", ["--", "@"]), ("command-missing-path", ["missing"]),
+    ("command-empty-path", [""], archive_request(["HEAD"])),
+    ("command-empty-input", ["@"]), ("malformed-length", ["@"], b"xxxx"),
+    ("oversized-packet", ["@"], b"ffff"), ("truncated-packet", ["@"], b"0010bad"),
+]
+
+
 def run(args, cwd, env, data=None):
     result = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True, timeout=20)
     return result.returncode, result.stdout, result.stderr
@@ -478,7 +534,7 @@ def main():
     suites = (("fetch-pack", FETCH, "empty"), ("send-pack", SEND, "work"),
               ("ls-remote", LS_REMOTE, "blank"), ("fetch", FETCH_PORCELAIN, "blank"),
               ("push", PUSH_PORCELAIN, "work"), ("clone", CLONE, "."),
-              ("upload-pack", UPLOAD, "work"))
+              ("upload-pack", UPLOAD, "work"), ("upload-archive", UPLOAD_ARCHIVE, "work"))
     if any(command not in {suite[0] for suite in suites} for command in commands):
         raise SystemExit("usage: wire-plumbing-options.py NGIT [COMMAND...]")
     git = shutil.which("git")
@@ -516,6 +572,7 @@ def main():
                 "push": ("layout", ["--dry-run", "@", "HEAD:refs/heads/new"]),
                 "clone": ("layout", ["--no-checkout", "%", "checkout"]),
                 "upload-pack": ("layout", ["--stateless-rpc", "@"], UPLOAD_REF_REQUEST),
+                "upload-archive": ("layout", ["@"], archive_request(["HEAD"])),
             }[command]
             if command != "clone":
                 cases.extend((template, smoke, layout) for layout in ("bare.git", "work/dir", "linked"))

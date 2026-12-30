@@ -408,6 +408,30 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def upload_archive_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    server = os.path.join(root, "repo.git")
+    work = os.path.join(root, "work")
+    run([git, "-C", work, "push", "-q", server, f"refs/heads/{branch}"], env).check_returncode()
+    options = rng.choice([
+        ["HEAD"], [branch, "file"], ["--list"], ["--prefix=café/", "HEAD"],
+        ["--format=tar", "HEAD"], ["--worktree-attributes", "HEAD"],
+        ["--format=unknown", "HEAD"], ["missing"], ["HEAD^"], ["-h"],
+    ])
+    records = [("argument " + arg + "\n").encode() for arg in options]
+    data = b"".join(f"{len(record) + 4:04x}".encode() + record for record in records) + b"0000"
+    states = []
+    for executable in (git, ngit):
+        before = snapshot(root)
+        result = run([executable, "upload-archive", server], env, stdin_data=data)
+        states.append((result.returncode, result.stdout, result.stderr, before == snapshot(root)))
+    expected, actual = states
+    return (expected == actual,
+            f"archive options={options!r}, Git={expected[0]} ngit={actual[0]} "
+            f"stdout_equal={expected[1] == actual[1]} stderr_equal={expected[2] == actual[2]} "
+            f"files_equal={expected[3] == actual[3]}", "upload-archive")
+
+
 def empty_upload_advertisement_case(root, rng, ngit, git, home):
     version = rng.choice(["0", "1", "2"])
     fmt = rng.choice(["sha1", "sha256"])
@@ -1333,6 +1357,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 173 == 0:
+            return upload_archive_case(root, branch, rng, ngit, git, home)
         if seed % 167 == 0:
             return empty_upload_advertisement_case(root, rng, ngit, git, home)
         if seed % 163 == 0:
