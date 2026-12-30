@@ -889,7 +889,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                    (seq-filter (lambda (line)
                                                  (string-prefix-p "warning: " line))
                                                (plist-get result :messages))
-                                 (plist-get result :messages)))))
+                                 (if (= verbosity 1)
+                                     (seq-remove (lambda (line)
+                                                   (string-prefix-p "Auto-merging " line))
+                                                 (plist-get result :messages))
+                                   (plist-get result :messages))))))
             (condition-case err
                 (ngit-merge-apply
                  repo result ours
