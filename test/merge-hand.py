@@ -65,6 +65,23 @@ def fixture(root, name):
     git(repo, "add", "--all")
     git(repo, "commit", "-qm", "ancestor")
     git(repo, "branch", "base")
+    if name == "aligned-directory-renames":
+        for path in ("original/anchor", "other/source"):
+            data = b"".join(f"{path} line {i}\n".encode() for i in range(15))
+            write(repo, path, data)
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "rename sources")
+        git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-q", "-C", "side", "base")
+        git(repo, "mv", "other/source", "original/file")
+        git(repo, "commit", "-qm", "rename file")
+        git(repo, "switch", "-q", "main")
+        (repo / "moved").mkdir()
+        git(repo, "mv", "original/anchor", "moved/anchor")
+        git(repo, "mv", "other/source", "moved/file")
+        git(repo, "commit", "-qm", "rename directory and file")
+        return repo
+
     if name == "rename-add-collision":
         data = b"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n"
         write(repo, "old", data)
@@ -402,6 +419,11 @@ def cases():
                     ("config", setting, "false")))
     yield Case("merge-resolve-refuse-dirty", "dirty",
                ("merge-resolve", "base", "--", "HEAD", "side"))
+    for setting, tip in product(("conflict", "true", "false"), ("main", "side")):
+        other = "side" if tip == "main" else "main"
+        yield Case(f"aligned-directory-renames-{setting}-{tip}", "aligned-directory-renames",
+                   ("merge", "--no-edit", other),
+                   (("switch", "-q", tip), ("config", "merge.directoryRenames", setting)))
     yield Case("tree-rename-add-collision", "rename-add-collision",
                ("merge-tree", "--write-tree", "--merge-base", "base", "main", "side"))
     for helper in ("merge-recursive", "merge-subtree"):
