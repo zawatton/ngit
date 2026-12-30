@@ -18,6 +18,7 @@
           "           [--log-destination=(stderr|syslog|none)]\n"
           "           [<directory>...]\n"))
 
+(declare-function ngit-git--address "ngit-transport-git" (host port &optional family))
 (declare-function ngit-git--socket-address "ngit-transport-git" (address port))
 (declare-function ngit-git--ipv6-text "ngit-transport-git" (address))
 
@@ -352,7 +353,7 @@
 (defun ngit-daemon--sockaddr (host port)
   "Return allocated socket address storage for HOST and PORT."
   (require 'ngit-transport-git)
-  (ngit-git--socket-address (if (string-search ":" host) host (ngit-git--ipv4 host)) port))
+  (ngit-git--socket-address (ngit-git--address host port) port))
 
 (defun ngit-daemon--accept-loop (listeners max-connections serve)
   "Accept connections from LISTENERS, running SERVE once per child."

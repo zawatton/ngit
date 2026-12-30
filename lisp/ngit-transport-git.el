@@ -9,23 +9,48 @@
 (defconst ngit-git--shutdown-syscall 48)
 (defvar ngit-tr--transport-verbose nil)
 
-(defun ngit-git--ipv4 (host)
-  "Resolve HOST to an IPv4 address string."
+(defun ngit-git--lookup-address (host database ipv6)
+  "Return the first address for HOST in DATABASE of the requested family."
+  (let ((conn (ngit-transport--spawn
+               (list (ngit-transport--executable "getent") "--" database host)
+               process-environment nil)))
+    (unwind-protect
+        (let (address byte (line ""))
+          (while (and (not address) (setq byte (ngit-transport-read conn 1)))
+            (if (= (aref byte 0) ?\n)
+                (let ((candidate (car (split-string line nil t))))
+                  (when (and candidate (eq (not (null (string-search ":" candidate))) ipv6))
+                    (setq address candidate))
+                  (setq line ""))
+              (setq line (concat line byte))))
+          address)
+      (ngit-transport-close conn))))
+
+(defun ngit-git--address (host port &optional family)
+  "Resolve HOST for PORT according to address FAMILY 4, 6, or nil."
   (let ((address
-         (if (string-match-p "\\`[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\'" host)
-             host
-           (let ((conn (ngit-transport--spawn
-                        (list (ngit-transport--executable "getent") "ahostsv4" host)
-                        process-environment nil)))
-             (unwind-protect
-                 (let (line byte)
-                   (while (and (setq byte (ngit-transport-read conn 1))
-                               (not (= (aref byte 0) ?\n)))
-                     (setq line (concat line byte)))
-                   (car (split-string (or line ""))))
-               (ngit-transport-close conn))))))
+         (cond
+          ((string-search ":" host)
+           (if (eq family 4)
+               (let ((ipv6 (ngit-git--ipv6-bytes host)))
+                 (when (and ipv6 (equal (substring ipv6 0 12)
+                                        (concat (make-string 10 0) (unibyte-string 255 255))))
+                   (mapconcat #'number-to-string (append (substring ipv6 12) nil) ".")))
+             host))
+          ((string-match-p "\\`[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\'" host)
+           (unless (eq family 6) host))
+          (t (or (unless (eq family 6) (ngit-git--lookup-address host "ahostsv4" nil))
+                 (unless (eq family 4)
+                   (or (ngit-git--lookup-address host "ahostsv6" t)
+                       (ngit-git--lookup-address host "hosts" t))))))))
     (unless address
-      (ngit-transport--fail "fatal: unable to resolve host '%s'" host))
+      (ngit-transport--fail
+       "fatal: unable to look up %s (port %s) (%s)"
+       host port
+       (if (or (string-search ":" host)
+               (string-match-p "\\`[0-9.]+\\'" host))
+           "Address family for hostname not supported"
+         "Name or service not known")))
     (when ngit-tr--transport-verbose
       (ngit-native-write-stderr (format "Looking up %s ... done.\n" host)))
     address))
@@ -83,23 +108,7 @@
                    (substring host-field 1 -1) host-field))
          (port (or (nth 1 (cdr parsed)) "9418"))
          (path (nth 2 (cdr parsed)))
-         (address
-          (cond
-           ((string-search ":" host)
-            (if (eq ngit-transport--address-family 4)
-                (let ((ipv6 (ngit-git--ipv6-bytes host)))
-                  (if (and ipv6 (equal (substring ipv6 0 12)
-                                       (concat (make-string 10 0) (unibyte-string 255 255))))
-                      (mapconcat #'number-to-string (append (substring ipv6 12) nil) ".")
-                    (ngit-transport--fail
-                     "fatal: unable to look up %s (port %s) (Address family for hostname not supported)"
-                     host port)))
-              host))
-           ((eq ngit-transport--address-family 6)
-            (ngit-transport--fail
-             "fatal: unable to look up %s (port %s) (Address family for hostname not supported)"
-             host port))
-           (t (ngit-git--ipv4 host))))
+         (address (ngit-git--address host port ngit-transport--address-family))
          (ipv6 (string-search ":" address))
          (sockaddr (ngit-git--socket-address address (string-to-number port)))
          (fd -1) (conn nil))
