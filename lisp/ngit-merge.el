@@ -20,6 +20,7 @@
 (autoload 'ngit-merge-resolve-trivial "ngit-merge-resolve")
 (autoload 'ngit-octopus--write-conflict-texts "ngit-merge-octopus")
 (autoload 'ngit-octopus-heads "ngit-merge-octopus")
+(autoload 'ngit-octopus--report-staged "ngit-merge-octopus")
 (autoload 'ngit-merge-xopts-call "ngit-merge-xopts")
 (defvar ngit--switch-keep-ignored)
 (autoload 'ngit-octopus-command "ngit-merge-octopus")
@@ -937,16 +938,31 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
           (let ((staged (ngit-diff-tree-index repo ours)))
             (setq snapshot (ngit--merge-save-state repo head ours staged))
             (when staged
-              (ngit-native-write-stderr
-               (format "error: Your local changes to the following files would be overwritten by merge:\n  %s\n"
-                       (mapconcat (lambda (c) (aref c 0))
-                                  (if staged-renames
-                                      (ngit-diffcore-rename repo staged nil nil
-                                                            (eq staged-renames 'copies))
-                                    staged)
-                                  " ")))
+              (let ((message
+                     (format "error: Your local changes to the following files would be overwritten by merge:\n  %s\n"
+                             (mapconcat (lambda (c) (aref c 0))
+                                        (if staged-renames
+                                            (ngit-diffcore-rename repo staged nil nil
+                                                                  (eq staged-renames 'copies))
+                                          staged)
+                                        " "))))
+                (if (cdr strategies)
+                    (let ((remaining strategies))
+                      (while remaining
+                        (pcase (pop remaining)
+                          ((or "resolve" "octopus") (ngit-octopus--report-staged staged))
+                          ((or "ort" "recursive" "subtree") (ngit-native-write-stderr message)))
+                        (when remaining
+                          (ngit--emit "Rewinding the tree to pristine...\n")
+                          ;; No trial could install a result over these staged changes.
+                          (ngit-update-head repo head head (ngit-ident repo "COMMITTER")
+                                            (concat action ": updating HEAD"))
+                          (ngit--emit "Trying merge strategy " (car remaining) "...\n"))))
+                  (ngit-native-write-stderr message)))
               (ngit-worktree-replay-merge-stash repo ours snapshot)
-              (ngit--die-with 2 "Merge with strategy %s failed." (or strategy "ort"))))
+              (if (cdr strategies)
+                  (ngit--die-with 2 "No merge strategy handled the merge.")
+                (ngit--die-with 2 "Merge with strategy %s failed." (or strategy "ort")))))
           (let* ((message (if titled
                               (ngit-octopus-message
                                repo (mapcar (lambda (h) (aref h 2)) titled) head
