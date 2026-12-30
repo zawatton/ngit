@@ -42,7 +42,7 @@ def idle_result(client, version, directory):
 
 
 def query(exe, git, env, port, options, directory, client=("ls-remote",), trailing=(),
-          idle=False, version=None, hold=False):
+          idle=False, version=None, hold=False, host=None):
     command = [exe, "daemon", "--listen=127.0.0.1", f"--port={port}",
                "--reuseaddr", *options]
     with subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
@@ -64,8 +64,9 @@ def query(exe, git, env, port, options, directory, client=("ls-remote",), traili
                     return idle_result(peer, version, directory)
                 if not hold:
                     peer.close()
+                client_env = env if host is None else dict(env, GIT_OVERRIDE_VIRTUAL_HOST=host)
                 response = result([git, *client, f"git://127.0.0.1:{port}/{directory}", *trailing],
-                                  env, b"")
+                                  client_env, b"")
             return tuple(part.replace(str(port).encode(), b"PORT") if isinstance(part, bytes)
                          else part for part in response)
         finally:
@@ -195,6 +196,8 @@ def fixture(git, env):
     Path("source/second").write_text("two\n", encoding="utf-8")
     for command in commands:
         run([git, *command], env, b"").check_returncode()
+    for value in ("localhost", "127.0.0.1", "0.0.0.0", "4711", "other", "%"):
+        shutil.copytree("base/repo.git", Path("base") / value / "repo.git")
     shutil.copytree("base/repo.git", "base/café.git")
     shutil.copytree("base/repo.git", "base/directory name.git")
     shutil.copytree("source", "base/worktree-root-marker")
@@ -324,7 +327,7 @@ def main():
                        for exe in (git, ngit)])
 
     def compare_query(name, options, directory, export_all=True, receive=False,
-                      idle=False, version=None, hold=False):
+                      idle=False, version=None, hold=False, host=None):
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
@@ -332,7 +335,7 @@ def main():
         options = (["--export-all"] if export_all else []) + options
         client = ("-C", "source", "push", "--dry-run") if receive else ("ls-remote",)
         trailing = ("main",) if receive else ()
-        compare(name, [query(exe, git, env, port, options, directory, client, trailing, idle, version, hold)
+        compare(name, [query(exe, git, env, port, options, directory, client, trailing, idle, version, hold, host)
                        for exe in (git, ngit)])
 
     for name, options, directory in hand:
@@ -425,12 +428,40 @@ def main():
         compare(f"verbose-{directory}-malformed={malformed}",
                 [verbose_result(exe, git, env, directory, malformed) for exe in (git, ngit)])
 
+    interpolation = (
+        ("%D", None), ("base/%H%D", "LOCALHOST:4711"),
+        ("base/%H%D", "localhost."), ("base/%H%D", "../localhost"),
+        ("base/%H%D", "/localhost"), ("base/%H%D", ""),
+        ("base/%P%D", "localhost:4711"), ("base/%P%D", "localhost:other"),
+        ("base/%CH%D", "LOCALHOST"), ("base/%IP%D", "localhost"),
+        ("base/%IP%D", "127.0.0.1"), ("base/%%%D", "localhost"),
+        ("base/%X%D", "localhost"), ("base/other%D", "localhost"),
+        (base + "/%H%D", "localhost"), ("base/%IP%D", "[::1]"),
+        ("base/%H%D", " localhost"), ("base/%P%D", "localhost:/other..."),
+    )
+
+    def compare_interpolation(name, pattern, host, directory):
+        options = ["--export-all", "--base-path=base", "--interpolated-path=" + pattern]
+        if host is None:
+            compare(name, [inetd_query(exe, git, env, options, directory) for exe in (git, ngit)])
+        else:
+            compare_query(name, options[1:], directory, host=host)
+
+    for pattern, host in interpolation:
+        compare_interpolation(f"interpolated-{pattern}-host={host!r}", pattern, host, "repo.git")
+
     for seed in range(args.seed, args.seed + args.count):
         rng = random.Random(seed)
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        scenario = rng.randrange(11)
+        scenario = rng.randrange(12)
+        if scenario == 11:
+            pattern, host = rng.choice(interpolation)
+            directory = rng.choice(["repo.git", "repo", "missing.git"])
+            compare_interpolation(f"seed={seed} case=interpolated-{pattern}-{directory}-host={host!r}",
+                                  pattern, host, directory)
+            continue
         if scenario == 10:
             directory, malformed = rng.choice(verbose_cases)
             compare(f"seed={seed} case=verbose-{directory}-malformed={malformed}",
@@ -481,7 +512,7 @@ def main():
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
     hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts) + len(limits) + len(inetd_cases) + 2 * len(destinations) + len(pid_forms)
-    hand_count += len(packets) * len(destinations) + len(verbose_cases)
+    hand_count += len(packets) * len(destinations) + len(verbose_cases) + len(interpolation)
     print(f"wire-daemon-options: {hand_count} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
