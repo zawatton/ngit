@@ -17,6 +17,7 @@
 (defvar ngit-merge-in-memory)
 
 (defvar ngit-merge-recursive-order)
+(defvar ngit-merge-early-diagnostics)
 (defvar ngit-merge-undo-records)
 (defvar ngit-merge-rename-selection 'config
   "Whether to detect file renames in recursive strategies.")
@@ -236,6 +237,18 @@ consume a source even when two different sources meet at one destination."
               (aset trec 2 (aref (gethash td original) 2))
               (aset trec 3 (ngit-merge--copy theirs-merged td))
               (when (and ngit-merge-recursive-order (= depth 0))
+                (let (destinations)
+                  (dolist (rec (list orec trec))
+                    (when (and (aref rec 2) (aref rec 3))
+                      (push rec destinations)
+                      ;; An independent addition is merged at the destination.
+                      ;; The source still records the rename/rename conflict.
+                      (aset rec 5 nil)
+                      (aset rec 7 'rename-add)
+                      (when (ngit-merge--same (aref rec 2) (aref rec 3))
+                        (aset rec 6 (list (concat "Auto-merging " (aref rec 0)))))))
+                  (when destinations
+                    (push (cons src (nreverse destinations)) ngit-merge-early-diagnostics)))
                 (unless (aref orec 3)
                   (aset orec 2 (ngit-merge--copy o od))
                   (aset orec 4 (ngit-merge--copy merged od))

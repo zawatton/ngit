@@ -78,6 +78,9 @@ Other merge callers retain their tree-only naming policy.")
     (puthash out t names)
     out))
 
+(defvar ngit-merge-early-diagnostics nil
+  "Ordered record groups emitted during recursive rename processing.")
+
 (defvar ngit-merge-undo-records nil
   "Resolve-undo records collected while planning a legacy merge.")
 
@@ -225,6 +228,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
          (paths nil) (records nil) (depth (if (numberp virtual) virtual (if virtual 1 0)))
          (entries nil) (worktree nil) (conflicts nil) (messages nil) (path-messages nil)
          (directory-metadata nil) (directory-conflict nil) ngit-merge-undo-records
+         ngit-merge-early-diagnostics early-messages early-records
          (renames (ngit-merge-renames-p repo)) (renamed nil)
          (ngit--attr-worktree-overlay nil) (ngit--attr-worktree-overlay-cache nil))
     ;; Keep a side list: enumerating hash tables is expensive in NeLisp.
@@ -443,6 +447,12 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                           earlier)))))))
       (setq records (append original-messages records)))
     (setq records (sort records (lambda (a b) (string< (aref a 0) (aref b 0)))))
+    (when ngit-merge-early-diagnostics
+      (setq early-records (make-hash-table :test 'eq))
+      (dolist (group (nreverse ngit-merge-early-diagnostics))
+        (dolist (rec group)
+          (puthash rec t early-records)
+          (dolist (message (aref rec 6)) (push message early-messages)))))
     (dolist (rec records)
       (let ((path (aref rec 0)) (result (aref rec 4)))
         (when result
@@ -462,9 +472,10 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
         (when (= depth 0)
           (when (and ngit-merge-in-memory (aref rec 6))
             (push (cons path (aref rec 6)) path-messages))
-          (setq messages (if ngit-merge-recursive-order
-                             (append (aref rec 6) messages)
-                           (append messages (aref rec 6)))))))
+          (unless (and early-records (gethash rec early-records))
+            (setq messages (if ngit-merge-recursive-order
+                               (append (aref rec 6) messages)
+                             (append messages (aref rec 6))))))))
     (setq entries (vconcat (sort entries #'ngit--entry-less))
           worktree (vconcat (sort worktree #'ngit--entry-less)))
     (let* ((root (ngit-ct-new))
@@ -474,7 +485,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                    (ngit-ct-update repo root worktree))))
       (list :entries entries :worktree worktree :conflicts (nreverse conflicts)
             :conflicted (and (or conflicts directory-conflict) t)
-            :messages messages :path-messages (nreverse path-messages)
+            :messages (nconc (nreverse early-messages) messages)
+            :path-messages (nreverse path-messages)
             :resolve-undo (when ngit-merge-undo-records
                             (mapconcat #'cdr
                                        (sort ngit-merge-undo-records

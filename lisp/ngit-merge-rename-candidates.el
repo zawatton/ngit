@@ -1,6 +1,7 @@
 ;;; ngit-merge-rename-candidates.el --- Merge rename candidates and directory votes -*- lexical-binding: t; -*-
 
 (require 'ngit-rename)
+(defvar ngit-merge-recursive-order)
 (declare-function ngit--literal-entry "ngit-log" (repo tree path))
 
 (defun ngit-merge-rename--exact-key (change mode oid)
@@ -54,10 +55,11 @@
          ((and (= status ?D) (gethash (ngit-merge-rename--exact-key change 2 3) relevant)
                (not (gethash change relevant)))
           (push change deferred))
-         ((and other source (> (gethash key destinations) 1)
+         ((and (not ngit-merge-recursive-order) other source (> (gethash key destinations) 1)
                (equal (ngit--literal-entry repo other path)
                       (cons (aref change 4) (aref change 5))))
-          ;; An identical addition on both sides is visited before deferred paths.
+          ;; Ort considers shared additions first. Recursive lets the
+          ;; ordinary exact-match search prefer the source's basename.
           (push change shared-priority))
          ((and other source (> (gethash key destinations) 1) (not (string-search "/" path))
                (let* ((name (aref source 0)) (dir (file-name-directory name))
