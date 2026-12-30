@@ -173,6 +173,8 @@
          ((string-prefix-p "-" arg) (ngit-fetch-pack--usage))
          (t (setq remote arg)))))
     (unless remote (ngit-fetch-pack--usage))
+    (when (and (string-empty-p remote) (not diagnostic) (not ngit-tr--fetch-pack-rpc))
+      (ngit--die "fatal: no path specified; see 'git help pull' for valid url syntax"))
     (if (and diagnostic (not ngit-tr--fetch-pack-rpc))
         (ngit-fetch-pack--diag-url remote)
       (when keep (setq ngit-tr--keep-received-pack (ngit-tr--pack-keep-message)))

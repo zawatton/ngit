@@ -90,7 +90,8 @@
            (t
             (let* ((path (cadr parsed))
                    (argv (if program
-                             (list "/bin/sh" "-c" (concat program " \"$1\"") service path)
+                             (let ((command (concat program " " (ngit-transport--shell-quote path))))
+                               (list "/bin/sh" "-c" command command))
                            (ngit-tr--service-command native path))))
               (let ((env (ngit-transport--env version))
                     (directory (ngit-tr--local-directory repo)))
@@ -4152,7 +4153,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                     (push (cons (substring source 11) (aref u 1)) upstream-updates)))))
             (when ngit-tr--send-pack-status
               (funcall ngit-tr--send-pack-status refs updates))
-            (when (and (not ngit-tr--send-pack-status) (or (not quiet) failed))
+            (when (and (not ngit-tr--send-pack-status)
+                       (or ngit-tr--send-pack-mode (not quiet) failed))
               (when rows
                     (funcall (if porcelain #'ngit--emit #'ngit-native-write-stderr) (concat "To " (ngit-tr--display-url url) "\n"))
                     (let ((abbrev 7) width)
@@ -4194,7 +4196,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               (ngit-native-write-stderr (format "updating local tracking ref '%s'\n" tracking)))
             (cond
              ((and porcelain (or unpacked (not transport-failed))) (ngit--emit "Done\n"))
-             ((and (not porcelain) (or ngit-tr--send-pack-status (not quiet)) (not failed)
+             ((and (not porcelain) (or ngit-tr--send-pack-mode (not quiet)) (not failed)
                    (seq-every-p (lambda (u) (memq (aref u 5) '(uptodate skipped))) updates))
               (ngit-native-write-stderr "Everything up-to-date\n")))
             (when failed

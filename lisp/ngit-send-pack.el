@@ -142,6 +142,8 @@
             (ngit--die "fatal: Destination %s is not a uri for %s" (car operands) remote-name))))
       (unless (or all mirror refspecs)
         (setq refspecs '(":")))
+      (when (and (not stateless) (string-empty-p (car operands)))
+        (ngit--die "fatal: no path specified; see 'git help pull' for valid url syntax"))
       (when stateless (aset ngit-tr--send-pack-rpc 9 t))
       (let ((status (ngit-cmd-push
                      repo (append (unless push-option '("--no-push-option"))
