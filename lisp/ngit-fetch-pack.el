@@ -7,13 +7,23 @@
 (defun ngit-fetch-pack--usage ()
   (ngit--die-with 129 "usage: git fetch-pack [--all] [--stdin] [--quiet | -q] [--keep | -k] [--thin] [--include-tag] [--upload-pack=<git-upload-pack>] [--depth=<n>] [--no-progress] [--diag-url] [-v] [<host>:]<directory> [<refs>...]"))
 
+(defun ngit-fetch-pack--keep-message ()
+  "Return the lock file message for a pack retained by fetch-pack."
+  (let ((host (cond ((file-readable-p "/proc/sys/kernel/hostname")
+                     (string-trim (ngit--read-file "/proc/sys/kernel/hostname")))
+                    ((fboundp 'system-name) (system-name))
+                    (t "localhost"))))
+    (format "fetch-pack %d on %s\n" (emacs-pid) host)))
+
 (defun ngit-cmd-fetch-pack (repo args)
   "Fetch objects and print requested refs using the options in ARGS."
-  (let (remote refs all stdin quiet no-progress
+  (let (remote refs all stdin quiet no-progress keep
         (ngit-tr--upload-program nil)
         (ngit-tr--transport-verbose nil)
         (ngit-tr--include-tag nil)
         (ngit-tr--fetch-progress nil)
+        (ngit-tr--keep-received-pack nil)
+        (ngit-tr--kept-pack nil)
         (ngit-tr--depth nil)
         (ngit-tr--depth-relative nil)
         (ngit-tr--shallow-since nil)
@@ -29,7 +39,8 @@
          ((equal arg "--stdin") (setq stdin t))
          ((member arg '("-q" "--quiet")) (setq quiet t))
          ((member arg '("-v" "--verbose")) (setq ngit-tr--transport-verbose t))
-         ((member arg '("-k" "--keep" "--thin" "--no-thin")) nil)
+         ((member arg '("-k" "--keep")) (setq keep t))
+         ((member arg '("--thin" "--no-thin")) nil)
          ((equal arg "--include-tag") (setq ngit-tr--include-tag t))
          ((equal arg "--update-shallow") (setq ngit-tr--update-shallow t))
          ((equal arg "--no-progress") (setq no-progress t))
@@ -52,6 +63,7 @@
          ((string-prefix-p "-" arg) (ngit-fetch-pack--usage))
          (t (setq remote arg)))))
     (unless remote (ngit-fetch-pack--usage))
+    (when keep (setq ngit-tr--keep-received-pack (ngit-fetch-pack--keep-message)))
     (setq refs (mapcar #'ngit-refname-bytes
                        (append args
                                (when stdin
@@ -74,6 +86,8 @@
                  (missing (seq-remove (lambda (name) (assoc name available))
                                       (sort (delete-dups refs) #'string<))))
             (ngit-tr--receive repo conn adv (mapcar #'cadr selected))
+            (when ngit-tr--kept-pack
+              (ngit--emit "keep\t" ngit-tr--kept-pack "\n"))
             (dolist (name missing)
               (ngit-native-write-stderr (format "error: no such remote ref %s\n" name)))
             (dolist (ref selected)

@@ -121,6 +121,8 @@
 (defvar ngit-tr--include-tag nil)
 (defvar ngit-tr--clone nil)
 (defvar ngit-tr--fetch-progress nil)
+(defvar ngit-tr--keep-received-pack nil)
+(defvar ngit-tr--kept-pack nil)
 (defvar ngit-tr--server-options nil)
 (defvar ngit-tr--depth nil)
 (defvar ngit-tr--depth-relative nil)
@@ -166,6 +168,7 @@
                      (not ngit-tr--upload-program)
                      (not ngit-tr--server-options)
                      (not ngit-tr--negotiate-only)
+                     (not ngit-tr--keep-received-pack)
                      (not ngit-tr--pull-rebase-mode)
                      (>= (ngit-transport-memory-budget) 8192)
                      (not (eq ngit-tr--fetch-progress t))
@@ -735,8 +738,23 @@ then lets a repository of another format go on."
       (dolist (file (list path idx))
         (set-file-modes file (ngit-native-creation-mode #o444))
         (ngit--adjust-shared-permissions file shared)))
-    (ngit-rename-file path (concat base ".pack") t)
-    (ngit-rename-file idx (concat base ".idx") t)
+    (let* ((keep-path (and ngit-tr--keep-received-pack (concat base ".keep")))
+           (locked (and ngit-tr--keep-received-pack
+                        (condition-case nil
+                            (progn (ngit-write-file keep-path ngit-tr--keep-received-pack t) t)
+                          (file-already-exists nil))))
+           (final-index (concat base ".idx"))
+           installed)
+      (unwind-protect
+          (progn
+            (ngit-rename-file path (concat base ".pack") t)
+            (ngit-rename-file idx final-index t)
+            (when ngit-tr--keep-received-pack
+              (ngit-pack--write-reverse-index repo final-index))
+            (setq installed t)
+            (when locked (setq ngit-tr--kept-pack (car indexed))))
+        (when (and locked (not installed))
+          (ngit-delete-file keep-path))))
     (aset repo 3 nil)
     (clrhash ngit-native--sizes)))
 
