@@ -214,15 +214,19 @@ When RAW is non-nil, emit the machine status to stderr."
              (verified (and parts
                             (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))
              (status-text (nth 1 verified)) (error-text (nth 2 verified))
-             (goodsig nil) (badsig nil) (validsig nil) (trust nil))
+             (goodsig nil) (badsig nil) (revkeysig nil) (validsig nil)
+             (errsig nil) (trust nil))
         (dolist (line (split-string (or status-text "") "\n" t))
           (cond
            ((string-match "\\`\\[GNUPG:\\] GOODSIG \\([^ ]+\\)\\(?: \\(.*\\)\\)?" line)
             (setq goodsig (cons (match-string 1 line) (or (match-string 2 line) ""))))
            ((string-match "\\`\\[GNUPG:\\] BADSIG \\([^ ]+\\)\\(?: \\(.*\\)\\)?" line)
             (setq badsig (cons (match-string 1 line) (or (match-string 2 line) ""))))
+           ((string-match "\\`\\[GNUPG:\\] REVKEYSIG \\([^ ]+\\)\\(?: \\(.*\\)\\)?" line)
+            (setq revkeysig (cons (match-string 1 line) (or (match-string 2 line) ""))))
            ((string-match "\\`\\[GNUPG:\\] VALIDSIG \\(.*\\)\\'" line)
             (setq validsig (split-string (match-string 1 line) " " t)))
+           ((string-match-p "ERRSIG" line) (setq errsig t))
            ((string-match "\\`\\[GNUPG:\\] TRUST_\\([^ ]+\\)" line)
             (setq trust (downcase (match-string 1 line))))))
         (let* ((ssh (equal (ngit-config-get repo "gpg.format") "ssh"))
@@ -236,16 +240,21 @@ When RAW is non-nil, emit the machine status to stderr."
                              (match-string 1 status-text)))
                (good (and verified (zerop (car verified))
                           (or ssh validsig)))
-               (code (cond (badsig "B")
+               (code (cond (revkeysig "R")
+                           (badsig "B")
                            ((not parts) "N")
+                           ((and (not ssh) (null goodsig) (null badsig)
+                                 (null validsig) (not errsig)) "N")
                            ((null verified) "E")
                            ((and (not ssh) good (member trust '("undefined" "never"))) "U")
                            (good "G")
                            (t "E")))
                (info (list code (or error-text "")
-                           (or (cdr goodsig) (cdr badsig) ssh-signer "")
-                           (or (car goodsig) (car badsig) ssh-key "")
-                           (or (car validsig) "")
+                           (if (or good badsig revkeysig)
+                               (or (cdr goodsig) (cdr badsig) (cdr revkeysig) ssh-signer "") "")
+                           (if (or good badsig revkeysig)
+                               (or (car goodsig) (car badsig) (car revkeysig) ssh-key "") "")
+                           (or (car validsig) (and ssh good ssh-key) "")
                            (or (nth 9 validsig) "")
                            (or trust (and ssh good "fully") "undefined"))))
           (puthash (cons (ngit-repo-gitdir repo) hex) info ngit-sign--format-cache)
@@ -278,7 +287,7 @@ When RAW is non-nil, emit the machine status to stderr."
                 " has a good GPG signature by "
                 (ngit-sign--format-field repo hex ?S) "\n")))
 
-(defun ngit-sign--verify-object (repo name kind verbose raw format)
+(defun ngit-sign--verify-object (repo name kind verbose raw format &optional tag-command)
   "Verify signed object NAME of KIND, optionally printing contents and RAW status."
   (let* ((hex (or (ngit-rev-try repo name)
                   (ngit--die-with
@@ -294,6 +303,8 @@ When RAW is non-nil, emit the machine status to stderr."
            (parts (if (eq kind 'commit) (ngit-sign--commit-parts data)
                     (ngit-sign--tag-parts data))))
       (unless parts
+        (when tag-command
+          (ngit-native-write-stderr "error: no signature found\n"))
         (ngit--die-with 1 ""))
       (let ((status (ngit-sign--verify-gpg
                      repo (car parts) (cadr parts) raw (and (not raw) (not format)))))
@@ -341,7 +352,7 @@ When RAW is non-nil, emit the machine status to stderr."
       (ngit--die-with 129 ""))
     (let ((result 0))
       (dolist (name names)
-        (when (/= 0 (ngit-sign--verify-object repo name kind verbose raw format))
+        (when (/= 0 (ngit-sign--verify-object repo name kind verbose raw format tag-command))
           (setq result 1)))
       result)))
 
