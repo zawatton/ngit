@@ -321,9 +321,12 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
   (when (and given file)
     (ngit--die "fatal: options '-F' and '-m' cannot be used together"))
   (when file
-    (unless (file-exists-p file)
-      (ngit--die "fatal: could not open or read '%s': No such file or directory" file))
-    (setq message (ngit--read-file (expand-file-name file))))
+    (setq message
+          (if (equal file "-")
+              (ngit-native-read-stdin)
+            (unless (file-exists-p file)
+              (ngit--die "fatal: could not open or read '%s': No such file or directory" file))
+            (ngit--read-file (expand-file-name file)))))
   (let* ((sign (or (and (not annotate) (or given file)
                       (ngit-config-bool repo "tag.forceSignAnnotated" nil))
                    (and (not (eq sign-option 'no))

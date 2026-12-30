@@ -51,7 +51,9 @@
          (start (and description (string-match (regexp-quote option) description)))
          (tail (and start (substring description (+ start (length option)))))
          (case-fold-search nil))
-    (and tail (string-match-p "\\(?:^\\|[[:space:],]\\)<[^>]+>" tail))))
+    (and tail
+         (string-match-p
+          "\\`\\(?:,[ \t]+--\\(?:\\[no-\\]\\)?[[:alnum:]-]+\\)?[ \t]+<[^>]+>" tail))))
 
 (defun ngit-cli-options--long-option-candidates (command)
   "Return COMMAND's canonical long option names in parser order."
