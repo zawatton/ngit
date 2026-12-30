@@ -61,6 +61,23 @@ cmp ngit-worktree.out git-worktree.out || exit 1
 cmp ngit-worktree.err git-worktree.err || exit 1
 test "$ngit_status" -eq "$git_status" || exit 1
 test "$ngit_status" -eq 0 || exit 1
+mkdir standin-bin
+cat >standin-bin/standin <<'EOF'
+#!/bin/sh
+printf '%s' "$#"
+for argument do printf ' <%s>' "${argument##*/}"; done
+printf '\n'
+EOF
+chmod +x standin-bin/standin
+"$GIT" config difftool.meld.path "$PWD/standin-bin/standin"
+"$NGIT" difftool --no-prompt --tool=meld >ngit-builtin.out 2>ngit-builtin.err
+ngit_status=$?
+"$GIT" difftool --no-prompt --tool=meld >git-builtin.out 2>git-builtin.err
+git_status=$?
+cmp ngit-builtin.out git-builtin.out || exit 1
+cmp ngit-builtin.err git-builtin.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 0 || exit 1
 "$GIT" config difftool.probe.cmd 'printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\n"'
 printf one > rev.txt
 "$GIT" add rev.txt

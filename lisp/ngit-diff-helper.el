@@ -254,7 +254,8 @@ unmerged path.  With QUIET the output is dropped."
           (setq result
                 (ngit-diff-helper--run
                  repo (car external)
-                 (append (list name) args (and other (list other metainfo)))
+                 (if direct-output nil
+                   (append (list name) args (and other (list other metainfo))))
                  (list (format "GIT_DIFF_PATH_COUNTER=%d" ngit-diff-helper--counter)
                        (format "GIT_DIFF_PATH_TOTAL=%d" ngit-diff--queue-total)
                        (and direct-output (nth 0 args) (concat "LOCAL=" (nth 0 args)))

@@ -39,6 +39,45 @@
     ("winmerge" "Use WinMerge (requires a graphical session)")
     ("xxdiff" "Use xxdiff (requires a graphical session)")))
 
+(defconst ngit-difftool--builtin-commands
+  '(("araxis" . ("araxis" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("bc" . ("bcompare" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("bc3" . ("bcompare" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("bc4" . ("bcompare" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("codecompare" . ("CodeCompare" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("deltawalker" . ("DeltaWalker" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("diffmerge" . ("diffmerge" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("diffuse" . ("diffuse" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("ecmerge" . ("ecmerge" "%TOOL% --default --mode=diff2 \"$LOCAL\" \"$REMOTE\""))
+    ("emerge" . ("emacs" "%TOOL% -f emerge-files-command \"$LOCAL\" \"$REMOTE\""))
+    ("examdiff" . ("ExamDiff.com" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("guiffy" . ("guiffy" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("gvimdiff" . ("gvim" "%TOOL% -R -f -d -c \"wincmd l\" -c \"cd $GIT_PREFIX\" \"$LOCAL\" \"$REMOTE\""))
+    ("kdiff3" . ("kdiff3" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("kompare" . ("kompare" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("meld" . ("meld" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("nvimdiff" . ("nvim" "%TOOL% -R -f -d -c \"wincmd l\" -c \"cd $GIT_PREFIX\" \"$LOCAL\" \"$REMOTE\""))
+    ("opendiff" . ("opendiff" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("p4merge" . ("p4merge" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("smerge" . ("smerge" "%TOOL% mergetool \"$LOCAL\" \"$REMOTE\" -o \"$LOCAL\""))
+    ("tkdiff" . ("tkdiff" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
+    ("vimdiff" . ("vim" "%TOOL% -R -f -d -c \"wincmd l\" -c \"cd $GIT_PREFIX\" \"$LOCAL\" \"$REMOTE\""))
+    ("vscode" . ("code" "%TOOL% --wait --diff \"$LOCAL\" \"$REMOTE\""))
+    ("winmerge" . ("WinMergeU.exe" "%TOOL% -u -e \"$LOCAL\" \"$REMOTE\""))
+    ("xxdiff" . ("xxdiff" "%TOOL% -R -R \"$LOCAL\" \"$REMOTE\""))))
+
+(defun ngit-difftool--builtin-command (repo name)
+  "Return the built-in diff command for NAME in REPO, honoring its .path."
+  (let ((entry (assoc name ngit-difftool--builtin-commands)))
+    (when entry
+      (require 'ngit-diff-helper)
+      (let* ((program (or (ngit-config-get repo (concat "difftool." name ".path"))
+                          (cadr entry)))
+             (template (caddr entry)))
+        (replace-regexp-in-string "%TOOL%"
+                                  (ngit-transport--shell-quote program)
+                                  template t t)))))
+
 (defun ngit-difftool--available-p (name)
   "Whether NAME is present in PATH."
   (if (fboundp 'executable-find)
@@ -228,7 +267,8 @@ SYMLINKS links the destination to the helper's temporary side when possible."
                        (ngit-config-get _repo "diff.tool")
                        (ngit-config-get _repo "merge.tool")))
              (command (or extcmd
-                          (and name (ngit-config-get _repo (concat "difftool." name ".cmd")))))
+                          (and name (ngit-config-get _repo (concat "difftool." name ".cmd")))
+                          (and name (ngit-difftool--builtin-command _repo name))))
              (prompt (if prompt-set (not no-prompt)
                        (ngit-config-bool _repo "difftool.prompt" t)))
              (trust (if trust-set trust (ngit-config-bool _repo "difftool.trustexitcode" nil)))
