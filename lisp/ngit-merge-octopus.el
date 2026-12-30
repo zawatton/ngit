@@ -16,6 +16,8 @@
 
 (declare-function ngit-sparse-leave "ngit-sparse" (paths))
 
+(defvar ngit-octopus-resolve-dry-run nil)
+
 (defvar ngit-octopus--written nil
   "Paths whose content the script merged and wrote to the work tree.
 In a sparse checkout git leaves them there whatever the patterns say.")
@@ -343,8 +345,11 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
          (t
           (let* ((ngit-merge-resolve-strategy (equal strategy "resolve"))
                  (xopts (plist-get options :xopts))
-                 (result (if (and ngit-merge-resolve-strategy xopts
-                                  (/= (ngit-read-tree-resolve-options xopts) 0))
+                 (resolve-options (and ngit-merge-resolve-strategy xopts
+                                       (ngit-read-tree-resolve-options xopts)))
+                 (ngit-octopus-resolve-dry-run (and (listp resolve-options)
+                                                   (alist-get 'dry resolve-options)))
+                 (result (if (eq resolve-options :invalid)
                              '(2)
                            (ngit-octopus-merge repo head remotes
                                                (mapcar (lambda (h) (ngit-refname-text (aref h 0))) heads)))))
@@ -578,8 +583,10 @@ Return (STATUS TABLE UNMERGED IMAGE CONFLICTS DESCRIPTION). STATUS is 0,
          (if ngit-merge-resolve-strategy
              (ngit--emit "Trying simple merge.\n")
            (ngit--emit "Trying simple merge with " name "\n"))
-         (let* ((step (ngit-octopus--aggressive
-                       table (mapcar tables common) (funcall tables remote))))
+         (let* ((step (if ngit-octopus-resolve-dry-run
+                          (list table)
+                        (ngit-octopus--aggressive
+                         table (mapcar tables common) (funcall tables remote)))))
            (setq table (car step) unmerged (cdr step))
            (ngit-octopus--check repo index original table unmerged)
            ;; This round's read-tree takes the files of earlier rounds out

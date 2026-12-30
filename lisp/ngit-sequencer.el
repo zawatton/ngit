@@ -545,6 +545,7 @@ when the command fails before committing; return 2."
                     message))
          (message (or (plist-get opts :squash) message))
          (ngit-merge-resolve-strategy (equal strategy "resolve"))
+         resolve-options
          (ngit-merge-legacy-messages (or subtree (equal strategy "recursive")))
          (ngit-merge-recursive-order (or subtree ngit-merge-recursive-order))
          (ngit-merge-write-conflict-tree (not subtree))
@@ -582,7 +583,8 @@ when the command fails before committing; return 2."
            (status (cond ((equal strategy "octopus") 2)
                          (external (ngit-seq-strategy-run repo strategy xopts parent head hex))
                          ((and ngit-merge-resolve-strategy xopts)
-                          (ngit-read-tree-resolve-options xopts))
+                          (setq resolve-options (ngit-read-tree-resolve-options xopts))
+                          (if (eq resolve-options :invalid) 2 0))
                          (t 0))))
       (if (eq status 0)
           (when external
@@ -621,7 +623,9 @@ when the command fails before committing; return 2."
                  ((equal strategy "resolve")
                   (ngit--emit "Trying simple merge.\n")
                   (let ((ngit--out nil) merged messages)
-                    (setq merged (funcall merge)
+                    (setq merged (if (alist-get 'dry resolve-options)
+                                     (ngit-merge-trees repo ours ours ours "HEAD" label)
+                                   (funcall merge))
                           messages (nreverse ngit--out))
                     (when (seq-some (lambda (text) (string-prefix-p "Auto-merging " text)) messages)
                       (ngit--emit "Simple merge failed, trying Automatic merge.\n"))
