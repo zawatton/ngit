@@ -158,6 +158,12 @@ consume a source even when two different sources meet at one destination."
                (replacement-o (aref identity 3)) (replacement-th (aref identity 4))
                (other (car (rassoc d (if od right left)))))
           (puthash s t done)
+          (when (and ngit-merge-recursive-order (zerop depth))
+            (let ((record (gethash s original)))
+              (when (and (aref record 1) (not (or (aref record 2) (aref record 3))))
+                ;; Both sides removed this name, consuming stage one.
+                (push (cons s (ngit--resolve-undo-record s (vector nil (aref record 1) nil nil)))
+                      ngit-merge-undo-records))))
           (ngit-merge-rename--source src identity)
           (cond
            ;; One source, two destinations: merge content before splitting
@@ -245,9 +251,7 @@ consume a source even when two different sources meet at one destination."
                 (dolist (record (list (gethash s original) prior))
                   (let ((path (aref record 0)) (base (aref record 1))
                         (ours (aref record 2)) (theirs (aref record 3)))
-                    ;; Removing both copies of a source consumes its stage one.
-                    (when (and (or (not (ngit-merge--same ours theirs))
-                                   (and base (not (or ours theirs))))
+                    (when (and (not (ngit-merge--same ours theirs))
                                (not (assoc path ngit-merge-undo-records)))
                       (push (cons path (ngit--resolve-undo-record
                                         path (vector nil base ours theirs)))
