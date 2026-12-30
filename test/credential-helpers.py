@@ -249,7 +249,7 @@ def security_workflows(root, config):
                 len(target.requests) == 2 and "Authorization" not in target.requests[0][2] and
                 target.requests[1][2].get("Authorization") == basic and not helper_records(source_log) and
                 [r["operation"] for r in target_records] == ["get", "store"] and
-                target_records[0]["fields"] == {"protocol": "https", "host": "localhost:" + str(target.server.server_port), "path": "repo.git", "capability[]": "state", "wwwauth[]": 'Basic realm="fixture"'} and
+                target_records[0]["fields"] == {"protocol": "https", "host": "localhost:" + str(target.server.server_port), "path": "repo.git", "capability[]": "state"} and
                 target_records[1]["fields"].get("username") == "bob" and target_records[1]["fields"].get("password") == "target",
                 (origin, target), (source_log, target_log))
         for alias in ("from.git", "to.git"):

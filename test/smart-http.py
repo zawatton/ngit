@@ -227,6 +227,30 @@ def main(mode):
                     )
                     with_userinfo = plain.url("needs-auth.git").replace("://", "://a:b@")
                     check("redirected failure with URL credentials", ["ls-remote", with_userinfo])
+                    trace = root / "redirect-credential-trace"
+                    ask = root / "redirect-askpass"
+                    ask.write_text("#!/bin/sh\nprintf '%s\\n' \"$1\" >> " + shlex.quote(str(trace)) +
+                                   "\ncase \"$1\" in Username*) echo a;; *) echo b;; esac\n")
+                    ask.chmod(0o700)
+                    with_username = plain.url("needs-auth.git").replace("://", "://a@")
+                    argv = ["-c", "core.askPass=" + str(ask), "ls-remote", with_username]
+                    expected = run(["git", *argv])
+                    prompts = trace.read_bytes()
+                    trace.unlink()
+                    check("redirected prompt with URL username", argv, expected=expected)
+                    invariant("redirected prompts match Git", trace.read_bytes() == prompts)
+                    helper = root / "redirect-trace-helper"
+                    helper.write_text("#!/bin/sh\n{ echo \"$1\"; grep '^wwwauth\\[\\]='; } >> " + shlex.quote(str(trace)) +
+                                      "\nif test \"$1\" = get; then printf 'username=a\\npassword=b\\n'; fi\n")
+                    helper.chmod(0o700)
+                    plain.routes["/challenged.git" + suffix] = (401, {"WWW-Authenticate": "Basic realm=fixture"}, b"")
+                    argv = ["-c", "credential.helper=" + str(helper), "ls-remote", plain.url("needs-auth.git")]
+                    trace.unlink()
+                    expected = run(["git", *argv])
+                    transcript = trace.read_bytes()
+                    trace.unlink()
+                    check("redirected helper rejection", argv, expected=expected)
+                    invariant("redirected helper challenges match Git", trace.read_bytes() == transcript)
                     for name,body,mime in [
                         ("dumb response",b"not smart\n","text/plain"),
                         ("truncated packet",b"001e# service=git-upload-pack\n00000028abc","application/x-git-upload-pack-advertisement"),
