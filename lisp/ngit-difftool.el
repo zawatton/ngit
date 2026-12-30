@@ -77,25 +77,12 @@
       (nl-ffi-memory-release owner))
     answer))
 
-(defun ngit-difftool--worktree (repo command trust prompt tool)
-  "Run configured COMMAND for each unstaged work-tree change in REPO."
-  (require 'ngit-diff)
+(defun ngit-difftool--run-changes (repo changes command trust prompt tool)
+  "Run COMMAND for CHANGES of REPO, using difftool's prompt and trust flags."
   (require 'ngit-diff-helper)
-  (let* ((refresh nil)
-         (ngit-wt--strict-links t)
-         (ngit-diff-helper--direct-trust trust)
-         (ngit-wt--refresh-clean
-          (unless (equal (getenv "GIT_OPTIONAL_LOCKS") "0")
-            (lambda (source index entry position st)
-              (when (and (eq source repo) (aref entry 4) (null (aref entry 5))
-                         (not (ngit-index-size-changed-p index entry st)))
-                (let ((replacement (ngit-status--refresh-stat index entry st)))
-                  (when replacement (push (cons position replacement) refresh)))))))
-         (changes (ngit-wt-changes repo t nil nil nil (cons t nil)))
+  (let* ((ngit-diff-helper--direct-trust trust)
          (ngit-diff-helper--counter 0)
          (ngit-diff--queue-total (length changes)))
-    (when (and refresh (ngit-config-bool repo "diff.autorefreshindex" t))
-      (ngit-status--write-refresh repo refresh))
     (let ((counter 0))
       (dolist (change changes)
         (setq counter (1+ counter))
@@ -134,8 +121,7 @@
         (princ "Some of the tools listed above only work in a windowed\nenvironment. If run in a terminal-only session, they will fail.\n")
         0)
     (let ((tool nil) (extcmd nil) (no-prompt nil) (prompt-set nil) (no-index nil)
-          (trust nil) (trust-set nil)
-          (gui nil) (files nil) (rest args))
+          (trust nil) (trust-set nil) (gui nil) (files nil) (diff-args nil) (rest args))
       (while rest
         (let ((arg (pop rest)))
           (cond
@@ -155,12 +141,17 @@
            ((member arg '("-g" "--gui")) (setq gui t))
            ((equal arg "--no-gui") (setq gui nil))
            ((equal arg "--no-index") (setq no-index t))
-           ((equal arg "--") (setq files (append files (reverse rest)) rest nil))
-           ((string-prefix-p "-" arg)
-            (ngit--die "error: unknown option `%s'" arg))
+           ((equal arg "--index") (setq no-index nil))
+           ((equal arg "--")
+            (if no-index
+                (setq files (append (reverse rest) files))
+              (setq diff-args (append (reverse (cons "--" rest)) diff-args)))
+            (setq rest nil))
+           ((or (string-prefix-p "-" arg) (not no-index)) (push arg diff-args))
            (t (push arg files)))))
       (setq files (nreverse files))
-      (unless (if no-index (= (length files) 2) (null files))
+      (setq diff-args (nreverse diff-args))
+      (unless (if no-index (= (length files) 2) t)
         (ngit--die "usage: git difftool [<options>] [<commit> [<commit>]] [--] [<path>...]"))
       (let* ((name (or tool (and gui (ngit-config-get _repo "diff.guitool"))
                        (ngit-config-get _repo "diff.tool")
@@ -200,9 +191,10 @@
                     (when (and trust (not (eq (car result) 0)))
                       (ngit--die "fatal: external diff died, stopping at %s" (car files)))
                     1)))))
-          (when files
-            (ngit--die "difftool path arguments are not supported yet"))
-          (ngit-difftool--worktree _repo command trust prompt (or extcmd name)))))))
+          (unless _repo (ngit--die "fatal: not a git repository (or any parent up to mount point /)"))
+          (let ((ngit-diff--difftool (list command trust prompt (or extcmd name))))
+            (catch 'ngit-difftool-stop
+              (ngit-cmd-diff _repo diff-args))))))))
 
 (provide 'ngit-difftool)
 

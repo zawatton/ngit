@@ -471,6 +471,10 @@ config changes."
   "Whether text conversions apply.")
 (defvar ngit-diff--queue-total 0
   "File pairs in the queue being shown (GIT_DIFF_PATH_TOTAL).")
+(defvar ngit-diff--difftool nil
+  "Difftool invocation parameters, bound only while `difftool' dispatches diff.")
+(declare-function ngit-difftool--run-changes "ngit-difftool"
+                  (repo changes command trust prompt tool))
 (defvar ngit-diff--helpers-memo nil
   "(ENTRIES . FOUND) of `ngit-diff--helpers-p'.")
 
@@ -2112,6 +2116,13 @@ a path outside the work tree, two paths are compared
                    t)) changes)))
       (setq ngit-diff--queue-total (length changes))
       (ngit-diff--helpers-p repo)
+      (when ngit-diff--difftool
+        (when (and refresh (ngit-config-bool repo "diff.autorefreshindex" t))
+          (ngit-status--write-refresh repo refresh))
+        (throw 'ngit-difftool-stop
+               (ngit-difftool--run-changes
+                repo changes (nth 0 ngit-diff--difftool) (nth 1 ngit-diff--difftool)
+                (nth 2 ngit-diff--difftool) (nth 3 ngit-diff--difftool))))
       (let ((separator nil))
         ;; diff_flush_raw precedes numstat/stat/summary and patch output.
         (when (and (not quiet) (not ngit-diff--check) (memq 'raw formats))

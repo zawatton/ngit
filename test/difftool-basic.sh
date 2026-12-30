@@ -61,5 +61,20 @@ cmp ngit-worktree.out git-worktree.out || exit 1
 cmp ngit-worktree.err git-worktree.err || exit 1
 test "$ngit_status" -eq "$git_status" || exit 1
 test "$ngit_status" -eq 0 || exit 1
+"$GIT" config difftool.probe.cmd 'printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\n"'
+printf one > rev.txt
+"$GIT" add rev.txt
+python3 /tmp/reap.py "$GIT" -c user.name=Test -c user.email=test@example.invalid commit -qm one
+printf two > rev.txt
+"$GIT" add rev.txt
+python3 /tmp/reap.py "$GIT" -c user.name=Test -c user.email=test@example.invalid commit -qm two
+"$NGIT" difftool --no-prompt --tool=probe HEAD~1 HEAD -- rev.txt >ngit-revs.out 2>ngit-revs.err
+ngit_status=$?
+"$GIT" difftool --no-prompt --tool=probe HEAD~1 HEAD -- rev.txt >git-revs.out 2>git-revs.err
+git_status=$?
+cmp ngit-revs.out git-revs.out || exit 1
+cmp ngit-revs.err git-revs.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 0 || exit 1
 printf 'difftool basic: status=%s stdout=%s bytes stderr=%s bytes\n' \
   "$ngit_status" "$(wc -c <ngit.out)" "$(wc -c <ngit.err)"
