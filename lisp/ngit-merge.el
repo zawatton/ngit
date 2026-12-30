@@ -548,12 +548,14 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
            (cons hex nil)))))
 
 ;;;###autoload
+(autoload 'ngit-seq-strategy-find "ngit-sequencer-strategy")
+
 (defun ngit-cmd-merge (repo args)
   (let ((quiet nil) (messages nil) (ff 'yes) (squash nil) (no-commit nil)
         (stat (ngit-config-bool repo "merge.stat" t)) (log-count (ngit--merge-log-config repo)) (alone (null (cdr args)))
         (abort nil) (continue nil) (explicit-commit nil) (snapshot nil) (names nil)
         (no-verify nil) (edit 'default) (cleanup nil) (into-name nil) (rerere nil)
-        (strategy nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config)
+        (strategy nil) (external nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config)
         (xopts nil) (unrelated nil) (keep-ignored nil))
     (when (equal args '("-h")) (ngit--option-help "merge"))
     (let ((config (ngit-config-get repo "merge.ff")))
@@ -650,9 +652,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                       (progn (require 'ngit-editor)
                              (ngit-editor-cleanup-mode repo cleanup edit)) "whitespace"))
     (when (and strategy (not (member strategy '("octopus" "ours" "recursive" "resolve" "subtree" "ort"))))
-      (ngit--die-with 1 "Could not find merge strategy '%s'.\nAvailable strategies are: octopus ours recursive resolve subtree." strategy))
-    ;; git's other strategies take their own options; ours ignores them.
-    (when (and xopts (not (member strategy '(nil "ort" "recursive" "ours"))))
+      (setq external (ngit-seq-strategy-find strategy))
+      (unless external
+        (ngit--die-with 1 "Could not find merge strategy '%s'.\nAvailable strategies are: octopus ours recursive resolve subtree." strategy)))
+    ;; An external strategy interprets its own options.
+    (when (and xopts (not external) (not (member strategy '(nil "ort" "recursive" "ours"))))
       (ngit--die "ngit: merge -s %s with -X is not supported" strategy))
     (when (and quit (not alone))
       (ngit--die "ngit: merge --quit with other arguments is not supported"))
@@ -738,7 +742,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
          (heads
           (ngit-octopus-command
            repo head heads
-           (list :strategy strategy :ff ff :squash squash :no-commit no-commit
+           (list :strategy strategy :external external :xopts xopts :ff ff :squash squash :no-commit no-commit
                  :messages messages :log-count log-count :cleanup cleanup :edit edit
                  :into-name into-name :stat stat :quiet quiet :no-verify no-verify
                  :rerere rerere :action action :name name)))

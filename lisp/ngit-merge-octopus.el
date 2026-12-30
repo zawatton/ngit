@@ -236,6 +236,9 @@ fmt-merge-msg leaves out those another one or HEAD contains, but not HEAD."
           (car (ngit-octopus-reduce
                 repo nil (mapcar (lambda (p) (vector nil p)) parents)))))
 
+(declare-function ngit-seq-strategy-exec "ngit-sequencer-strategy"
+                  (repo program options bases head others))
+
 (defun ngit-octopus-command (repo head reduced options)
   "Merge the heads of REDUCED, from `ngit-octopus-heads', into HEAD.
 OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
@@ -246,6 +249,7 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
          (quiet (plist-get options :quiet))
          (squash (plist-get options :squash))
          (strategy (or (plist-get options :strategy) "octopus"))
+         (external (plist-get options :external))
          (action (plist-get options :action))
          (ours (ngit--switch-tree repo head)))
     (ngit-hook-setenv "GIT_REFLOG_ACTION" action)
@@ -276,7 +280,7 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
      (t
       (ngit-ident repo "COMMITTER")
       (unless (plist-get options :no-commit) (ngit-ident repo "AUTHOR"))
-      (when (and (not (member strategy '("octopus" "ours")))
+      (when (and (not external) (not (member strategy '("octopus" "ours")))
                  (or (cdr heads) (member strategy '("resolve" "subtree"))))
         (unless (equal strategy "resolve")
           (ngit-native-write-stderr "error: Not handling anything other than two heads merge.\n"))
@@ -293,12 +297,33 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
             ;; git saves the local changes before any strategy and puts
             ;; them back through reset and stash apply when it gives up.
             (snapshot (ngit--merge-save-state repo head ours (ngit-diff-tree-index repo ours))))
-        (if (equal strategy "ours")
+        (cond
+         (external
+          (let* ((bases (mapcar (lambda (commit) (ngit--c-hex commit))
+                                (ngit-merge-bases repo (ngit-commit head)
+                                                  (mapcar #'ngit-commit remotes))))
+                 (status (ngit-seq-strategy-exec repo external (plist-get options :xopts)
+                                                bases "HEAD" remotes)))
+            (cond
+             ((= status 0)
+              (setq tree (ngit-ct-update repo (ngit-ct-new) (ngit-index-entries repo))))
+             ((= status 1)
+              (setq failed t
+                    conflicts (delete-dups
+                               (mapcar (lambda (entry) (aref entry 0))
+                                       (seq-filter (lambda (entry) (> (aref entry 3) 0))
+                                                   (ngit-index-entries repo))))))
+             (t
+              (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
+              (unless snapshot (ngit-octopus--leave-written repo ours))
+              (ngit--die-with 2 "Merge with strategy %s failed." strategy)))))
+         ((equal strategy "ours")
             (progn
               (when (ngit-diff-tree-index repo ours)
                 (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
                 (ngit--die-with 2 "Merge with strategy ours failed."))
-              (setq tree (ngit-unhex (ngit-hex ours))))
+              (setq tree (ngit-unhex (ngit-hex ours)))))
+         (t
           (let ((result (ngit-octopus-merge repo head remotes
                                             (mapcar (lambda (h) (ngit-refname-text (aref h 0))) heads))))
             (when (= (car result) 2)
@@ -309,7 +334,7 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
             (setq tree (plist-get (cdr result) :tree)
                   conflicts (plist-get (cdr result) :conflicts)
                   failed (= (car result) 1)
-                  description (plist-get (cdr result) :description))))
+                  description (plist-get (cdr result) :description)))))
         (let ((ngit-merge--drop-head (and (nth 1 reduced) (not (eq ff 'no)))))
           (ngit--merge-conclude
            repo head remotes tree conflicts failed

@@ -287,8 +287,8 @@ rebase-cousins."
          (heads (mapcar (lambda (name) (ngit-rebase-merges--resolve repo name t)) names))
          (ids (mapcar #'car heads))
          (commit (and hex (ngit-seq-commit-object repo hex)))
-         (xopts (ngit-seq-read repo "rebase-merge/strategy_opts"))
-         (strategy (and xopts (ngit-seq-read repo "rebase-merge/strategy")))
+         (xopts (plist-get opts :xopts))
+         (strategy (plist-get opts :strategy))
          (text (concat (if hex (substring rest (1+ (string-search " " rest (1+ (string-search " " rest))))) rest))))
     (unless heads (ngit--die-with 1 "error: nothing to merge: '%s'" rest))
     (if (ngit-rebase-onto-root-p repo head)
@@ -305,7 +305,9 @@ rebase-cousins."
                    ((and oneline (not (equal oneline ""))) oneline)
                    (t (concat "Merge " (if (cdr names) "branches" "branch") " '"
                               (string-join names " ") "'"))))
-            (external (or xopts (cdr ids))))
+            (external (or xopts (cdr ids)
+                          (and strategy
+                               (not (member strategy '("ort" "recursive" "ours" "resolve" "subtree")))))))
         (ngit--merge-write repo "MERGE_MSG" message)
         (cond
          ((and commit (not no-ff)
@@ -319,7 +321,7 @@ rebase-cousins."
                           0)))
             (when (= status 0) (ngit-rebase-todo-rewritten repo hex))
             status))
-         ((and (not xopts) (not (cdr ids))
+         ((and (not external) (not (cdr ids))
                (ngit--in-merge-bases repo (ngit-commit (car ids)) (ngit-commit head)))
           (when hex
             (ngit-rebase-todo-rewritten repo hex))
@@ -327,7 +329,7 @@ rebase-cousins."
          (t
           (let ((status
                  (if external
-                     (ngit-rebase-merges--external repo (if commit flag "-c") ids strategy)
+                     (ngit-rebase-merges--external repo (if commit flag "-c") ids strategy xopts)
                    (ngit-rebase-merges--ort repo (if commit flag "-c") (car heads) head opts))))
             ;; git counts the commit as rewritten even when the merge stops.
             (when hex (ngit-rebase-todo-rewritten repo hex))
@@ -391,19 +393,15 @@ rebase-cousins."
               amended)
           status)))))
 
-(defun ngit-rebase-merges--external (repo flag ids strategy)
+(defun ngit-rebase-merges--external (repo flag ids strategy xopts)
   "Merge IDS as `git merge' does, for an octopus or a named STRATEGY."
   (require 'ngit-merge)
-  (let ((xopts (ngit-seq-read repo "rebase-merge/strategy_opts"))
-        (args nil))
-    (setq args (append (list "-s" (if strategy (string-trim strategy) "octopus"))
-                       (and xopts
-                            (mapcan (lambda (x) (list "-X" (string-trim x "\"" "\"")))
-                                    (split-string xopts "[ \n]+" t)))
-                       (list (if (equal flag "-c") "--edit" "--no-edit")
-                             "--no-ff" "--no-log" "--no-stat"
-                             "-F" (ngit--merge-file repo "MERGE_MSG"))
-                       ids))
+  (let ((args (append (list "-s" (or strategy "octopus"))
+                      (mapcan (lambda (option) (list "-X" option)) xopts)
+                      (list (if (equal flag "-c") "--edit" "--no-edit")
+                            "--no-ff" "--no-log" "--no-stat"
+                            "-F" (ngit--merge-file repo "MERGE_MSG"))
+                      ids)))
     (ngit--flush)
     (aset repo 4 nil)
     ;; git runs a new process: what it sets does not outlast it.
