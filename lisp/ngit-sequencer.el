@@ -8,6 +8,7 @@
 ;;; Code:
 
 (defvar ngit-sign--rebase-line nil)
+(defvar ngit-sign--hint-emitted nil)
 
 (declare-function ngit-autostash-finish-file "ngit-autostash" (repo file &optional save))
 (declare-function ngit--stash-refresh "ngit-stash" (repo &optional module-paths saving))
@@ -1167,21 +1168,24 @@ The command names are the long ones unless TYPED is non-nil."
 (defun ngit-rebase-guard-step (repo line todo step)
   "Call STEP for the command LINE; return its status.
 A refusal which left HEAD and the index alone puts the command back:
-TODO is the list as it was before LINE was taken from it."
+TODO is the list as it was before LINE was taken from it.
+A signing failure also puts it back after staging the replayed changes."
   (let* ((head (ngit-resolve-ref repo "HEAD"))
-         (staged (ngit-diff-tree-index repo (ngit-seq-tree repo head))))
+         (staged (ngit-diff-tree-index repo (ngit-seq-tree repo head)))
+         (ngit-sign--hint-emitted nil))
     (condition-case err
         (funcall step)
       (ngit-fatal
        (when (and (boundp 'ngit-sign--config-error) ngit-sign--config-error)
          (signal (car err) (cdr err)))
        (unless (and (equal head (ngit-resolve-ref repo "HEAD"))
-                    (equal staged (ngit-diff-tree-index repo (ngit-seq-tree repo head))))
+                    (or ngit-sign--hint-emitted
+                        (equal staged (ngit-diff-tree-index repo (ngit-seq-tree repo head)))))
          (signal (car err) (cdr err)))
        (ngit--flush)
        (unless (equal (cadr err) "")
          (ngit-native-write-stderr (concat (cadr err) "\n")))
-       (unless (and (boundp 'ngit-sign--hint-emitted) ngit-sign--hint-emitted)
+       (unless ngit-sign--hint-emitted
          (ngit-rebase-reschedule-hint (or (car (ngit-rebase-commands todo t)) line)))
        (when (string-match "\\`[a-z]+ \\(?:-[cC] \\)?\\([0-9a-f]\\{40,\\}\\)" line)
          (ngit--merge-write repo "REBASE_HEAD" (concat (match-string 1 line) "\n")))
