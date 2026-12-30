@@ -377,6 +377,14 @@ def one(seed, case, ngit, keep):
                 args.insert(-1, "--end-of-options")
             elif form == 2 and args[0] == "verify-tag":
                 args[1:2] = ["--format=%(tag)", "--no-for", "-v"]
+            elif form == 3 and command in ("verify-commit", "verify-tag"):
+                overrides = rng.choice([
+                    ["gpg.format"], ["gpg.format=OPENPGP"],
+                    ["gpg.format=invalid", "gpg.format=openpgp"],
+                    ["gpg.minTrustLevel=invalid", "gpg.minTrustLevel=ultimate"],
+                    ["gpg.program=./missing-verifier"],
+                ])
+                args = [part for setting in overrides for part in ("-c", setting)] + args
     elif command in ("ssh-sign", "ssh-default", "x509-sign"):
         args = ["commit-tree", "-S", "-m", message, tree]
     else:

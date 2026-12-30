@@ -363,6 +363,34 @@ TAG_CONFIG_CASES = [
 ]
 
 
+# Global configuration operands apply in order and can be given without a value.
+CONFIG_ARGV_CASES = [
+    (["gpg.format=OPENPGP"], "commit-tree", ["-S", "-m", "format", "$TREE"]),
+    (["gpg.format"], "commit-tree", ["-S", "-m", "format", "$TREE"]),
+    (["gpg.format=invalid", "gpg.format=openpgp"], "verify-commit", ["HEAD"]),
+    (["gpg.minTrustLevel"], "verify-commit", ["HEAD"]),
+    (["gpg.minTrustLevel=ULTIMATE"], "verify-commit", ["HEAD"]),
+    (["gpg.minTrustLevel=invalid", "gpg.minTrustLevel=fully"], "verify-commit", ["HEAD"]),
+    (["user.signingKey"], "commit-tree", ["-S", "-m", "key", "$TREE"]),
+    (["gpg.program"], "commit-tree", ["-S", "-m", "program", "$TREE"]),
+    (["gpg.openpgp.program"], "verify-tag", ["v1"]),
+    (["gpg.x509.program"], "verify-tag", ["v1"]),
+    (["gpg.ssh.program"], "verify-commit", ["HEAD"]),
+    (["gpg.ssh.allowedSignersFile"], "verify-commit", ["HEAD"]),
+    (["gpg.ssh.revocationFile"], "verify-commit", ["HEAD"]),
+    (["gpg.ssh.defaultKeyCommand"], "verify-commit", ["HEAD"]),
+    (["gpg.program=./missing-signer"], "verify-commit", ["HEAD"]),
+    (["gpg.program=./missing-signer"], "verify-commit", ["--raw", "HEAD"]),
+    (["gpg.program=./missing-signer"], "verify-tag", ["--format=%(tag)", "v1"]),
+    (["gpg.program=./missing-signer"], "show", ["--show-signature", "-s", "HEAD"]),
+    (["gpg.program=./missing-signer"], "log", ["--format=%G?|%GG", "-1"]),
+    (["gpg.program=./missing-signer"], "commit-tree", ["-S", "$TREE"]),
+    (["gpg.format=ssh", "gpg.ssh.program=./missing-signer"], "commit-tree", ["-S", "$TREE"]),
+    (["gpg.format=ssh", "user.signingKey=", "gpg.ssh.defaultKeyCommand=./missing-key-command"],
+     "commit-tree", ["-S", "$TREE"]),
+]
+
+
 BARE_CASES = [
     ("commit", ["--allow-empty", "-S", "-m", "bare-commit"]),
     ("tag", ["-s", "-m", "bare-tag", "v2"]),
@@ -536,7 +564,9 @@ printf '%s\\n' '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2
                   (("tag.forceSignAnnotated", str(force).lower()),
                    ("tag.gpgSign", str(default).lower())))
                  for force, default, args in TAG_CONFIG_CASES)
-    for number, (command, template, data, settings) in enumerate(cases, 1):
+    cases = [(*case, ()) for case in cases]
+    cases.extend((command, args, None, (), overrides) for overrides, command, args in CONFIG_ARGV_CASES)
+    for number, (command, template, data, settings, overrides) in enumerate(cases, 1):
         if data == "patch":
             data = patch
         repos = [os.path.join(root, "git-case-%d" % number),
@@ -545,8 +575,10 @@ printf '%s\\n' '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2
             shutil.copytree(base, repo, copy_function=shutil.copy2)
             for key, value in settings:
                 run(["git", "-C", repo, "config", key, value], root, env)
-        args = [x.replace("$TREE", run(["git", "-C", repos[0], "write-tree"], root, env)[1].decode().strip())
-                for x in template]
+        tree = (run(["git", "-C", repos[0], "write-tree"], root, env)[1].decode().strip()
+                if any("$TREE" in item for item in template) else "")
+        args = [item.replace("$TREE", tree) for item in template]
+        invocation = [part for override in overrides for part in ("-c", override)] + [command] + args
         remote_refs = []
         if command == "push":
             remote = os.path.join(root, "remote-%d.git" % number)
@@ -563,12 +595,12 @@ printf '%s\\n' '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2
                 shutil.rmtree(remote)
             expected, actual = results
         else:
-            expected = run(["git", "-C", repos[0], command] + args, root, env, data)
-            actual = run([ngit, "-C", repos[1], command] + args, root, dict(env, NGIT_NO_IMAGE="1"), data)
+            expected = run(["git", "-C", repos[0]] + invocation, root, env, data)
+            actual = run([ngit, "-C", repos[1]] + invocation, root, dict(env, NGIT_NO_IMAGE="1"), data)
         left, right = snapshot(repos[0]), snapshot(repos[1])
         if expected != actual or left != right or (remote_refs and remote_refs[0] != remote_refs[1]):
             failures += 1
-            print("case %d %s %r: git=%r ngit=%r" % (number, command, args, expected, actual))
+            print("case %d %r: git=%r ngit=%r" % (number, invocation, expected, actual))
             if remote_refs and remote_refs[0] != remote_refs[1]:
                 print("  receiver refs differ: git=%r ngit=%r" % tuple(remote_refs))
             for path in sorted(set(left) | set(right)):
