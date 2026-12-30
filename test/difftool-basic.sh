@@ -94,6 +94,29 @@ cmp ngit-builtin.out git-builtin.out || exit 1
 cmp ngit-builtin.err git-builtin.err || exit 1
 test "$ngit_status" -eq "$git_status" || exit 1
 test "$ngit_status" -eq 0 || exit 1
+cat >extcmd-standin <<'EOF'
+#!/bin/sh
+printf '%s' "$#"
+for argument do printf ' <%s>' "${argument##*/}"; done
+printf '\n'
+EOF
+chmod +x extcmd-standin
+"$NGIT" difftool --no-index -y --extcmd "$PWD/extcmd-standin" old.txt new.txt >ngit-extcmd-noindex.out 2>ngit-extcmd-noindex.err
+ngit_status=$?
+"$GIT" difftool --no-index -y --extcmd "$PWD/extcmd-standin" old.txt new.txt >git-extcmd-noindex.out 2>git-extcmd-noindex.err
+git_status=$?
+cmp ngit-extcmd-noindex.out git-extcmd-noindex.out || exit 1
+cmp ngit-extcmd-noindex.err git-extcmd-noindex.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 1 || exit 1
+"$NGIT" difftool -y --extcmd "$PWD/extcmd-standin" >ngit-extcmd-worktree.out 2>ngit-extcmd-worktree.err
+ngit_status=$?
+"$GIT" difftool -y --extcmd "$PWD/extcmd-standin" >git-extcmd-worktree.out 2>git-extcmd-worktree.err
+git_status=$?
+cmp ngit-extcmd-worktree.out git-extcmd-worktree.out || exit 1
+cmp ngit-extcmd-worktree.err git-extcmd-worktree.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 0 || exit 1
 "$GIT" config difftool.probe.cmd 'printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\n"'
 printf one > rev.txt
 "$GIT" add rev.txt

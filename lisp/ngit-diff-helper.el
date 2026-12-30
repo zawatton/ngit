@@ -99,7 +99,8 @@ which is reported as Git's run_command does."
           (ngit-native-write-stderr
            (format "error: cannot run %s: No such file or directory\n" (car argv)))
           (cons nil ""))
-      (let* ((changes (cons (concat "GIT_PREFIX=" (ngit-diff-helper--prefix top)) env))
+      (let* ((changes (seq-remove #'null
+                                  (cons (concat "GIT_PREFIX=" (ngit-diff-helper--prefix top)) env)))
              (names (mapcar (lambda (e) (substring e 0 (1+ (string-search "=" e)))) changes))
              (environment
               (append (seq-remove (lambda (e)
@@ -254,8 +255,10 @@ unmerged path.  With QUIET the output is dropped."
           (setq result
                 (ngit-diff-helper--run
                  repo (car external)
-                 (if direct-output nil
-                   (append (list name) args (and other (list other metainfo))))
+                 (if (eq direct-output 'extcmd)
+                     (list (nth 0 args) (nth 3 args))
+                   (if direct-output nil
+                     (append (list name) args (and other (list other metainfo)))))
                  (list (format "GIT_DIFF_PATH_COUNTER=%d" ngit-diff-helper--counter)
                        (format "GIT_DIFF_PATH_TOTAL=%d" ngit-diff--queue-total)
                        (and direct-output (nth 0 args) (concat "LOCAL=" (nth 0 args)))

@@ -180,7 +180,7 @@ SYMLINKS links the destination to the helper's temporary side when possible."
       (nl-ffi-memory-release owner))
     answer))
 
-(defun ngit-difftool--run-changes (repo changes command trust prompt tool dir-diff symlinks)
+(defun ngit-difftool--run-changes (repo changes command trust prompt tool dir-diff symlinks extcmd)
   "Run COMMAND for CHANGES of REPO, using difftool's prompt and trust flags."
   (require 'ngit-diff-helper)
   (if dir-diff
@@ -200,7 +200,8 @@ SYMLINKS links the destination to the helper's temporary side when possible."
             (ngit--die "fatal: external diff died, stopping at %s"
                        (decode-coding-string (aref change 0) 'utf-8)))
           (when (eq answer 'yes)
-            (princ (ngit-diff-helper-run-change repo (cons command nil) change nil t))))))
+            (princ (ngit-diff-helper-run-change
+                    repo (cons command nil) change nil (if extcmd 'extcmd t)))))))
     0)))
 
 (defun ngit-cmd-difftool (_repo args)
@@ -304,7 +305,7 @@ SYMLINKS links the destination to the helper's temporary side when possible."
                         1)
                   (require 'ngit-diff-helper)
                   (let ((result (ngit-diff-helper--run
-                                 _repo command nil
+                                 _repo command (and extcmd (list (car files) (cadr files)))
                                  (list (concat "LOCAL=" local) (concat "REMOTE=" remote)
                                        "GIT_DIFF_PATH_COUNTER=1" "GIT_DIFF_PATH_TOTAL=1"))))
                     (unless (car result)
@@ -315,7 +316,7 @@ SYMLINKS links the destination to the helper's temporary side when possible."
                     1))))))
           (unless _repo (ngit--die "fatal: not a git repository (or any parent up to mount point /)"))
           (let ((ngit-diff--difftool
-                 (list command trust prompt (or extcmd name) dir-diff symlinks)))
+                 (list command trust prompt (or extcmd name) dir-diff symlinks extcmd)))
             (catch 'ngit-difftool-stop
               (ngit-cmd-diff _repo diff-args))))))))
 
