@@ -513,6 +513,7 @@ when the command fails before committing; return 2."
 
 (autoload 'ngit-seq-strategy-run "ngit-sequencer-strategy")
 (autoload 'ngit-read-tree-resolve-options "ngit-read-tree")
+(autoload 'ngit-read-tree-resolve-output "ngit-read-tree")
 
 (defun ngit-seq-pick (repo hex action opts &optional rebase)
   "Replay HEX through the tree merger; return nonzero on a conflict."
@@ -584,7 +585,10 @@ when the command fails before committing; return 2."
                          (external (ngit-seq-strategy-run repo strategy xopts parent head hex))
                          ((and ngit-merge-resolve-strategy xopts)
                           (setq resolve-options (ngit-read-tree-resolve-options xopts))
-                          (if (eq resolve-options :invalid) 2 0))
+                          (cond ((eq resolve-options :invalid) 2)
+                                ((alist-get 'output resolve-options)
+                                 (ngit-read-tree-resolve-output repo xopts parent head hex))
+                                (t 0)))
                          (t 0))))
       (if (eq status 0)
           (when external
@@ -623,7 +627,8 @@ when the command fails before committing; return 2."
                  ((equal strategy "resolve")
                   (ngit--emit "Trying simple merge.\n")
                   (let ((ngit--out nil) merged messages)
-                    (setq merged (if (alist-get 'dry resolve-options)
+                    (setq merged (if (or (alist-get 'dry resolve-options)
+                                         (alist-get 'output resolve-options))
                                      (ngit-merge-trees repo ours ours ours "HEAD" label)
                                    (funcall merge))
                           messages (nreverse ngit--out))

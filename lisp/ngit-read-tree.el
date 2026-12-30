@@ -419,6 +419,11 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
           (ngit--option-help "read-tree")))))
     (cons (nreverse names) options)))
 
+(defun ngit-read-tree-resolve-arguments (options)
+  "Return the read-tree switches for the resolve strategy's OPTIONS."
+  (append '("-u" "-m" "--aggressive")
+          (mapcar (lambda (option) (concat "--" option)) options)))
+
 (defun ngit-read-tree-resolve-options (options)
   "Parse OPTIONS for resolve's read-tree -u -m, or return :invalid."
   (let (parsed failure)
@@ -426,8 +431,7 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
                    (condition-case err
                        (setq parsed
                              (cdr (ngit-read-tree--options
-                                   (append '("-u" "-m" "--aggressive")
-                                           (mapcar (lambda (option) (concat "--" option)) options)))))
+                                   (ngit-read-tree-resolve-arguments options))))
                      (ngit-fatal (setq failure (cadr err)))))))
       (unless (equal usage "") (ngit-native-write-stderr usage))
       (when (and failure (not (equal failure "")))
@@ -581,10 +585,6 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
              entries)
             writes (seq-remove (lambda (entry) (gethash (aref entry 0) dirs)) writes)))
     (setq entries (vconcat (sort entries #'ngit--entry-less)))
-    (when (and destination (not dry)
-               (or (file-directory-p destination)
-                   (not (file-directory-p (file-name-directory destination)))))
-      (ngit--die "fatal: unable to write new index file"))
     (if (and merge (not index-only))
         (ngit-read-tree--apply repo index entries removed
                                (sort writes #'ngit--entry-less) unmerged update reset
@@ -593,6 +593,10 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
                                (and reset (= count 1)))
       (when errors (ngit--die "%s" (cdr (car (last errors))))))
     (when (and trivial conflicts) (ngit--die "error: Merge requires file-level merging"))
+    (when (and destination (not dry)
+               (or (file-directory-p destination)
+                   (not (file-directory-p (file-name-directory destination)))))
+      (ngit--die "fatal: unable to write new index file"))
     (unless dry
       (let ((root (cond
                    ((or (= count 0)
@@ -614,6 +618,17 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
           (ngit-sparse-mark-index repo sparse)))
       (ngit-hook-run repo "post-index-change" '("1" "0")))
     0))
+
+(defun ngit-read-tree-resolve-output (repo options base head remote)
+  "Run resolve's read-tree step when OPTIONS select an alternate index."
+  (condition-case err
+      (ngit-cmd-read-tree
+       repo (append (ngit-read-tree-resolve-arguments options)
+                    (list (or base ngit-hash-empty-tree) head remote)))
+    (ngit-fatal
+     (unless (equal (cadr err) "")
+       (ngit-native-write-stderr (concat (cadr err) "\n")))
+     2)))
 
 (provide 'ngit-read-tree)
 ;;; ngit-read-tree.el ends here
