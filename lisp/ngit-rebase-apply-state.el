@@ -54,15 +54,15 @@
           (when whitespace (list (concat "--whitespace=" whitespace)))
           (when ignore-space '("--ignore-whitespace"))))
 
-(defun ngit-rebase-apply-state-check (repo hex context whitespace ignore-space)
-  "Check whether the patch for HEX applies directly to the current index."
+(defun ngit-rebase-apply-state-try-patch (repo hex context whitespace ignore-space &optional check)
+  "Apply the patch for HEX to the index and worktree, or only CHECK it."
   (require 'ngit-patch)
   (let ((ngit--out nil)
         (patch (ngit-rebase-apply-state--patch (ngit-rebase-apply-state--mail repo hex))))
     (condition-case nil
         (memq (ngit-cmd-apply
                repo (append (ngit-rebase-apply-state--options context whitespace ignore-space)
-                            '("--check" "--index" "--quiet"))
+                            '("--index" "--quiet") (when check '("--check")))
                patch)
               '(nil 0))
       (ngit-fatal nil))))

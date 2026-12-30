@@ -111,26 +111,30 @@ def compare_apply_controls(root, ngit, env, rng, action):
         with open(os.path.join(path, name), "w", encoding="utf-8") as f:
             f.write(text + "\n")
 
+    setup_env = dict(env, GIT_AUTHOR_DATE="1600000000 +0330") if action == "context" else env
+
     def setup(*args):
-        result = git(list(args), source, env)
+        result = git(list(args), source, setup_env)
         assert result[0] == 0, (args, result)
 
     path = rng.choice(["tracked", "été name"])
     base, topic, upstream, resolution = rng.sample(range(1000), 4)
     setup("init", "-q", "-b", "main")
-    write(source, path, str(base))
+    context = action == "context"
+    write(source, path, "%d\n2\n3\n4\n5" % base if context else str(base))
     write(source, "local", "clean")
     setup("add", "-A")
     setup("commit", "-qm", "base")
     setup("switch", "-qc", "topic")
-    write(source, path, str(topic))
+    write(source, path, "%d\n%d\n3\n4\n5" % (base, topic) if context else str(topic))
     setup("commit", "-qam", "topic", "-m", "topic message body")
-    setup("commit", "--allow-empty", "-qm", "empty", "-m", "empty message body")
+    if not context:
+        setup("commit", "--allow-empty", "-qm", "empty", "-m", "empty message body")
     write(source, "third", str(rng.randrange(1000)))
     setup("add", "third")
     setup("commit", "-qm", "third")
     setup("switch", "-q", "main")
-    write(source, path, str(upstream))
+    write(source, path, "%d\n2\n3\n4\n5" % upstream if context else str(upstream))
     setup("commit", "-qam", "upstream")
     setup("switch", "-q", "topic")
     write(source, "local", "dirty")
@@ -154,9 +158,12 @@ def compare_apply_controls(root, ngit, env, rng, action):
                 print("git=%r ngit=%r" % (outcomes[0][0], outcomes[1][0]), file=sys.stderr)
         return bool(differences)
 
-    failed = compare(["rebase", "--apply", "--autostash", "main"])
+    options = ["-C0", "--committer-date-is-author-date"] if context else []
+    failed = compare(["rebase", "--apply", "--autostash", *options, "main"])
     failed |= compare(["status", "--long"])
     failed |= compare(["rebase", "--show-current-patch"])
+    if context:
+        return failed
     if action == "continue":
         for _, repo in repos:
             write(repo, path, str(resolution))
@@ -213,7 +220,8 @@ def main():
                        GIT_AUTHOR_DATE="1700000000 +0000",
                        GIT_COMMITTER_DATE="1700000000 +0000")
             if cases % 32 == 31:
-                action = ("continue", "skip", "abort", "quit")[cases // 32 % 4]
+                actions = ("continue", "skip", "abort", "quit", "context")
+                action = actions[cases // 32 % len(actions)]
                 failed = compare_apply_controls(root, ngit, env, rng, action)
                 if failed:
                     differences += 1

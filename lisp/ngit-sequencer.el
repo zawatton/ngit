@@ -339,12 +339,12 @@ COMMITTER is nil unless it takes the author's date."
         (same (ngit-rebase-value repo "cdate_is_adate"))
         (date "[0-9]+ [-+][0-9]+\\'"))
     (when (or now same)
-      (when (and now (not ngit-rebase-apply-backend))
+      (when now
         (setq author (replace-regexp-in-string
                       date (concat (format-time-string "%s") " " (format-time-string "%z"))
                       author t t)))
       (cons author
-            (and same (not ngit-rebase-apply-backend)
+            (and same
                  (string-match date author)
                  (let ((when-text (match-string 0 author)))
                    (replace-regexp-in-string date when-text
@@ -367,7 +367,8 @@ COMMITTER is nil unless it takes the author's date."
          (checked (make-hash-table :test 'eql))
          (author (if (equal action "revert") (ngit-ident repo "AUTHOR")
                    (ngit--c-author (ngit-seq-commit-object repo hex))))
-         (dates (and rebase (ngit-rebase-dates repo author)))
+         (dates (and rebase (or (not ngit-rebase-apply-backend) ngit-rebase-apply-explicit-dates)
+                     (ngit-rebase-dates repo author)))
          (author (if dates (car dates) author))
          (index-file (ngit-index-file repo))
          (message-file (ngit--merge-file repo "COMMIT_EDITMSG"))
@@ -540,12 +541,10 @@ when the command fails before committing; return 2."
          (ngit-merge-suppress-auto-merging (and rebase ngit-rebase-apply-backend))
          (ngit-merge-apply-backend (and rebase ngit-rebase-apply-backend))
          (ngit-merge-resolve-strategy (equal (plist-get opts :strategy) "resolve"))
+         (try-patch (and rebase ngit-rebase-apply-backend
+                         (or ngit-rebase-apply-context ngit-rebase-apply-ignore-space
+                             ngit-rebase-whitespace)))
          (result nil) (apply-fallback nil))
-    (when (and rebase
-               (member (or ngit-rebase-whitespace
-                           (ngit-config-get repo "apply.whitespace"))
-                       '("fix" "strip")))
-      (setq next (ngit-rebase-whitespace-fix-tree repo base next)))
     (when (and rebase ngit-rebase-apply-backend)
       (when (and (member (or ngit-rebase-whitespace
                              (ngit-config-get repo "apply.whitespace") "nowarn")
@@ -567,6 +566,21 @@ when the command fails before committing; return 2."
            "hint: commit your changes or stash them to proceed.\n"
          "")
        action))
+    (when (and try-patch
+               (progn
+                 (require 'ngit-rebase-apply-state)
+                 (ngit-rebase-apply-state-try-patch
+                  repo hex ngit-rebase-apply-context ngit-rebase-whitespace
+                  ngit-rebase-apply-ignore-space)))
+      (throw 'ngit-seq-pick-result
+             (ngit-seq-commit repo hex action
+                              (if cleanup (ngit-seq-cleanup cleanup message) message)
+                              t t)))
+    (when (and rebase ngit-rebase-apply-backend
+               (member (or ngit-rebase-whitespace
+                           (ngit-config-get repo "apply.whitespace"))
+                       '("fix" "strip")))
+      (setq next (ngit-rebase-whitespace-fix-tree repo base next)))
     (when (and rebase (plist-get opts :squash) (ngit-rebase-onto-root-p repo head))
       (ngit--die-with 128 "error: cannot fixup root commit"))
     (when (and (cdr parents) (= mainline 0))
@@ -626,7 +640,8 @@ when the command fails before committing; return 2."
       (setq apply-fallback
             (ngit-rebase-apply-fallback-message
              repo hex base ours next
-             (or (plist-get result :conflicted) (plist-get result :conflicts))))
+             (or (plist-get result :conflicted) (plist-get result :conflicts))
+             try-patch))
       (unless (member (or ngit-rebase-whitespace
                           (ngit-config-get repo "apply.whitespace") "nowarn")
                       '("error" "error-all"))
@@ -1355,10 +1370,13 @@ TODO is the list as it was before LINE was taken from it."
 (defvar ngit-rebase-apply-ignore-space nil
   "Non-nil when the apply backend ignores whitespace in patch context.")
 
+(defvar ngit-rebase-apply-explicit-dates nil
+  "Non-nil for the date options of a rebase started with --apply.")
+
 (defvar ngit-rebase-keep-base nil
   "Non-nil while a rebase selected `--keep-base'.")
 
-(defun ngit-rebase-apply-fallback-message (repo hex base ours next conflicted)
+(defun ngit-rebase-apply-fallback-message (repo hex base ours next conflicted attempted)
   "Report apply's three-way fallback for paths changed on both sides."
   (let ((ours-changes (ngit-diff-trees repo ours base)) overlap
         (applied (ngit-diff-trees repo ours next)))
@@ -1369,12 +1387,12 @@ TODO is the list as it was before LINE was taken from it."
                         (or conflicted (not (eq (aref applied-change 1) ?M))))))
         (push change overlap)))
     (when (and overlap
-               (or conflicted
+               (or conflicted attempted
                    (progn
                      (require 'ngit-rebase-apply-state)
-                     (not (ngit-rebase-apply-state-check
+                     (not (ngit-rebase-apply-state-try-patch
                            repo hex ngit-rebase-apply-context ngit-rebase-whitespace
-                           ngit-rebase-apply-ignore-space)))))
+                           ngit-rebase-apply-ignore-space t)))))
       (ngit--emit "Using index info to reconstruct a base tree...\n")
       (setq overlap (nreverse overlap))
       (dolist (change overlap)
@@ -2497,6 +2515,7 @@ TODO is the list as it was before LINE was taken from it."
                 (ngit-rebase-whitespace whitespace)
                 (ngit-rebase-apply-context apply-context)
                 (ngit-rebase-apply-ignore-space ignore-space)
+                (ngit-rebase-apply-explicit-dates apply-requested)
                 (ngit-rebase-keep-base keep-base))
             (when (and apply-backend
                        (or todo-lines (equal whitespace "fix")))
