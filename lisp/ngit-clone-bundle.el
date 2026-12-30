@@ -88,41 +88,138 @@ unborn HEAD on the default branch which git assumes."
         t)
     (error nil)))
 
-(defun ngit-clone-bundle--bootstrap-file (repo path)
+(defun ngit-clone-bundle--bootstrap-file (repo path &optional header)
   "Import PATH and record the bundle's branch tips in REPO."
-  (let ((header (ngit-bundle-header path t)))
+  (let ((header (or header (ngit-bundle-header path t))))
     (when (and header (equal (ngit-bundle-algorithm header) ngit-hash-name)
                (ngit-bundle-check-prerequisites repo header t)
                (ngit-bundle-install repo path header))
       (dolist (ref (ngit-bundle-refs header))
         (when (string-prefix-p "refs/heads/" (car ref))
-          (let ((name (concat "refs/bundles/" (substring (car ref) 11))))
+          (let* ((name (concat "refs/bundles/" (substring (car ref) 11)))
+                 (oid (cadr ref))
+                 (old (ngit-resolve-ref repo name)))
             (ngit-tr--safe-ref name)
-            (ngit--write-ref repo name (cadr ref) nil "fetch bundle"))))
+            (unless (or (equal oid old) (and old (ngit-tr--ff-p repo oid old)))
+              (ngit--write-ref repo name oid old "fetch bundle")))))
       t)))
+
+(defun ngit-clone-bundle--path (uri)
+  "Resolve local bundle URI against the command's working directory."
+  (cond ((string-prefix-p "file://" uri) (cadr (ngit-transport--parse-url uri)))
+        ((not (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*://" uri))
+         (expand-file-name uri (or ngit--invocation-directory default-directory)))))
+
+(defun ngit-clone-bundle--open-uri (repo uri)
+  "Return the readable bundle path and whether it needs removal."
+  (if (or (string-prefix-p "http://" uri) (string-prefix-p "https://" uri))
+      (let ((path (make-temp-file "ngit-bundle-uri-")) ready)
+        (unwind-protect
+            (when (setq ready (ngit-clone-bundle--download repo uri path))
+              (cons path t))
+          (unless ready (ngit-delete-file path))))
+    (let ((path (ngit-clone-bundle--path uri)))
+      (when (and path (file-regular-p path) (file-readable-p path)) (cons path nil)))))
+
+(defun ngit-clone-bundle--close-uri (resource)
+  (when (cdr resource)
+    (ngit-native-close (car resource))
+    (ngit-delete-file (car resource))))
+
+(declare-function ngit-http--redirect "ngit-transport-http" (url location))
+
+(defun ngit-clone-bundle--relative-uri (base uri)
+  "Resolve a bundle-list URI relative to BASE."
+  (cond
+   ((string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*://" uri) uri)
+   ((or (string-prefix-p "http://" base) (string-prefix-p "https://" base))
+    (require 'ngit-transport-http)
+    (ngit-http--redirect base uri))
+   (t (expand-file-name uri (file-name-directory (ngit-clone-bundle--path base))))))
+
+(defun ngit-clone-bundle--open-child (repo base uri)
+  "Open a bundle-list entry without granting a remote list local file access."
+  (let ((resolved (ngit-clone-bundle--relative-uri base uri)))
+    (if (and (or (string-prefix-p "http://" base) (string-prefix-p "https://" base))
+             (ngit-clone-bundle--path resolved))
+        (let ((process-environment (copy-sequence process-environment)))
+          (setenv "GIT_PROTOCOL_FROM_USER" "0")
+          (condition-case nil
+              (progn
+                (ngit-transport-check-allowed repo "file")
+                (ngit-clone-bundle--open-uri repo resolved))
+            (ngit-fatal nil)))
+      (ngit-clone-bundle--open-uri repo resolved))))
+
+(defun ngit-clone-bundle--bootstrap-list (repo uri path)
+  "Import the bundles listed in PATH and resolve their URIs against URI."
+  (let* ((config (condition-case nil (ngit--config-parse (ngit--read-file path)) (error nil)))
+         (mode (cdr (assoc "bundle.mode" config)))
+         (token (equal (cdr (assoc "bundle.heuristic" config)) "creationToken"))
+         entries)
+    (when (and (equal (cdr (assoc "bundle.version" config)) "1") (member mode '("all" "any")))
+      (dolist (entry config)
+        (let ((key (car entry)))
+          (when (and (string-prefix-p "bundle." key) (string-suffix-p ".uri" key) (stringp (cdr entry)))
+            (let* ((prefix (substring key 0 -4))
+                   (creation (cdr (assoc (concat prefix ".creationtoken") config))))
+              (push (cons (if (stringp creation) (string-to-number creation) 0) (cdr entry))
+                    entries)))))
+      (setq entries (nreverse entries))
+      (when token (setq entries (sort entries (lambda (left right) (< (car left) (car right))))))
+      (if (equal mode "any")
+          (seq-some (lambda (entry)
+                      (let ((resource (ngit-clone-bundle--open-child repo uri (cdr entry))))
+                        (when resource
+                          (unwind-protect
+                              (ngit-clone-bundle--bootstrap-file repo (car resource))
+                            (ngit-clone-bundle--close-uri resource)))))
+                    entries)
+        (let (resources pending complete)
+          (setq complete (and entries t))
+          (unwind-protect
+              (progn
+                (dolist (entry entries)
+                  (let ((resource (ngit-clone-bundle--open-child repo uri (cdr entry))))
+                    (if (not resource) (setq complete nil)
+                      (push resource resources)
+                      (let ((header (ngit-bundle-header (car resource) t)))
+                        (if header (push (cons resource header) pending)
+                          (setq complete nil))))))
+                (setq pending (nreverse pending))
+                (let ((advanced t))
+                  (while (and pending advanced)
+                    (setq advanced nil
+                          pending
+                          (seq-remove
+                           (lambda (entry)
+                             (when (ngit-clone-bundle--bootstrap-file
+                                    repo (caar entry) (cdr entry))
+                               (setq advanced t)))
+                           pending))))
+                (when (and complete (null pending))
+                  (when token
+                    (ngit-config-set-batch
+                     repo (list (cons "fetch.bundlecreationtoken"
+                                      (number-to-string (caar (last entries))))
+                                (cons "fetch.bundleuri" uri))))
+                  t))
+            (dolist (resource resources) (ngit-clone-bundle--close-uri resource))))))))
 
 (defun ngit-clone-bundle-bootstrap (repo uri)
   "Import the objects and hidden branch tips from bundle URI into REPO."
-  (let (temporary)
+  (let ((resource (ngit-clone-bundle--open-uri repo uri)))
     (unwind-protect
-        (let ((path
-               (cond
-                ((or (string-prefix-p "http://" uri) (string-prefix-p "https://" uri))
-                 (setq temporary (make-temp-file "ngit-bundle-uri-"))
-                 (when (ngit-clone-bundle--download repo uri temporary) temporary))
-                ((string-prefix-p "file://" uri)
-                 (cadr (ngit-transport--parse-url uri)))
-                ((not (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*://" uri))
-                 (expand-file-name uri (or ngit--invocation-directory default-directory))))))
-          (let ((readable (and path (file-regular-p path) (file-readable-p path))))
-            (unless readable
-              (ngit-native-write-stderr (format "warning: failed to download bundle from URI '%s'\n" uri)))
-            (unless (and readable (ngit-clone-bundle--bootstrap-file repo path))
-              (ngit-native-write-stderr
-               (format "warning: failed to fetch objects from bundle URI '%s'\n" uri)))))
-      (when temporary
-        (ngit-native-close temporary)
-        (ngit-delete-file temporary)))))
+        (progn
+          (unless resource
+            (ngit-native-write-stderr (format "warning: failed to download bundle from URI '%s'\n" uri)))
+          (unless (and resource
+                       (let* ((path (car resource)) (header (ngit-bundle-header path t)))
+                         (if header (ngit-clone-bundle--bootstrap-file repo path header)
+                           (ngit-clone-bundle--bootstrap-list repo uri path))))
+            (ngit-native-write-stderr
+             (format "warning: failed to fetch objects from bundle URI '%s'\n" uri))))
+      (when resource (ngit-clone-bundle--close-uri resource)))))
 
 (provide 'ngit-clone-bundle)
 ;;; ngit-clone-bundle.el ends here
