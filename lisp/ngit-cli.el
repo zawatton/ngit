@@ -362,8 +362,9 @@ BIN's shares at most three digits and is skipped without counting."
       (clrhash ngit--abbrev-cache)
       (setq ngit--abbrev-cache-context (cons repo len)))
     (or (and default (gethash hex ngit--abbrev-cache))
-        (let* ((abbrev (if (or (>= len ngit-hash-hex) (null repo))
-                           (substring hex 0 (min ngit-hash-hex len))
+        (let* ((abbrev (if (or (>= len ngit-hash-hex) (null repo)
+                              (>= len (length hex)))
+                           hex
                          (substring hex 0 (min ngit-hash-hex (ngit--abbrev-len repo (ngit-unhex hex) len))))))
           (when default (puthash hex abbrev ngit--abbrev-cache))
           abbrev))))
