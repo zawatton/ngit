@@ -355,6 +355,30 @@ def rejected_push_pack_case(root, branch, tag, rng, ngit, git, home):
             "push-rejected-pack")
 
 
+def fetch_refmap_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    url = "file://" + os.path.join(root, "repo.git")
+    version = rng.choice(["0", "1", "2"])
+    value = rng.choice(["", "HEAD", branch, "refs/heads/" + branch,
+                        "HEAD:refs/heads/saved", "none:refs/heads/other"])
+    source = rng.choice(["HEAD", "+HEAD", branch, "refs/heads/" + branch,
+                         branch + ":refs/heads/saved"])
+    args = ["-c", "protocol.version=" + version, "fetch", "--no-tags"]
+    if rng.choice([False, True]):
+        args.append("--porcelain")
+    args.extend(["--refmap=" + value, "origin", source])
+    states = []
+    for executable, folder in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        path = os.path.join(root, folder)
+        run([git, "remote", "add", "origin", url], env, cwd=path).check_returncode()
+        result = run([executable, *args], env, cwd=path)
+        states.append(((result.returncode, result.stdout, result.stderr), directory_snapshot(path)))
+    expected, actual = states
+    return (expected == actual, f"fetch refmap arguments={args!r} "
+            f"Git={expected[0]!r} ngit={actual[0]!r} files_equal={expected[1] == actual[1]}",
+            "fetch-refmap")
+
+
 def fetch_exclusion_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     version = rng.choice(["0", "1", "2"])
@@ -905,6 +929,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 89 == 0:
+            return fetch_refmap_case(root, branch, rng, ngit, git, home)
         if seed % 83 == 0:
             return fetch_exclusion_case(root, branch, rng, ngit, git, home)
         if seed % 79 == 0:

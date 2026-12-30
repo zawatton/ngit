@@ -250,9 +250,12 @@ def main():
     try:
         home = root / "home"
         home.mkdir()
+        templates = root / "templates"
+        templates.mkdir()
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         env.update(HOME=str(home), LC_ALL="C", TZ="UTC", GIT_CONFIG_NOSYSTEM="1",
                    GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null",
+                   GIT_TEMPLATE_DIR=str(templates),
                    GIT_AUTHOR_NAME="Wire Test", GIT_AUTHOR_EMAIL="wire@example.invalid",
                    GIT_COMMITTER_NAME="Wire Test", GIT_COMMITTER_EMAIL="wire@example.invalid",
                    GIT_AUTHOR_DATE="1700000000 +0000", GIT_COMMITTER_DATE="1700000000 +0000")
