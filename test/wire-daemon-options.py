@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import random
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -82,6 +83,48 @@ def inetd_query(exe, git, env, options, directory):
     template = " ".join(arg.replace("%", "%%").replace(" ", "% ") for arg in command)
     return result([git, "-c", "protocol.ext.allow=always", "ls-remote",
                    f"ext::{template} %G/{directory}"], env, b"")
+
+
+def log_stderr(value):
+    return re.sub(rb"\[\d+\]", b"[PID]", value)
+
+
+def verbose_result(exe, git, env, directory, malformed=False):
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    args = [exe, "daemon", "--listen=127.0.0.1", f"--port={port}",
+            "--base-path=base", "--export-all", "--verbose"]
+    with subprocess.Popen(args, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, bufsize=0) as daemon:
+        log = b""
+        try:
+            if not select.select([daemon.stderr], [], [], 5)[0]:
+                raise TimeoutError("daemon did not report readiness")
+            log = daemon.stderr.readline()
+            if malformed:
+                with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+                    client.sendall(b"NOPE")
+                    response = client.recv(1)
+            else:
+                response = result([git, "ls-remote", f"git://127.0.0.1:{port}/{directory}"],
+                                  env, b"")
+            while b"Disconnected" not in log:
+                if not select.select([daemon.stderr], [], [], 4)[0]:
+                    raise TimeoutError("daemon did not report disconnection")
+                line = daemon.stderr.readline()
+                if not line:
+                    break
+                log += line
+        finally:
+            if daemon.poll() is None:
+                daemon.terminate()
+            stdout, stderr = daemon.communicate(timeout=5)
+    log = re.sub(rb"127\.0\.0\.1:\d+", b"127.0.0.1:PORT", log_stderr(log + stderr))
+    if not malformed:
+        code, out, err = response
+        response = code, out, err.replace(str(port).encode(), b"PORT")
+    return daemon.returncode, stdout, log, response
 
 
 def pid_file_result(exe, env, form):
@@ -357,12 +400,46 @@ def main():
     for form in pid_forms:
         compare(f"pid-file-{form}", [pid_file_result(exe, env, form) for exe in (git, ngit)])
 
+    packets = [
+        b"", b"f", b"NOPE", b"0000", b"0001", b"0002", b"0003", b"0004",
+        b"ffff", b"000bhi", b"0006hi", b"000cgit-foo\0",
+    ]
+    for body in (b"git-upload-pack /repo.git\0bad=x\0",
+                 b"git-upload-pack /repo.git\0host=localhost\0bad=x\0"):
+        packets.append(f"{len(body) + 4:04x}".encode() + body)
+
+    def compare_packet(name, data, destination):
+        options = ["--verbose", f"--log-destination={destination}"]
+        values = []
+        for exe in (git, ngit):
+            code, stdout, stderr = result([exe, "daemon", "--inetd", *options], env, data)
+            values.append((code, stdout, log_stderr(stderr)))
+        compare(name, values)
+
+    for destination in destinations:
+        for i, data in enumerate(packets):
+            compare_packet(f"packet-{i}-{destination}", data, destination)
+
+    verbose_cases = (("repo.git", False), ("nothing", False), ("", True))
+    for directory, malformed in verbose_cases:
+        compare(f"verbose-{directory}-malformed={malformed}",
+                [verbose_result(exe, git, env, directory, malformed) for exe in (git, ngit)])
+
     for seed in range(args.seed, args.seed + args.count):
         rng = random.Random(seed)
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        scenario = rng.randrange(9)
+        scenario = rng.randrange(11)
+        if scenario == 10:
+            directory, malformed = rng.choice(verbose_cases)
+            compare(f"seed={seed} case=verbose-{directory}-malformed={malformed}",
+                    [verbose_result(exe, git, env, directory, malformed) for exe in (git, ngit)])
+            continue
+        if scenario == 9:
+            compare_packet(f"seed={seed} case=daemon-packet",
+                           rng.choice(packets), rng.choice(destinations))
+            continue
         if scenario == 8:
             form = rng.choice(pid_forms)
             compare(f"seed={seed} case=pid-file-{form}",
@@ -404,6 +481,7 @@ def main():
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
     hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts) + len(limits) + len(inetd_cases) + 2 * len(destinations) + len(pid_forms)
+    hand_count += len(packets) * len(destinations) + len(verbose_cases)
     print(f"wire-daemon-options: {hand_count} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
