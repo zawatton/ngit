@@ -150,7 +150,7 @@
 (defun ngit-rebase-todo-complain (text)
   (unless ngit-rebase-todo-mute (ngit-native-write-stderr text)))
 
-(defun ngit-rebase-todo-read (repo text done)
+(defun ngit-rebase-todo-read (repo text done &optional reload)
   "Parse the edited todo TEXT; DONE says whether a pick already happened.
 Return (LINES . BAD), BAD non-nil after the errors have been reported."
   (let* ((comment (ngit-editor-comment repo))
@@ -176,7 +176,8 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
                                     (mapconcat (lambda (l) (concat l "\n"))
                                                (cons rest (nthcdr number all)) "")))))
              ((equal rest "")
-              (setq error (if (string-match-p "\\`l[ \t]+\\'" raw)
+              (setq error (if (and reload
+                                   (string-match-p "\\`\\(?:label\\|l\\)[ \t]+\\'" raw))
                               "error: '' is not a valid label\n"
                             (format "error: missing arguments for %s\n" command))))
              ((member command '("exec" "update-ref" "reset"))
@@ -221,7 +222,8 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
               (setq bad t)
               (ngit-rebase-todo-complain
                (concat error (format "error: invalid line %d: %s\n" number
-                                     (replace-regexp-in-string "[ \t]+$" "" raw)))))))))
+                                     (if reload raw
+                                       (replace-regexp-in-string "[ \t]+$" "" raw))))))))))
     (cons (nreverse lines) bad)))
 
 (defconst ngit-rebase-todo-fix
@@ -343,7 +345,7 @@ and signal the exit."
          (read (ngit-rebase-todo-read
                 repo (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") "")
                 ;; As git: the done file existing allows a fixup.
-                (ngit-seq-read repo "rebase-merge/done"))))
+                (ngit-seq-read repo "rebase-merge/done") t)))
     (when (cdr read)
       (ngit--die-with 1 "error: please fix this using 'git rebase --edit-todo'."))
     ;; git counts comment lines, so only an empty file has nothing to parse.
@@ -545,6 +547,8 @@ and signal the exit."
       (setq text (concat comment (format " This is a combination of %d commits.\n" n)
                          (substring text (1+ (string-search "\n" text))))))
      (ngit-rebase-write repo "message-squash" text)
+     (when (and (equal command "fixup") (equal flag "-c"))
+       (ngit--merge-write repo "SQUASH_MSG" text))
      (when (or (equal command "squash") (equal flag "-c")
                (seq-some (lambda (l) (string-prefix-p "squash " l)) chain))
        (ngit-seq-remove repo "rebase-merge/message-fixup"))

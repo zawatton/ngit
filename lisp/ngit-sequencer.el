@@ -1920,7 +1920,13 @@ TODO is the list as it was before LINE was taken from it."
             (ngit--switch-write-head repo nil base old (concat (ngit-rebase-action) " (start): checkout " onto-name) old))
           (setq started t)
           (ngit-hook-run repo "post-checkout" (list old base "1"))
-          (ngit-rebase-run repo (ngit-rebase-commands (ngit-rebase-lines todo-lines) t) force)))
+          (let ((status (ngit-rebase-run
+                         repo (ngit-rebase-commands (ngit-rebase-lines todo-lines) t) force)))
+            (when (and (equal status 0) interactive (or strategy xopts)
+                       (equal old (ngit-resolve-ref repo "HEAD")))
+              (unless quiet (ngit--emit "Already up to date.\n"))
+              (ngit-seq-remove repo "MERGE_MSG"))
+            status)))
               (ngit-fatal
                (unless (and stashed (not started) (not ngit-rebase-todo-kept))
                  (signal (car err) (cdr err)))

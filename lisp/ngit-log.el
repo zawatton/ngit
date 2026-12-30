@@ -41,6 +41,9 @@
 (require 'ngit-cli)
 (require 'ngit-xdiff)
 
+(autoload 'ngit-patch--bytes "ngit-patch-common")
+(autoload 'ngit-patch--non-ascii-p "ngit-format-patch")
+
 (declare-function ngit-submodule-filter "ngit-changes" (repo changes fallback))
 
 ;;;; Commit objects
@@ -1924,6 +1927,7 @@ one pass over the whole message."
   "Format commit C as Git's email or mboxrd pretty output.
 MBOXRD selects pp_remainder's From-line quoting; REV-LIST omits log-tree's
 mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
+  (require 'ngit-format-patch)
   ;; log-tree.c:log_write_email_headers owns the envelope.  pretty.c's
   ;; pp_user_info, pp_email_subject and pp_remainder format its payload.
   (let* ((author (ngit--split-ident (ngit--c-author c)))
