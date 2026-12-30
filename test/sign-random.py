@@ -70,7 +70,7 @@ def one(seed, case, ngit, keep):
                 " '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2\n")
     os.chmod(signer, 0o755)
     repos = [os.path.join(top, n) for n in ("git", "ngit")]
-    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "ref-sign", "ssh-sign", "ssh-verify", "ssh-default", "x509-sign", "x509-verify"])
+    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-tag", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "ref-sign", "ssh-sign", "ssh-verify", "ssh-default", "x509-sign", "x509-verify"])
     ssh_mode = command in ("ssh-sign", "ssh-verify")
     ssh_default_mode = command == "ssh-default"
     x509_mode = command in ("x509-sign", "x509-verify")
@@ -157,6 +157,17 @@ def one(seed, case, ngit, keep):
                 run(["git", "-C", repo, "update-ref", "refs/heads/" + name, topic], top, env)
             run(["git", "-C", repo, "symbolic-ref", "HEAD", "refs/heads/master"], top, env)
         args = ["merge"] + ([merge_option] if merge_option else []) + names
+    elif command == "merge-tag":
+        for repo in repos:
+            env["SIGN_FAIL"] = "0"
+            empty_tree = run(["git", "-C", repo, "write-tree"], top, env)[1].strip().decode()
+            base = run(["git", "-C", repo, "commit-tree", empty_tree, "-m", "base"], top, env)[1].strip().decode()
+            topic = run(["git", "-C", repo, "commit-tree", empty_tree, "-p", base, "-m", "topic"], top, env)[1].strip().decode()
+            main = run(["git", "-C", repo, "commit-tree", empty_tree, "-p", base, "-m", "main"], top, env)[1].strip().decode()
+            run(["git", "-C", repo, "tag", "-s", "-m", "release", "release", topic], top, env)
+            run(["git", "-C", repo, "update-ref", "refs/heads/master", main], top, env)
+            run(["git", "-C", repo, "symbolic-ref", "HEAD", "refs/heads/master"], top, env)
+        args = ["merge", "--no-edit", "release"]
     elif command == "merge-sign":
         merge_option = rng.choice(["-S", "-STESTKEY", "--gpg-sign", "--gpg-sign=TESTKEY", "--no-gpg-sign", None])
         for repo in repos:
