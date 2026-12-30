@@ -201,9 +201,12 @@ networking disabled and image pulls disabled.
   and automatic subtree alignment. Rebase's recreated merges apply the
   selected =ours=, =resolve=, or =subtree= strategy. Subtree uses recursive
   conflict labels and accepts its tree-merge options. Resolve validates
-  its options with =read-tree= and keeps the primary index when an
+  its options with =read-tree=. The primary index is preserved when an
   alternate output is selected. A failed output rename can leave
-  worktree updates. The sequencer loads =lisp/ngit-sequencer-strategy.el= to
+  worktree updates. =-Xdebug-unpack= loads =lisp/ngit-read-tree-debug.el=
+  to trace traversal without applying the merge. A stopped synthetic merge
+  saves its author. Continuing with an unchanged index creates no commit.
+  The sequencer loads =lisp/ngit-sequencer-strategy.el= to
   dispatch installed =git-merge-NAME= executables directly, including when it
   recreates a merge. GPG signatures remain unsupported. Rebase's apply
   backend uses =lisp/ngit-patch-am.el= and
