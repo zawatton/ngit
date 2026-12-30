@@ -143,6 +143,21 @@ def compare(ngit, template, root, seed, case, rng):
     home = os.path.join(root, "home-%d" % case)
     os.mkdir(home)
     env = dict(ENV, HOME=home)
+    if rng.random() < 0.025:
+        topic = rng.choice(["orphan", "topic/orphan"])
+        for repo in (gitrepo, ngitrepo):
+            git(repo, "switch", "-q", "--orphan", topic)
+            with open(os.path.join(repo, "orphan-file"), "wb") as f:
+                f.write(b"unrelated history\n")
+            git(repo, "add", "orphan-file")
+            git(repo, "commit", "-qm", "unrelated ancestor")
+            git(repo, "switch", "-q", "main")
+            git(repo, "config", "merge.ff", "true")
+        args = ["merge", "-s", "octopus", "-s", "ours", "--allow-unrelated-histories",
+                "side", topic]
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("octopus fallback", args, expected, actual, gitrepo, ngitrepo)
     if rng.random() < 0.035:
         bases = rng.choice([["HEAD^", "HEAD"], ["HEAD", "side"],
                             ["side", "HEAD"], ["HEAD^", "HEAD^"]])
