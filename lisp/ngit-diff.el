@@ -772,6 +772,9 @@ numbers of the blank lines git flags at the end of the new file
          (script (list (vector 0 0 (length recs1) (length recs2) nil))))
     (ngit-xdiff--emit recs1 recs2 script 0)))
 
+(defvar ngit-diff--remerge-messages nil
+  "Conflict diagnostics keyed by path for a remerge diff.")
+
 (defun ngit--emit-patch-part (repo path-a path-b old-mode old-bin old-data new-mode new-bin
                                   new-data dirty rename ctx &optional reverse rewrite-score)
   "Emit one file pair; a nil BIN means that side is absent."
@@ -861,6 +864,9 @@ numbers of the blank lines git flags at the end of the new file
                                   (and conversion-a (ngit--binary-p repo path-a raw-old))
                                   (and conversion-b (ngit--binary-p repo path-b raw-new))))))
          (header (list (concat "diff --git " a-name " " b-name "\n"))))
+    (dolist (message (cdr (assoc path-a ngit-diff--remerge-messages)))
+      (when (string-prefix-p "CONFLICT " message)
+        (push (concat "remerge " message "\n") header)))
     (cond ((null old-bin)
            (push (concat "new file mode " (ngit--octal6 new-mode) "\n") header))
           ((not (or new-bin new-data))
