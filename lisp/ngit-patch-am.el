@@ -21,7 +21,6 @@
 (defvar ngit-merge-no-directory-renames)
 (defvar ngit-merge-recursive-order)
 (defvar ngit-merge-verbosity)
-(defvar ngit-merge-rename-selection)
 (defvar ngit-merge-skip-conflict-tree)
 
 ;;;; Session state
@@ -458,7 +457,6 @@ QUIET drops what it has to say."
                                     "\nfound 1 common ancestor:\nvirtual " (ngit-hex base) "\n")))))
                (ngit-merge-ancestor-label "constructed merge base")
                (ngit-merge-recursive-order t)
-               (ngit-merge-rename-selection t)
                (ngit-merge-skip-conflict-tree t)
                (ngit-merge-no-directory-renames t)
                (ours (or ours (ngit-ct-update repo (ngit-ct-new) [])))
