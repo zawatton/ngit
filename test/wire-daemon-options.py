@@ -121,6 +121,16 @@ def main():
          base.lstrip("/") + "/directory%20name.git"),
     ]
 
+    strict_paths = [
+        ("repo.git", base + "/repo.git"),
+        ("repo.git", base),
+        ("repo.git", "base/repo.git"),
+        ("repo", base + "/repo"),
+        ("worktree-git-marker", base + "/worktree-git-marker"),
+        ("worktree-git-marker/.git", base + "/worktree-git-marker/.git"),
+        ("worktree-git-marker/.git/", base + "/worktree-git-marker/.git/"),
+    ]
+
     failures = 0
 
     def compare(name, values):
@@ -145,6 +155,9 @@ def main():
 
     for name, options, directory in hand:
         compare_query(name, options, directory)
+    for directory, folder in strict_paths:
+        compare_query(f"strict {directory} with {folder}", ["--base-path=" + base,
+                      "--strict-paths", folder], directory)
     exports = ("repo.git", "marked.git", "worktree-root-marker", "worktree-git-marker")
     for directory in exports:
         for export_all in (False, True):
@@ -156,7 +169,12 @@ def main():
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        scenario = rng.randrange(3)
+        scenario = rng.randrange(4)
+        if scenario == 3:
+            directory, folder = rng.choice(strict_paths)
+            compare_query(f"seed={seed} case=strict-paths",
+                          ["--base-path=" + base, "--strict-paths", folder], directory)
+            continue
         if scenario == 0:
             compare_query(f"seed={seed} case=export-all", options, rng.choice(exports),
                           rng.choice([False, True]))
@@ -168,7 +186,7 @@ def main():
             compare_query(f"seed={seed} case=base-path", options,
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
-    print(f"wire-daemon-options: {len(syntax) + len(hand) + 2 * len(exports)} hand cases, "
+    print(f"wire-daemon-options: {len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports)} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
 
