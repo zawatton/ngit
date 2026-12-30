@@ -226,18 +226,28 @@ consume a source even when two different sources meet at one destination."
                                                   (aref oi 1) (aref oi 2) ol tl depth))
                    (mt (ngit-merge-rename--merged repo d (aref ti 0)
                                                   (aref ti 1) (aref ti 2) ol tl depth))
-                   (anchor nil))
+                   (ordered (if (string< s other)
+                                (list identity other-identity)
+                              (list other-identity identity)))
+                   anchor messages)
               (puthash other t done)
               (ngit-merge-rename--source (gethash other table) other-identity)
               ;; ort treats a type replacement plus a destination collision
               ;; as an undetected same-destination rename.  Its sorted source
               ;; processing installs the affected source's base at the target.
-              (dolist (candidate (if (string< s other)
-                                    (list identity other-identity)
-                                  (list other-identity identity)))
-                (when (or (aref candidate 3) (aref candidate 4))
-                  (setq anchor (aref candidate 0))))
+              (dolist (candidate ordered)
+                (cond
+                 ((or (aref candidate 3) (aref candidate 4))
+                  (setq anchor (aref candidate 0)))
+                 ((and (not ngit-merge-recursive-order)
+                       (not (and (aref candidate 1) (aref candidate 2))))
+                  (let ((left (eq candidate oi)))
+                    (push (ngit-merge-rename--delete-message
+                           (aref (aref candidate 0) 0) d
+                           (if left ol tl) (if left tl ol))
+                          messages)))))
               (ngit-merge-rename--clear dest)
+              (aset dest 6 (nreverse messages))
               (aset dest 1 anchor)
               (aset dest 2 (ngit-merge--copy mo d))
               (aset dest 3 (ngit-merge--copy mt d))
