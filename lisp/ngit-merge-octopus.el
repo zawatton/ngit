@@ -175,6 +175,7 @@ the name of its tag above it in a comment."
 
 (defvar ngit-merge--credit)
 (declare-function ngit-merge--credit-lines "ngit-merge" (repo incoming))
+(declare-function ngit-merge--branch-description "ngit-merge" (repo branch))
 
 (defun ngit-octopus-message (repo descriptions head remotes messages log-count cleanup edit into-name names)
   "Like `ngit--merge-message' for the REMOTES named by DESCRIPTIONS.
@@ -202,7 +203,11 @@ NAMES are what they were called, for the messages of tags."
                              "")
                            "\n* " (ngit-refname-text (aref p 3)) ":"
                            (if (> (length commits) log-count)
-                               (format " (%d commits)" (length commits)) "") "\n"))
+                               (format " (%d commits)" (length commits)) "") "\n"
+                           (ngit-merge--branch-description
+                            repo (and (eq (aref p 1) 'branch)
+                                      (equal (aref p 0) ".")
+                                      (aref p 3)))))
          (dolist (c commits)
            (when (< i log-count)
              (setq msg (concat msg "  " (ngit-refname-text

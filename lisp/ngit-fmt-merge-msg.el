@@ -88,11 +88,6 @@
                    (ngit-native-read-stdin)))
            (head (ngit-resolve-ref repo "HEAD"))
            (records (ngit-fmt-merge-msg--records text))
-           ;; A fetch from the current repository is intentionally omitted by
-           ;; fmt-merge-msg; merge itself still formats local branch names.
-           (records (seq-remove (lambda (record)
-                                  (string-suffix-p " of ." (cdr record)))
-                                records))
            (records (if head
                         (seq-remove
                          (lambda (record)

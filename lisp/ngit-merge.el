@@ -278,6 +278,15 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
     (concat (ngit-merge--people repo "By" authors "AUTHOR")
             (ngit-merge--people repo "Via" committers "COMMITTER"))))
 
+(defun ngit-merge--branch-description (repo branch)
+  "Format the optional shortlog description of a local BRANCH."
+  (let ((description (and branch (ngit-config-bool repo "merge.branchdesc" nil)
+                          (ngit-config-get repo (concat "branch." branch ".description")))))
+    (if (and (stringp description) (not (equal description "")))
+        (mapconcat (lambda (line) (concat "  : " line "\n"))
+                   (split-string (string-remove-suffix "\n" description) "\n" nil) "")
+      "")))
+
 (defun ngit--merge-message (repo name head remote messages log-count &optional cleanup edit into-name)
   (let ((msg (if messages
                  (let ((raw ""))
@@ -290,7 +299,10 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
                ;; to fmt_merge_msg() as the displayed destination branch.
                (ngit--merge-title repo name into-name))))
     (when (> log-count 0)
-      (let ((commits nil) (i 0))
+      (let* ((ref (or (car (ngit-dwim-ref repo name)) ""))
+             (branch (and (string-prefix-p "refs/heads/" ref) name))
+             (commits nil)
+             (i 0))
         (dolist (c (ngit--merge-incoming repo head remote))
           (unless (cdr (ngit--c-parents c)) (push c commits)))
         (setq commits (nreverse commits))
@@ -302,7 +314,8 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
                           (ngit-refname-text (or (and (equal name "FETCH_HEAD") (cdr (ngit--merge-fetched-title repo))) name))
                           ":"
                           (if (> (length commits) log-count)
-                              (format " (%d commits)" (length commits)) "") "\n"))
+                              (format " (%d commits)" (length commits)) "") "\n"
+                          (ngit-merge--branch-description repo branch)))
         (dolist (c commits)
           (when (< i log-count)
             (setq msg (concat msg "  " (ngit-refname-text
