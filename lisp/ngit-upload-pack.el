@@ -319,7 +319,7 @@
   (unless (= (length args) 1) (ngit--die "usage: ngit upload-pack <directory>"))
   (ngit-upload-pack--serve (ngit-pack-server-repo (car args))))
 
-(defun ngit-upload-pack--serve (repo)
+(defun ngit-upload-pack--serve (repo &optional daemon)
   "Serve upload-pack for the already opened REPO on standard descriptors."
   (let* ((refs (ngit-upload--refs repo))
          (version (split-string (or (getenv "GIT_PROTOCOL") "") ":" t))
@@ -338,7 +338,7 @@
        (kill-emacs 128))
       (ngit-upload-shallow-invalid-exclusion
        (ngit-native-write-stderr (format "fatal: git upload-pack: ambiguous deepen-not: %s\n" (cadr err)))
-       (kill-emacs 128))
+       (if daemon (signal (car err) (cdr err)) (kill-emacs 128)))
       (error
        (when (ngit-pack-server-hangup-p err) (kill-emacs 141))
        (ngit-upload--send conn (concat "ERR " (error-message-string err) "\n"))

@@ -263,7 +263,7 @@
     (pcase service
       ("git-upload-pack"
        (require 'ngit-upload-pack)
-       (ngit-upload-pack--serve repo))
+       (ngit-upload-pack--serve repo t))
       ("git-upload-archive"
        (require 'ngit-archive-remote)
        (ngit-upload-archive repo conn))
@@ -332,7 +332,7 @@
       (ngit-daemon-packet-error (ngit-daemon--packet-failure (cadr err)))
       ((ngit-daemon-unreachable-path ngit-transport-read-timed-out) 1)
       (ngit-upload-shallow-invalid-exclusion
-       (when ngit-daemon--inetd (ngit-daemon--reset-connection (aref conn 3)))
+       (ngit-daemon--reset-connection (aref conn 3))
        1)
       (error
        (when request-parsed
