@@ -361,7 +361,7 @@ def main():
                     "conflict" if cases % 32 in (28, 29) else
                     "replay" if cases % 2 == 0 else "noop")
             if mode == "builtin-merge":
-                builtin_variant = cases // 32 % 4
+                builtin_variant = cases // 32 % 5
                 make_strategy_merge_repo(source, rng, env, None, shared=builtin_variant >= 2)
             elif mode == "subtree":
                 subtree_variant = cases // 32 % 8
@@ -378,7 +378,7 @@ def main():
                     ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"],
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
             if mode == "builtin-merge":
-                strategy = ("ours", "resolve", "resolve", "subtree")[builtin_variant]
+                strategy = ("ours", "resolve", "resolve", "subtree", "recursive")[builtin_variant]
                 opts = ["--rebase-merges", "--strategy=" + strategy]
             elif mode == "subtree":
                 if subtree_variant >= 6:
@@ -390,7 +390,7 @@ def main():
                             [("-Xsubtree", "-Xsubtree=")[subtree_variant - 2]] if subtree_variant >= 2 else
                             ["-Xsubtree=" + (prefix if subtree_variant == 0 else "missing")])
             elif mode == "renormalize":
-                variant = cases // 32 % 4
+                variant = cases // 32 % 5
                 if variant:
                     for repo in (gd, nd):
                         assert git(["config", "merge.renormalize", "true"], repo, env)[0] == 0
