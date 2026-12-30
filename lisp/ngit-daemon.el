@@ -96,7 +96,7 @@
       (file-exists-p (expand-file-name "git-daemon-export-ok" path))
       (file-exists-p (expand-file-name ".git/git-daemon-export-ok" path))))
 
-(defun ngit-daemon--serve (service path conn enabled export-all)
+(defun ngit-daemon--serve (service path conn enabled export-all &optional request-path)
   (unless (member service '("git-upload-pack" "git-receive-pack" "git-upload-archive"))
     (error "service not supported"))
   (unless (ngit-daemon--exported-p path export-all)
@@ -106,7 +106,9 @@
          (configured (and (equal service "git-receive-pack")
                           (ngit-config-bool repo "daemon.receivepack" nil))))
     (unless (or (member service enabled) configured)
-      (error "access denied or service not enabled: %s" service)))
+      (if (equal service "git-receive-pack")
+          (error "access denied or repository not exported: %s" (or request-path path))
+        (error "access denied or service not enabled: %s" service))))
   (cond
    ((equal service "git-upload-pack")
     (require 'ngit-upload-pack)
@@ -169,7 +171,10 @@
                 (progn
                   (setenv "GIT_PROTOCOL" (and version (concat "version=" version)))
                   (ngit-daemon--stdio
-                   conn (lambda () (ngit-daemon--serve service path conn enabled export-all))))
+                   conn (lambda ()
+                          (ngit-daemon--serve
+                           service path conn enabled export-all
+                           (substring request (1+ space) nul)))))
               (setenv "GIT_PROTOCOL" old-protocol)))
           0))
       (error
