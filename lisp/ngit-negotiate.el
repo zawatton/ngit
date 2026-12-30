@@ -31,7 +31,10 @@
   (unless (ngit--has c mark)
     (ngit--set c mark)
     (ngit-parse-commit-object (aref state 0) c)
-    (ngit--pq-put (aref state 1) c)
+    (let ((skipping (aref state 3)))
+      (if (and skipping (aref skipping 3))
+          (aset skipping 1 (cons c (aref skipping 1)))
+        (ngit--pq-put (aref state 1) c)))
     (unless (ngit--has c ngit-neg--common)
       (aset state 2 (1+ (aref state 2))))))
 
@@ -105,8 +108,10 @@
 
 (defun ngit-neg-init (repo refs &optional selected-tips)
   "Mark complete local history and advertised common refs, then seed tips."
-  (let ((state (vector repo (ngit--pq-new t) 0))
-        (algorithm (or ngit-neg--algorithm (ngit-neg-algorithm repo)))
+  (let* ((algorithm (or ngit-neg--algorithm (ngit-neg-algorithm repo)))
+         (state (vector repo (ngit--pq-new t) 0
+                        (when (eq algorithm 'skipping)
+                          (vector nil nil (make-hash-table :test 'eq) nil))))
         (complete (ngit--pq-new t))
         (tips (if selected-tips (append selected-tips nil) (ngit-list-refs repo)))
         (cutoff 0) c)
@@ -145,8 +150,54 @@
   (let ((c (gethash oid ngit--commit-table)))
     (and c (ngit--has c ngit-neg--complete))))
 
-(defun ngit-neg-next (state)
-  "Return the next have, ordered by commit date with stable ties."
+(defun ngit-neg--skip-pop (state queue)
+  "Dequeue the next commit from QUEUE, seeding from STATE on first use."
+  (unless (aref queue 3)
+    (let (tips commit)
+      (while (setq commit (ngit--pq-get (aref state 1)))
+        (push commit tips))
+      (aset queue 0 (nreverse tips))
+      (aset queue 3 t)))
+  (unless (aref queue 0)
+    (aset queue 0 (nreverse (aref queue 1)))
+    (aset queue 1 nil))
+  (let ((commit (car (aref queue 0))))
+    (aset queue 0 (cdr (aref queue 0)))
+    commit))
+
+(defun ngit-neg--next-skipping (state queue)
+  "Offer haves along each history path at progressively wider intervals."
+  (let ((distances (aref queue 2)) result commit)
+    (while (and (not result) (> (aref state 2) 0)
+                (setq commit (ngit-neg--skip-pop state queue)))
+      (ngit--set commit ngit-neg--popped)
+      (let* ((interval (gethash commit distances))
+             (stride (or (car interval) 0))
+             (remaining (or (cdr interval) 0))
+             (common (ngit--has commit ngit-neg--common))
+             (mark-common (or common (ngit--has commit ngit-neg--advertised)))
+             (parents (ngit--c-parents commit))
+             (next-stride (if (zerop remaining) (1+ (/ (* stride 3) 2)) stride))
+             (next-remaining (if (zerop remaining) next-stride (1- remaining))))
+        (unless common
+          (aset state 2 (1- (aref state 2)))
+          (when (or (zerop remaining)
+                    (not (seq-some (lambda (parent) (not (ngit--has parent ngit-neg--popped)))
+                                   parents)))
+            (setq result (ngit--c-hex commit))))
+        (dolist (parent parents)
+          (unless (ngit--has parent ngit-neg--seen)
+            (puthash parent (cons next-stride next-remaining) distances)
+            (ngit-neg--push state parent (if mark-common
+                                            (logior ngit-neg--common ngit-neg--seen)
+                                          ngit-neg--seen)))
+          (when mark-common (ngit-neg--mark-common state parent t nil)))))
+    result))
+
+(cl-defun ngit-neg-next (state)
+  "Return the next have selected by STATE's negotiator."
+  (when (aref state 3)
+    (cl-return-from ngit-neg-next (ngit-neg--next-skipping state (aref state 3))))
   (let (result c mark)
     (while (and (not result) (> (aref state 2) 0)
                 (setq c (ngit--pq-get (aref state 1))))

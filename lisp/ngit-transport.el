@@ -1199,7 +1199,7 @@ then lets a repository of another format go on."
                                  (not ngit-tr--fetch-pack-trace)
                                  (not (ngit-tr--deepening-p)) (ngit-tr--known-wants-p repo wants)))
                   ;; A refetch offers no haves, so the server sends everything.
-                  (if ngit-tr--refetch (vector repo (ngit--pq-new t) 0)
+                  (if ngit-tr--refetch (vector repo (ngit--pq-new t) 0 nil)
                     (ngit-neg-init repo (car adv) ngit-tr--negotiation-tips))))
          (ngit-tr--shallow-oids (copy-sequence before))
          (seen (make-hash-table :test 'equal)) needed)
