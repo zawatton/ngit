@@ -372,7 +372,7 @@
   (let (base (inetd nil) (strict nil) (export-all nil)
         (ngit-daemon--interpolated-path nil) (ngit-daemon--user-path nil)
         (ngit-daemon--base-path nil)
-        (ngit-daemon--verbose nil) (ngit-daemon--log-destination "stderr")
+        (ngit-daemon--verbose nil) (ngit-daemon--log-destination nil)
         (enabled '("git-upload-pack"))
         (ngit-daemon--overrides (list "git-upload-pack" "git-receive-pack" "git-upload-archive"))
         (folders nil) (listen "0.0.0.0") (port 9418) reuse pid-file relaxed
@@ -438,23 +438,30 @@
           (require 'ngit-cli-usage)
           (ngit-cli-usage--exit "daemon"))
          (t (push arg folders)))))
-    (when (and strict (null folders))
-      (ngit--die "fatal: option --strict-paths requires '<directory>' arguments"))
+    (unless ngit-daemon--log-destination
+      (setq ngit-daemon--log-destination (if inetd "syslog" "stderr")))
     (when (= init-timeout 0)
       (setq init-timeout timeout))
-    (if (and base (or (string-empty-p base) (not (file-directory-p base))))
-        (if inetd 1
-          (ngit--die "fatal: base-path '%s' does not exist or is not a directory" base))
-      (when base
-        (setq ngit-daemon--base-path base
-              base (file-name-as-directory (file-truename base))))
-      (if inetd
-          (let ((ngit-daemon--inetd t)
-                (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
-            (ngit-daemon--handle conn base strict folders enabled export-all
-                                 relaxed init-timeout timeout))
-        (ngit-daemon--listen listen port reuse pid-file base strict folders enabled export-all
-                             relaxed init-timeout timeout max-connections)))))
+    (let ((problem
+           (cond ((and strict (null folders))
+                  "option --strict-paths requires '<directory>' arguments")
+                 ((and base (or (string-empty-p base) (not (file-directory-p base))))
+                  (format "base-path '%s' does not exist or is not a directory" base)))))
+      (if problem
+          (pcase ngit-daemon--log-destination
+            ("syslog" (ngit-daemon--log (concat "fatal: " problem)) 1)
+            ("none" 128)
+            (_ (ngit--die "fatal: %s" problem)))
+        (when base
+          (setq ngit-daemon--base-path base
+                base (file-name-as-directory (file-truename base))))
+        (if inetd
+            (let ((ngit-daemon--inetd t)
+                  (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
+              (ngit-daemon--handle conn base strict folders enabled export-all
+                                   relaxed init-timeout timeout))
+          (ngit-daemon--listen listen port reuse pid-file base strict folders enabled export-all
+                               relaxed init-timeout timeout max-connections))))))
 
 (provide 'ngit-daemon)
 ;;; ngit-daemon.el ends here
