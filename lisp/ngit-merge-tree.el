@@ -15,6 +15,7 @@
 
 (defvar ngit-merge-suppress-auto-merging nil)
 (defvar ngit-merge-subtree-prefix nil)
+(defvar ngit-merge-write-conflict-tree t)
 (autoload 'ngit-merge-subtree-shift "ngit-merge-subtree")
 
 (require 'ngit-switch)
@@ -365,7 +366,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
     (setq entries (vconcat (sort entries #'ngit--entry-less))
           worktree (vconcat (sort worktree #'ngit--entry-less)))
     (let* ((root (ngit-ct-new))
-           (omit (and ngit-merge-apply-backend (or conflicts (and directory-conflict '("")))))
+           (omit (and (or ngit-merge-apply-backend (not ngit-merge-write-conflict-tree))
+                      (or conflicts (and directory-conflict '("")))))
            (tree (ngit-ct-update repo root worktree omit)))
       (list :entries entries :worktree worktree :conflicts (nreverse conflicts)
             :conflicted (and (or conflicts directory-conflict) t)

@@ -543,6 +543,7 @@ when the command fails before committing; return 2."
          (message (or (plist-get opts :squash) message))
          (ngit-merge-resolve-strategy (equal strategy "resolve"))
          (ngit-merge-legacy-messages (or subtree (equal strategy "recursive")))
+         (ngit-merge-write-conflict-tree (not subtree))
          result)
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
@@ -629,7 +630,8 @@ when the command fails before committing; return 2."
        (if (and (not rebase) (equal (cadr err) "Aborting"))
            (ngit--die-with 128 "Aborting\nfatal: %s failed" action)
          (signal (car err) (cdr err)))))
-    (when (and (not (plist-get opts :squash))
+    (when (and (not subtree)
+               (not (plist-get opts :squash))
                (not (equal strategy "resolve"))
                (or (plist-get result :conflicted) (plist-get result :conflicts)))
       (setq message (concat message

@@ -43,7 +43,7 @@ def ref_inventory(exe, cwd, env):
     return status, tuple(sorted(out.splitlines())), err
 
 
-def make_subtree_repo(path, rng, env):
+def make_subtree_repo(path, rng, env, conflict):
     """Make two tips that store neighboring file sets at different levels."""
     os.mkdir(path)
     object_format = rng.choice(("sha1", "sha256"))
@@ -61,11 +61,17 @@ def make_subtree_repo(path, rng, env):
     assert git(["branch", "topic"], path, env)[0] == 0
     os.makedirs(os.path.dirname(after), exist_ok=True)
     os.rename(before, after)
+    if conflict:
+        with open(after, "w") as f:
+            f.write("upstream change\n")
     with open(os.path.join(path, "maintainer"), "w") as f:
         f.write("main\n")
     assert git(["add", "-A"], path, env)[0] == 0
     assert git(["commit", "-qm", "move"], path, env)[0] == 0
     assert git(["switch", "-q", "topic"], path, env)[0] == 0
+    if conflict:
+        with open(before, "w") as f:
+            f.write("topic change\n")
     for n in range(rng.randrange(1, 4)):
         with open(os.path.join(os.path.dirname(before), "new-%d" % n), "w") as f:
             f.write("topic %d\n" % rng.randrange(1000))
@@ -299,7 +305,8 @@ def main():
                     "conflict" if cases % 32 in (28, 29) else
                     "replay" if cases % 2 == 0 else "noop")
             if mode == "subtree":
-                prefix = make_subtree_repo(source, rng, env)
+                subtree_variant = cases // 32 % 6
+                prefix = make_subtree_repo(source, rng, env, subtree_variant == 5)
             else:
                 make_repo(source, rng, env, mode)
             gd, nd = os.path.join(root, "git"), os.path.join(root, "ngit")
@@ -309,10 +316,9 @@ def main():
                     ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"],
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
             if mode == "subtree":
-                variant = cases // 32 % 4
-                opts = ([("-Xsubtree", "-Xsubtree=")[variant - 2]]
-                        if variant >= 2 else
-                        ["-Xsubtree=" + (prefix if variant == 0 else "missing")])
+                opts = (["--strategy=subtree"] if subtree_variant >= 4 else
+                        [("-Xsubtree", "-Xsubtree=")[subtree_variant - 2]] if subtree_variant >= 2 else
+                        ["-Xsubtree=" + (prefix if subtree_variant == 0 else "missing")])
             elif mode == "renormalize":
                 variant = cases // 32 % 3
                 if variant:
