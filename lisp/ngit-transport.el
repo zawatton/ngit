@@ -2213,9 +2213,6 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((null remote) (setq remote a)) (t (push a specs)))))
     (when (and negotiate-only (null ngit-tr--negotiation-tips))
       (ngit--die "fatal: --negotiate-only needs one or more --negotiation-tip=*"))
-    (when ngit-tr--negotiation-tips
-      (setq ngit-tr--negotiation-tips
-            (ngit-neg-resolve-tips repo (nreverse ngit-tr--negotiation-tips))))
     (when unshallow
       (when ngit-tr--depth
         (ngit--die "fatal: options '--depth' and '--unshallow' cannot be used together"))
@@ -2251,12 +2248,16 @@ A tag that is only the source of a refspec is still followed, as in git."
       (when (and stdin-refspecs batch)
         (ngit--die "fatal: --stdin can only be used when fetching from one remote"))
       (setq submodules (if porcelain 'no (or submodules (ngit-tr--fetch-recurse-config repo))))
+      (when (and negotiate-only
+                 (or batch multiple
+                     (and remote (ngit-tr--config-all repo (concat "remotes." remote)))
+                     (and (null remote) (ngit-tr--no-remote-p repo))))
+        (ngit--die "fatal: must supply remote when using --negotiate-only"))
+      (when (and ngit-tr--negotiation-tips (not batch))
+        (setq ngit-tr--negotiation-tips
+              (ngit-neg-resolve-tips repo (nreverse ngit-tr--negotiation-tips))))
       (cond
        (negotiate-only
-        (when (or batch multiple
-                  (and remote (ngit-tr--config-all repo (concat "remotes." remote)))
-                  (and (null remote) (ngit-tr--no-remote-p repo)))
-          (ngit--die "fatal: must supply remote when using --negotiate-only"))
         (ngit-tr--fetch-negotiate-only
          repo (or remote (and all (car remotes)) (ngit-tr--default-remote repo)) verbose))
        ;; Without a default remote there is nothing to do, which is no error.
@@ -2369,7 +2370,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                           (delq nil (mapcar #'ngit-tr--prefetch-refspec specs))
                         specs))
            (explicit (not (null requested)))
-           (specs (or requested tracking '("HEAD")))
+           (specs (or requested tracking
+                      (unless (and prefetch cli-specs) '("HEAD"))))
            (conn nil) (updates nil) (deletions nil) (auto-tags nil)
            (promisor (and (ngit--partial-p repo)
                           (progn (require 'ngit-promisor)
