@@ -750,7 +750,12 @@
                          (old (ngit-http--url url))
                          (suffix (unless resource (concat "/info/refs?service=" (aref state 2)))))
                     (when (nth 2 next) (ngit-transport--fail "fatal: HTTP redirect userinfo refused"))
+                    (when (and (not resource) (not challenged) used
+                               (equal (nth 1 next) (nth 1 old))
+                               (string-match-p "\\`https?://" location))
+                      (aset state 19 t))
                     (unless (equal (nth 1 next) (nth 1 old))
+                      (aset state 19 nil)
                       (aset state 6 nil)
                       (when resource (aset state 15 t)))
                     (unless (or resource (string-suffix-p suffix (car next)))
@@ -767,6 +772,7 @@
                       (aset state 1 (substring (car next) 0 (- (length (car next)) (length suffix)))))
                     (setq url (car next) redirects (1+ redirects))))
                  ((= status 401)
+                  (aset state 19 nil)
                   (when used
                     (ngit-credential-clear-challenges context)
                     (ngit-credential-set-challenges context headers)
@@ -948,9 +954,13 @@
                         (ngit-transport--fail "fatal: unsupported HTTP redirect"))
                       (unless (or resource (string-suffix-p suffix (car next)))
                         (ngit-transport--fail "fatal: unable to update url base from redirection"))
+                      (when (and (not resource) (not post) (not challenged) same-origin auth
+                                 (string-match-p "\\`https?://" location))
+                        (aset state 19 t))
                       (let ((base (if resource (car next)
                                     (substring (car next) 0 (- (length (car next)) (length suffix))))))
                         (unless same-origin
+                          (aset state 19 nil)
                           (aset state 6 nil)
                           (when resource (aset state 15 t))
                           (aset state 11 (ngit-http--config (aref state 0) base)))
@@ -963,6 +973,7 @@
                         (unless resource (aset state 1 base)))
                       (setq url (car next) redirects (1+ redirects)))))
                  ((= status 401)
+                  (aset state 19 nil)
                   (when auth
                     (ngit-credential-clear-challenges context)
                     (ngit-credential-set-challenges context received)
@@ -1041,11 +1052,12 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
   (let* ((parts (ngit-http--url url))
          (base (replace-regexp-in-string "/+\\'" "" (car parts)))
          ;; The final fields track dumb mode, anonymity, cookies,
-         ;; the discovery retry URL, and whether an Authorization header is enabled.
+         ;; the discovery retry URL, whether Authorization is enabled, and
+         ;; an absolute discovery redirect that used preemptive credentials.
          (state (vector repo base service nil nil nil nil (ngit-http--credential repo url) 0
                         (ngit-transport-protocol-version repo service)
                         (vector nil) (ngit-http--config repo url)
-                        (unless anonymous (nth 1 parts)) nil nil anonymous nil base nil)))
+                        (unless anonymous (nth 1 parts)) nil nil anonymous nil base nil nil)))
     (unless anonymous
       (aset state 6 (ngit-http--extra (aref state 11)))
       (let ((file (ngit-http--text (aref state 11) "cookiefile"))
@@ -1086,6 +1098,14 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
             (unless (or ngit-transport--quiet (equal base (aref state 1)))
               (ngit-native-write-stderr (format "warning: redirecting to %s\n"
                                                 (ngit-http--diagnostic-url state))))
+            ;; An absolute redirect drops URL userinfo for subsequent
+            ;; dumb requests, even when discovery used proactive authentication.
+            (when (and (aref state 14) (aref state 19))
+              (let ((context (ngit-http--credential repo (aref state 1))))
+                (when (equal (ngit-http--text (aref state 11) "proactiveauth") "basic")
+                  (ngit-credential-set-challenges context '(("www-authenticate" . "Basic"))))
+                (ngit-credential-fill context)
+                (aset state 7 context)))
             (aset conn 3 (ngit-http--fd (car response))))
           (unless (aref state 14)
             (let ((preamble (ngit-http--packet conn)) (offset 0) (version 0)
@@ -1153,7 +1173,7 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
       (unless success (ngit-http-close conn)))))
 
 (defun ngit-http-p (conn)
-  (and (> (length conn) 6) (vectorp (aref conn 6)) (= (length (aref conn 6)) 19)))
+  (and (> (length conn) 6) (vectorp (aref conn 6)) (= (length (aref conn 6)) 20)))
 
 (defun ngit-http-resource (state url)
   "Fetch a dumb HTTP resource, returning a FILE spool or nil for status 404."
