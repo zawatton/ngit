@@ -355,6 +355,28 @@ def rejected_push_pack_case(root, branch, tag, rng, ngit, git, home):
             "push-rejected-pack")
 
 
+def prefetch_display_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    protocol = rng.choice(["0", "1", "2"])
+    address = "file://" + os.path.join(root, "repo.git")
+    flags = rng.choice([[], ["-v"], ["--porcelain"], ["--prune"], ["--set-upstream"],
+                        ["--no-tags"], ["--dry-run"]])
+    already_fetched = rng.choice([False, True])
+    states = []
+    for executable, name in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        path = os.path.join(root, name)
+        run([git, "remote", "add", "origin", address], env, cwd=path).check_returncode()
+        if already_fetched:
+            run([git, "fetch", "--quiet", "--prefetch", "origin"], env, cwd=path).check_returncode()
+        result = run([executable, "-c", "protocol.version=" + protocol,
+                      "fetch", "--prefetch", *flags, "origin"], env, cwd=path)
+        states.append(((result.returncode, result.stdout, result.stderr), directory_snapshot(path)))
+    expected, actual = states
+    return (expected == actual, f"prefetch display protocol={protocol} options={flags!r} "
+            f"existing={already_fetched} Git={expected[0]!r} ngit={actual[0]!r} "
+            f"files_equal={expected[1] == actual[1]}", "prefetch-display")
+
+
 def refetch_maintenance_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     upstream = os.path.join(root, "repo.git")
@@ -757,6 +779,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 67 == 0:
+            return prefetch_display_case(root, rng, ngit, git, home)
         if seed % 61 == 0:
             return fetch_pack_rpc_case(root, branch, rng, ngit, git, home)
         if seed % 59 == 0:
