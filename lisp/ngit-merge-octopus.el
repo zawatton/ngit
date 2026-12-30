@@ -520,9 +520,10 @@ says that the script fails without writing the file."
           (ngit--emit "Auto-merging " path "\n")
         (ngit--emit "Added " path " in both, but differently.\n"))
       (let* ((empty ngit-hash-empty-blob)
+             (missing-empty (and (not base) (not (ngit-object-exists-p repo (ngit-unhex empty)))))
              (content (lambda (e) (cdr (ngit-read-object repo (aref e 1)))))
              (ret 1) text (message nil))
-        (if (and (not base) (not (ngit-object-exists-p repo (ngit-unhex empty))))
+        (if missing-empty
             ;; git asks for the empty blob without writing it first.
             (ngit-native-write-stderr
              (concat "fatal: unable to read blob object " empty
@@ -563,7 +564,7 @@ says that the script fails without writing the file."
           (if (= ret 0)
               (list t entry nil text)
             (ngit-octopus--error "%s in %s" message path)
-            (list nil entry t text))))))))
+            (list nil entry (not missing-empty) text))))))))
 
 (defun ngit-octopus--check (repo index original table unmerged)
   "Refuse like `read-tree -u' when TABLE or UNMERGED would lose a local file."

@@ -275,7 +275,7 @@ def fixture(root, name):
         git(repo, "commit", "-qm", "main rename")
         return repo
 
-    if name == "two-source-renames":
+    if name in ("two-source-renames", "two-source-renames-unmerged"):
         write(repo, "first", b"first source\n")
         write(repo, "second", b"second source\n")
         git(repo, "add", "--all")
@@ -288,6 +288,8 @@ def fixture(root, name):
         git(repo, "mv", "first", "shared")
         git(repo, "rm", "-q", "second")
         git(repo, "commit", "-qm", "move first and remove second")
+        if name == "two-source-renames-unmerged":
+            git(repo, "merge", "--no-edit", "side", allow=(1,))
         return repo
 
     if name == "one-sided-renames":
@@ -897,6 +899,8 @@ def cases():
                ("merge-subtree", "base", "--", "HEAD", "side"), (("update-index", "--refresh"),))
     yield Case("merge-subtree-refuses-staged", "dirty",
                ("merge", "-s", "subtree", "--squash", "side"), (("add", "--", "a file"),))
+    yield Case("merge-index-renamed-add-add-without-empty-blob", "two-source-renames-unmerged",
+               ("merge-index", "-o", "-q", "git-merge-one-file", "-a"))
     yield Case("two-renames-share-destination", "two-source-renames",
                ("merge", "--no-edit", "side"))
     for renames in ("true", "false", "copies"):
