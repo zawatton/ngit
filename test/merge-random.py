@@ -144,6 +144,30 @@ def compare(ngit, template, root, seed, case, rng):
     os.mkdir(home)
     env = dict(ENV, HOME=home)
     if rng.random() < 0.06:
+        directory = rng.choice(["patch-dir", "patch dir", "patch-é/deep"])
+        path = directory + "/" + rng.choice(["f", "space name", "é"])
+        attrs = directory + "/.gitattributes"
+        rule, no_rule = b"* text eol=crlf\n", b"# no checkout rule\n"
+        old_rule, new_rule = rng.choice([(rule, no_rule), (no_rule, rule)])
+        for repo in (gitrepo, ngitrepo):
+            os.makedirs(os.path.join(repo, directory))
+            for name, data in ((attrs, old_rule), (path, b"before\n")):
+                with open(os.path.join(repo, name), "wb") as stream:
+                    stream.write(data)
+            git(repo, "add", "--", directory)
+            git(repo, "commit", "-qm", "patch base")
+        patchrepo = os.path.join(root, "patch-%d" % case)
+        shutil.copytree(gitrepo, patchrepo, symlinks=True)
+        for name, data in ((attrs, new_rule), (path, b"after\n")):
+            with open(os.path.join(patchrepo, name), "wb") as stream:
+                stream.write(data)
+        git(patchrepo, "commit", "-qam", "change checkout rule")
+        patch = git(patchrepo, "format-patch", "--stdout", "-1")[1]
+        args = ["am", "-3"]
+        expected = run(["git", *args], gitrepo, env, patch)
+        actual = run([ngit, *args], ngitrepo, env, patch)
+        return compare_result("am checkout attributes", args, expected, actual, gitrepo, ngitrepo)
+    if rng.random() < 0.06:
         settings = rng.choice(["true", "false", None])
         if settings is not None:
             for repo in (gitrepo, ngitrepo):
