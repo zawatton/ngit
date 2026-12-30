@@ -575,16 +575,12 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
       (setq i (1+ i)))
     needs-file-merge))
 
-(defun ngit-merge--known-xopt-p (option)
-  (or (member option '("ours" "theirs" "patience" "histogram"
-                       "no-renames" "no-renormalize" "renormalize"
-                       "ignore-space-change" "ignore-all-space"
-                       "ignore-space-at-eol" "ignore-cr-at-eol"
-                       "diff-algorithm=myers" "diff-algorithm=default"
-                       "diff-algorithm=minimal" "diff-algorithm=patience"
-                       "diff-algorithm=histogram" "find-renames" "rename-threshold"))
-      (string-match-p "\\`\\(?:find-renames\\|rename-threshold\\)=.+\\'" option)
-      (string-match-p "\\`subtree\\(?:=.*\\)?\\'" option)))
+(defun ngit-merge--resolve-option-error (option)
+  "Report the read-tree option error from the resolve strategy."
+  (require 'ngit-cli-usage)
+  (ngit-native-write-stderr
+   (concat (format "error: unknown option `%s'\n" option)
+           (ngit-cli--usage-text "read-tree"))))
 
 (defun ngit-cmd-merge (repo args)
   (let ((quiet nil) (messages nil) (ff 'yes) (ff-no-ff-explicit nil)
@@ -819,7 +815,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                           "hint: Diverging branches can't be fast-forwarded, you need to either:\nhint:\nhint: \tgit merge --no-ff\nhint:\nhint: or:\nhint:\nhint: \tgit rebase\nhint:\nhint: Disable this message with \"git config advice.diverging false\"\n" "")
                       "fatal: Not possible to fast-forward, aborting.")))
          (t
-          (when (and (cdr strategies) (not quiet)
+          (when (and (cdr strategies) (or (not quiet) (equal strategy "resolve"))
                      (or (null head) (not (equal head remote))))
             (ngit--emit "Trying merge strategy " strategy "...\n"))
           (when (and (member strategy '("recursive" "subtree")) (>= verbosity 5))
@@ -878,15 +874,17 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                                      (if (equal name "FETCH_HEAD") remote name)))))
                                   (if xopts
                                       (ngit-merge-xopts-call
-                                       "merge" xopts
-                                       (cond ((equal strategy "resolve") nil)
-                                             ((member "resolve" strategies) 'read-tree)
-                                             (t t))
-                                       merge-body)
+                                       "merge" xopts t merge-body)
                                     (funcall merge-body))))))
                  (result ;; FETCH_HEAD goes by the commit it names (handle_fetch_head).
                   (condition-case err
-                      (funcall merge-run)
+                      (if (and (equal strategy "resolve") xopts)
+                          (progn
+                            (ngit-merge--resolve-option-error (car xopts))
+                            (unless (cdr strategies)
+                              (ngit--die-with 2 "Merge with strategy resolve failed."))
+                            (list :strategy-failed t))
+                        (funcall merge-run))
                     (ngit-merge-driver-failed
                      (ngit--die-with
                       2 "error: failed to execute internal merge for %s\nMerge with strategy ort failed."
@@ -895,21 +893,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                (member strategy '("ort" "recursive" "resolve"))
                                (or (plist-get result :conflicted)
                                    (plist-get result :conflicts)
-                                   (and (equal strategy "resolve")
-                                        (seq-some
-                                         (lambda (option)
-                                           (not (ngit-merge--known-xopt-p option)))
-                                         xopts))))
+                                   (plist-get result :strategy-failed)))
                       (let ((remaining (cdr strategies)) lines)
                         (while remaining
                           (let ((next (car remaining)))
                             (setq lines
-                                  (if (and (equal strategy "resolve")
-                                           (seq-some
-                                            (lambda (option)
-                                              (not (ngit-merge--known-xopt-p option)))
-                                            xopts))
-                                      nil
                                     (if (equal strategy "recursive")
                                       (let ((groups (reverse (plist-get result :path-messages))))
                                         (if groups
@@ -923,7 +911,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                                                  group-lines)))
                                                            groups))
                                           (plist-get result :messages)))
-                                      (plist-get result :messages))))
+                                      (plist-get result :messages)))
                             (dolist (line (plist-get result :messages))
                               (when (string-prefix-p "warning:" line)
                                 (if (equal strategy "recursive")
@@ -936,7 +924,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                                  (string-prefix-p "Auto-merging " line)))
                                   (ngit--emit line "\n"))))
                             (ngit--emit "Rewinding the tree to pristine...\n")
-                            (unless quiet
+                            (when (or (not quiet) (equal strategy "resolve"))
                               (ngit--emit "Trying merge strategy " next "...\n"))
                             (cond
                              ((equal next "ours")
