@@ -226,6 +226,31 @@ def remote_helper_case(seed, ngit, git, home):
     return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
 
 
+def remote_helper_preflight_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    helper = rng.choice(["ext", "fd"])
+    destination = rng.choice(["false", "false unknown"]) if helper == "ext" else rng.choice(["3", "4,3", "bad"])
+    command = rng.choice(["control", "push"])
+    if command == "control":
+        args = ["remote-" + helper, "origin", destination]
+        data = rng.choice([b"", b"\n", b"capabilities\n", b"capabilities\n\n",
+                           b"list\n", b"unknown command\n"])
+    else:
+        args = ["-c", f"protocol.{helper}.allow=" + rng.choice(["always", "never", "user"]),
+                "push", helper + "::" + destination, rng.choice(["unknown-source", "+:::"])]
+        env["GIT_PROTOCOL_FROM_USER"] = rng.choice(["0", "1"])
+        data = None
+    states = []
+    for executable, name in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        repo = os.path.join(root, name)
+        before = snapshot(repo)
+        result = run([executable, *args], env, cwd=repo, stdin_data=data)
+        states.append((result.returncode, result.stdout, result.stderr, before == snapshot(repo)))
+    expected, actual = states
+    return (expected == actual, f"{args!r} stdin={data!r} Git={expected!r} ngit={actual!r}",
+            "remote-helper-preflight")
+
+
 def send_pack_rpc_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     work = os.path.join(root, "work")
@@ -525,6 +550,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 37 == 0:
+            return remote_helper_preflight_case(root, rng, ngit, git, home)
         if seed % 31 == 0:
             return send_pack_rpc_case(root, branch, rng, ngit, git, home)
         if seed % 29 == 0:
