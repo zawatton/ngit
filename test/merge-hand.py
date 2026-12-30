@@ -643,6 +643,10 @@ def cases():
                                    (("--abort",), ("--quit",), ("--continue",), ("--abort", "side"))):
         token = options[0][2:] + ("-arg" if len(options) > 1 else "")
         yield Case(f"merge-control-{state}-{token}", state, ("merge", *options))
+    for first, second in (("resolve", "ort"), ("ort", "resolve"), ("recursive", "ort")):
+        yield Case(f"staged-strategy-refusal-{first}-{second}", "dirty",
+                   ("merge", "-s", first, "-s", second, "--no-edit", "side"),
+                   (("add", "--", "a file"),))
     yield Case("squash-fast-forward-clears-state", "fast-forward-squash-state",
                ("merge", "--squash", "--no-commit", "clean"))
     for target, option in product(("side", "clean"), ((), ("-q",), ("--no-commit",), ("--squash",))):
