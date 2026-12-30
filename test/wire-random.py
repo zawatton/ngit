@@ -295,6 +295,44 @@ def rejected_push_pack_case(root, branch, tag, rng, ngit, git, home):
             "push-rejected-pack")
 
 
+def refetch_maintenance_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    upstream = os.path.join(root, "repo.git")
+    run([git, "-C", upstream, "config", "uploadpack.allowFilter", "true"], env).check_returncode()
+    mode = rng.choice(["default", "no-maintenance", "last-option", "no-pack-gc",
+                       "no-auto-gc", "no-gc-task", "no-auto", "dry-run"])
+    config = ["-c", "gc.autoDetach=false", "-c", "gc.reflogExpire=all"]
+    args = ["fetch", "--quiet", "--refetch", "--filter=blob:none"]
+    if mode == "last-option":
+        args.extend(["--no-auto-gc", "--auto-maintenance"])
+    if mode == "no-maintenance":
+        args.append("--no-auto-maintenance")
+    if mode == "dry-run":
+        args.append("--dry-run")
+    setting = {"no-pack-gc": "gc.autoPackLimit=0", "no-auto-gc": "gc.auto=0",
+               "no-gc-task": "maintenance.gc.enabled=false",
+               "no-auto": "maintenance.auto=false"}.get(mode)
+    if setting:
+        config.extend(["-c", setting])
+    states = []
+    for executable, name in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        repo = os.path.join(root, name)
+        run([git, "-C", repo, "remote", "add", "origin", "file://" + upstream], env).check_returncode()
+        run([git, "-C", repo, "fetch", "--quiet", "origin"], env).check_returncode()
+        run([git, "-C", repo, "branch", "saved", "origin/" + branch], env).check_returncode()
+        run([git, "-C", repo, "repack", "-adq"], env).check_returncode()
+        result = run([executable, "-C", repo, *config, *args, "origin", branch], env)
+        states.append(((result.returncode, result.stdout, result.stderr),
+                       run([git, "-C", repo, "log", "-g", "--all", "--format=%gd %H %gs"], env).stdout,
+                       run([git, "-C", repo, "for-each-ref"], env).stdout,
+                       run([git, "-C", repo, "cat-file", "--batch-all-objects", "--batch-check"], env).stdout))
+    expected, actual = states
+    changed = [name for name, left, right in
+               zip(("status/output", "reflogs", "refs", "objects"), expected, actual) if left != right]
+    return not changed, (f"refetch mode={mode} different={changed!r} "
+                         f"Git={expected[0]!r} ngit={actual[0]!r}"), "refetch-maintenance"
+
+
 def filtered_fetch_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     url = "file://" + os.path.join(root, "repo.git")
@@ -657,6 +695,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 59 == 0:
+            return refetch_maintenance_case(root, branch, rng, ngit, git, home)
         if seed % 53 == 0:
             return fetch_pack_progress_case(root, branch, tag, rng, ngit, git, home)
         if seed % 47 == 0:
