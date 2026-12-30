@@ -250,8 +250,9 @@ With INTENT, removed paths stay as intent-to-add entries."
 (declare-function ngit-verify-non-filename "ngit-cli" (repo arg))
 (declare-function ngit--misspelt-revision "ngit-log" (repo rev))
 
-(defun ngit--reset-hard (repo tree rev)
-  "Merge TREE onto the index and work tree, as oneway_merge does."
+(defun ngit--reset-hard (repo tree rev &optional force-paths)
+  "Merge TREE onto the index and work tree, as oneway_merge does.
+FORCE-PATHS identifies paths that a caller's temporary checkout would have changed."
   (let* ((index (ngit-read-index repo)) (old (aref index 0))
          (root (ngit-ct-root index))
          (changes (ngit-diff-tree-index repo tree))
@@ -351,6 +352,7 @@ With INTENT, removed paths stay as intent-to-add entries."
           (while (< i (length entries))
             (let* ((e (aref entries i)) (pos (aref e 4)))
               (when (and pos (not (memq 'skip-worktree (aref e 5)))
+                         (not (and force-paths (gethash (aref e 0) force-paths)))
                          (ngit--checkout-stat-clean-p repo index e stat-options))
                 (puthash pos t checked)
                 (unless (ngit--checkout-stat-identical-p index e)

@@ -190,6 +190,9 @@ def fixture(root, name):
     for path in paths:
         write(repo, path, b"base\n")
     git(repo, "add", "--all")
+    if name == "octopus-fallback-crlf":
+        write(repo, ".gitattributes", b'"a file" text eol=crlf\n')
+        git(repo, "add", ".gitattributes")
     git(repo, "commit", "-qm", "ancestor")
     git(repo, "branch", "base")
     if name in ("legacy-merge-eol", "legacy-one-file-eol"):
@@ -645,6 +648,8 @@ def fixture(root, name):
     if name == "octopus-ff-dirty":
         git(repo, "reset", "--hard", "base")
         write(repo, "a file", b"unstaged text\n")
+    if name == "octopus-fallback-dirty":
+        write(repo, "a file", b"local whitespace \n")
     if name == "dirty":
         write(repo, "a file", b"local\n")
     if name == "untracked":
@@ -1027,6 +1032,16 @@ def cases():
         yield Case(case, fixture_name, ("merge", *refusals[first], *refusals[second], "side"))
     yield Case("merge-refusal-pair-pickhead-squash-commit", "refusal-state-pickhead",
                ("merge", "--squash", "--commit", "side"))
+    yield Case("octopus-fallback-rewinds-filtered-file", "octopus-fallback-crlf",
+               ("merge", "-s", "octopus", "-s", "ours", "--autostash", "side", "clean"))
+    yield Case("octopus-fallback-rewinds-unstaged", "octopus-fallback-dirty",
+               ("merge", "-s", "octopus", "-s", "ours", "--no-commit", "base", "side"))
+    yield Case("octopus-fallback-rewinds-staged", "octopus-fallback-dirty",
+               ("merge", "-s", "octopus", "-s", "ours", "side", "clean"),
+               (("add", "--", "a file"),))
+    yield Case("octopus-fallback-rewinds-from-ours", "octopus-fallback-dirty",
+               ("-c", "branch.main.mergeOptions=-s ours", "merge", "-s", "octopus", "side"),
+               (("add", "--", "a file"),))
     yield Case("octopus-helper-fast-forward-dirty-file", "octopus-ff-dirty",
                ("merge-octopus", "base", "--", "HEAD", "side", "clean"))
     yield Case("octopus-partial-helper-conflict", "octopus-symlink",

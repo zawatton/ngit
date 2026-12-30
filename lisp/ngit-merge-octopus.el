@@ -261,21 +261,35 @@ fmt-merge-msg leaves out those another one or HEAD contains, but not HEAD."
           (car (ngit-octopus-reduce
                 repo nil (mapcar (lambda (p) (vector nil p)) parents)))))
 
-(defun ngit-octopus--strategies (repo head remotes names ours strategies staged)
-  "Try STRATEGIES while merging more than one remote.
+(defvar ngit-octopus--rewind-paths nil)
+
+(defun ngit-octopus--rewind (repo tree snapshot)
+  "Return the worktree to TREE before trying the next strategy."
+  (if snapshot
+      (ngit-worktree-replay-merge-stash repo tree snapshot)
+    (require 'ngit-reset)
+    (ngit--reset-hard repo tree "HEAD" ngit-octopus--rewind-paths)))
+
+(defun ngit-octopus--strategies (repo head remotes names ours strategies staged snapshot
+                                     &optional first-announced)
+  "Try STRATEGIES, restoring SNAPSHOT between failed attempts.
 Return the chosen strategy and its result, or nil when none can merge."
   (let ((multiple (cdr strategies)) winner)
     (while (and strategies (not winner))
       (let* ((strategy (pop strategies))
+             (ngit-octopus--rewind-paths (and strategies (not snapshot) (make-hash-table :test 'equal)))
              (result
               (progn
-                (when multiple (ngit--emit "Trying merge strategy " strategy "...\n"))
+                (when (and multiple (not first-announced))
+                  (ngit--emit "Trying merge strategy " strategy "...\n"))
+                (setq first-announced nil)
                 (pcase strategy
                   ("ours" (unless staged (cons 0 (list :tree ours))))
                   ("octopus"
-                   (let ((ngit-octopus--written nil))
-                     (ngit-octopus-merge repo head remotes names nil
-                                         (and (not staged) (member "ours" strategies)))))
+                   (when (cdr remotes)
+                     (let ((ngit-octopus--written nil))
+                       (ngit-octopus-merge repo head remotes names nil
+                                           (and (not staged) (member "ours" strategies))))))
                   ("resolve" nil)
                   (_
                    (ngit-native-write-stderr
@@ -286,11 +300,10 @@ Return the chosen strategy and its result, or nil when none can merge."
           (setq winner (cons strategy result)))
         (when (and (not winner) strategies)
           (ngit--emit "Rewinding the tree to pristine...\n")
-          ;; A staged refusal leaves the tree pristine. Record the rewind
-          ;; without checking out and reapplying the caller's staged files.
-          (when staged
+          (when (and staged (not snapshot))
             (ngit-update-head repo head head (ngit-ident repo "COMMITTER")
-                              (concat (getenv "GIT_REFLOG_ACTION") ": updating HEAD"))))))
+                              (concat (getenv "GIT_REFLOG_ACTION") ": updating HEAD")))
+          (ngit-octopus--rewind repo ours snapshot))))
     winner))
 
 (defun ngit-octopus-command (repo head reduced options)
@@ -354,12 +367,13 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
             (staged (ngit-diff-tree-index repo ours))
             (snapshot (ngit--merge-save-state repo head ours staged)))
         (cond
-         ((cdr heads)
+         ((or (cdr heads)
+              (and staged (equal strategy "ours") (cdr (plist-get options :strategies))))
           (let* ((strategies (or (plist-get options :strategies) (list strategy)))
                  (attempt (ngit-octopus--strategies
                            repo head remotes
                            (mapcar (lambda (h) (ngit-refname-text (aref h 0))) heads)
-                           ours strategies staged)))
+                           ours strategies staged snapshot (not (cdr heads)))))
             (unless attempt
               (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
               (if (cdr strategies)
@@ -368,7 +382,9 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
             (setq strategy (car attempt)
                   failed (= (cadr attempt) 1)
                   tree (plist-get (cddr attempt) :tree)
-                  conflicts (plist-get (cddr attempt) :conflicts))))
+                  conflicts (plist-get (cddr attempt) :conflicts))
+            (when (and snapshot (equal strategy "ours") (not (equal (car strategies) "ours")))
+              (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (ngit--switch-tree repo snapshot))))))
          ((equal strategy "ours")
           (when staged
             (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
@@ -410,8 +426,9 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
               (setq fallback-used t)
               (ngit--emit "Rewinding the tree to pristine...\n")
               (ngit--emit "Trying merge strategy ours...\n")
-              (require 'ngit-reset)
-              (ngit--reset-hard repo ours "HEAD")
+              (ngit-octopus--rewind repo ours snapshot)
+              (when snapshot
+                (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (ngit--switch-tree repo snapshot))))
               (setq strategy "ours" tree (ngit-unhex (ngit-hex ours))
                     conflicts nil failed nil))
             (unless fallback-used
@@ -753,6 +770,11 @@ CHECKED-HEAD is the commit whose index was already checked by the caller."
       (cons 2 nil))
      (t
       (setq result (catch 'ngit-octopus (ngit-octopus--run repo head remotes names base-trees)))
+      (when ngit-octopus--rewind-paths
+        (maphash (lambda (path _) (puthash path t ngit-octopus--rewind-paths))
+                 ngit-octopus-raw-checkout)
+        (dolist (conflict ngit-octopus-conflict-texts)
+          (puthash (car conflict) t ngit-octopus--rewind-paths)))
       (when (and ngit-octopus--last-step (memq result '(2 128 no-common-base)))
         (setq ngit-octopus-raw-checkout (car ngit-octopus--last-step)
               result (cons (if (integerp result) result 1) (cdr ngit-octopus--last-step))))

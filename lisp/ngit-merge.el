@@ -1035,8 +1035,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                               (setq earlier-auto-merge (ngit-merge-result-tree result))))
                           (ngit-merge--trial-output result strategy verbosity)
                           (setq strategy (pop remaining))
-                          (ngit--emit "Rewinding the tree to pristine...\n"
-                                      "Trying merge strategy " strategy "...\n")
+                          (ngit--emit "Rewinding the tree to pristine...\n")
+                          (when snapshot
+                            (ngit-worktree-replay-merge-stash repo ours snapshot)
+                            (setq earlier-auto-merge (ngit--switch-tree repo snapshot)))
+                          (ngit--emit "Trying merge strategy " strategy "...\n")
                           (setq result (funcall try-strategy nil)))
                         (when (and best (not (equal best strategy))
                                    (ngit-merge--trial-needs-fallback-p result)
