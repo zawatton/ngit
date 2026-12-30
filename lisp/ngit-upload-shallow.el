@@ -79,6 +79,10 @@
     (when (and depth (or since exclude))
       (error "fatal: git upload-pack: deepen and deepen-since (or deepen-not) cannot be used together"))
     (when (or requested server)
+      (when (and (equal depth #x7fffffff) (null server))
+        ;; A complete server can remove every client boundary it knows, even
+        ;; when the requested refs do not reach all of those commits.
+        (setq roots (append roots client) depth nil))
       (when relative
         (let* ((tips (ngit-upload-shallow--commits repo (delq nil (mapcar #'cadr refs))))
                (reachable (ngit-upload-shallow--ancestry repo tips (append server client))))

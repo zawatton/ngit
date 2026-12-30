@@ -2097,7 +2097,7 @@ A tag that is only the source of a refspec is still followed, as in git."
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
         all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs prefetch
-        atomic jobs keep update-head-ok progress negotiate-only show-forced-updates
+        atomic jobs keep update-head-ok progress negotiate-only show-forced-updates unshallow
         submodules submodules-default submodule-prefix (ngit-tr--fetch-tips nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
         (ngit-tr--shallow-since nil) (ngit-tr--shallow-exclude nil)
@@ -2114,8 +2114,13 @@ A tag that is only the source of a refspec is still followed, as in git."
                (setq specs (nconc (reverse args) specs) args nil))
               ((member a '("--prune" "-p")) (setq prune t))
               ((equal a "--no-prune") (setq prune 'off))
+              ((equal a "--unshallow") (setq unshallow t))
               ((ngit-tr--shallow-option-p a)
-               (setq args (ngit-tr--shallow-option repo "fetch" a args)))
+               (let ((was-depth ngit-tr--depth)
+                     (was-relative ngit-tr--depth-relative))
+                 (setq args (ngit-tr--shallow-option repo "fetch" a args))
+                 (when (and was-depth (not (eq was-relative ngit-tr--depth-relative)))
+                   (ngit--die "fatal: options '--deepen' and '--depth' cannot be used together"))))
               ((equal a "--upload-pack")
                (setq ngit-tr--upload-program (or (pop args) (ngit--option-missing "fetch" a))))
               ((or (equal a "--filter") (string-prefix-p "--filter=" a))
@@ -2215,6 +2220,10 @@ A tag that is only the source of a refspec is still followed, as in git."
                                        (string-remove-prefix "--" (string-remove-prefix "-" a)))
                    (ngit--die-with 129 "error: unknown option `%s'" a)))
               ((null remote) (setq remote a)) (t (push a specs)))))
+    (when unshallow
+      (when ngit-tr--depth
+        (ngit--die "fatal: options '--depth' and '--unshallow' cannot be used together"))
+      (ngit-tr--shallow-option repo "fetch" "--unshallow" nil))
     (when stdin-refspecs
       (setq specs
             (nconc (nreverse specs)
@@ -2462,10 +2471,19 @@ A tag that is only the source of a refspec is still followed, as in git."
             (setq mapping
                   (append (seq-remove (lambda (item) (nth 5 item)) mapping)
                           (seq-filter (lambda (item) (nth 5 item)) mapping)))
-            (setq wants nil)
-            (dolist (item (sort (copy-sequence mapping) (lambda (a b) (string< (car a) (car b)))))
-              (push (nth 1 item) wants))
-            (setq wants (nreverse wants))
+            (let ((changed
+                   (when (and (ngit-tr--deepening-p) (not ngit-tr--refetch))
+                     (seq-remove
+                      (lambda (item)
+                        (let ((dest (nth 2 item)))
+                          (and dest (equal (ngit-resolve-ref repo dest) (nth 1 item)))))
+                      mapping))))
+              ;; During an update, a depth applies to the refs actually being
+              ;; fetched. With no changes, send all the tips to deepen them.
+              (setq wants
+                    (mapcar #'cadr
+                            (sort (copy-sequence (or changed mapping))
+                                  (lambda (a b) (string< (car a) (car b)))))))
             (dolist (item mapping)
               (when (and (nth 2 item) (not (equal (car item) "HEAD"))
                          (or verbose (not (equal (ngit-resolve-ref repo (nth 2 item)) (nth 1 item)))))
