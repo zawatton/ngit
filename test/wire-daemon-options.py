@@ -21,7 +21,26 @@ def result(command, env, data):
     return value.returncode, value.stdout, value.stderr
 
 
-def query(exe, git, env, port, options, directory, client=("ls-remote",), trailing=()):
+def idle_result(client, version, directory):
+    if version is not None:
+        packet = f"git-upload-pack /{directory}\0host=127.0.0.1\0\0version={version}\0".encode()
+        client.sendall(b"%04x" % (len(packet) + 4) + packet)
+        client.settimeout(5)
+        advertisement = bytearray()
+        while not advertisement.endswith(b"0000"):
+            chunk = client.recv(4096)
+            if not chunk:
+                raise RuntimeError("daemon closed before its advertisement")
+            advertisement.extend(chunk)
+    client.settimeout(2)
+    try:
+        return 0, client.recv(1024), b""
+    except TimeoutError:
+        return 0, b"connection still open", b""
+
+
+def query(exe, git, env, port, options, directory, client=("ls-remote",), trailing=(),
+          idle=False, version=None):
     command = [exe, "daemon", "--listen=127.0.0.1", f"--port={port}",
                "--reuseaddr", *options]
     with subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
@@ -32,12 +51,15 @@ def query(exe, git, env, port, options, directory, client=("ls-remote",), traili
                     stdout, stderr = server.communicate()
                     return server.returncode, stdout, stderr
                 try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                        break
+                    peer = socket.create_connection(("127.0.0.1", port), timeout=0.2)
+                    break
                 except OSError:
                     time.sleep(0.02)
             else:
                 raise TimeoutError("daemon did not listen")
+            with peer:
+                if idle:
+                    return idle_result(peer, version, directory)
             response = result([git, *client, f"git://127.0.0.1:{port}/{directory}", *trailing],
                               env, b"")
             return tuple(part.replace(str(port).encode(), b"PORT") if isinstance(part, bytes)
@@ -120,6 +142,18 @@ def main():
         ("enable-split", ["--enable", "receive-pack"]),
         ("override-short-name", ["--allow-override=receivepack"]),
         ("override-prefixed-name", ["--forbid-override=git-upload-archive"]),
+        ("listen-omitted", ["--listen"]),
+        ("listen-split", ["--listen", "127.0.0.1"]),
+        ("listen-empty", ["--listen="]),
+        ("port-omitted", ["--port"]),
+        ("port-split", ["--port", "1"]),
+        ("port-empty", ["--port="]),
+        ("port-suffix", ["--port=123x"]),
+        ("port-leading-sign", ["--port=+123"]),
+        ("timeout-split", ["--timeout", "1"]),
+        ("timeout-atoi", ["--timeout=unused"]),
+        ("init-timeout-split", ["--init-timeout", "1"]),
+        ("init-timeout-signed", ["--init-timeout=-1"]),
     ]
     hand = [
         ("base-relative", ["--base-path=base"], "repo.git"),
@@ -178,7 +212,8 @@ def main():
         compare(name, [result([exe, "daemon", "--inetd", *options], env, b"")
                        for exe in (git, ngit)])
 
-    def compare_query(name, options, directory, export_all=True, receive=False):
+    def compare_query(name, options, directory, export_all=True, receive=False,
+                      idle=False, version=None):
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
@@ -186,7 +221,7 @@ def main():
         options = (["--export-all"] if export_all else []) + options
         client = ("-C", "source", "push", "--dry-run") if receive else ("ls-remote",)
         trailing = ("main",) if receive else ()
-        compare(name, [query(exe, git, env, port, options, directory, client, trailing)
+        compare(name, [query(exe, git, env, port, options, directory, client, trailing, idle, version)
                        for exe in (git, ngit)])
 
     for name, options, directory in hand:
@@ -202,6 +237,18 @@ def main():
 
     for name, options, directory, receive in service_options:
         compare_query(name, ["--base-path=base", *options], directory, receive=receive)
+
+    timeouts = [
+        ("initial inherited", ["--timeout=1"], None),
+        ("initial explicit", ["--init-timeout=1"], None),
+        ("initial zero inherits", ["--timeout=1", "--init-timeout=0"], None),
+        ("v0 cleared", ["--init-timeout=1", "--timeout=0"], 0),
+        ("v0 active", ["--init-timeout=1", "--timeout=1"], 0),
+        ("v2 idle", ["--init-timeout=1", "--timeout=1"], 2),
+    ]
+    for name, flags, version in timeouts:
+        compare_query(name, ["--base-path=base", *flags], "repo.git",
+                      idle=True, version=version)
 
     for seed in range(args.seed, args.seed + args.count):
         rng = random.Random(seed)
@@ -230,7 +277,7 @@ def main():
             compare_query(f"seed={seed} case=base-path", options,
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
-    hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options)
+    hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts)
     print(f"wire-daemon-options: {hand_count} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
