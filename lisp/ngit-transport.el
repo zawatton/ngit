@@ -1830,13 +1830,12 @@ A tag that is only the source of a refspec is still followed, as in git."
     table))
 
 (defun ngit-tr--prefetch-refspec (spec)
-  "Return SPEC with its destination moved below refs/prefetch/."
-  (let* ((force (and (string-prefix-p "+" spec) "+"))
-         (body (if force (substring spec 1) spec))
-         (colon (string-search ":" body)))
-    (if (not colon) spec
-      (concat force (substring body 0 (1+ colon)) "refs/prefetch/"
-              (string-remove-prefix "refs/" (substring body (1+ colon)))))))
+  "Move SPEC below refs/prefetch/, or drop it when it has no ref to update."
+  (ngit-tr--validate-refspec spec t)
+  (pcase-let ((`(,src ,dst ,_force ,negative) (ngit-tr--refspec spec)))
+    (cond (negative spec)
+          ((and dst (not (string-prefix-p "refs/tags/" src)))
+           (concat "+" src ":refs/prefetch/" (string-remove-prefix "refs/" dst))))))
 
 (defun ngit-tr--fetch-map (refs specs tracking explicit tags)
   "Return (SOURCE OID DEST FORCE MERGE IGNORE-HEAD) entries in fetch order."
@@ -2263,10 +2262,6 @@ A tag that is only the source of a refspec is still followed, as in git."
           (ngit--die "fatal: --negotiate-only cannot be used with multiple remotes"))
         (ngit-tr--fetch-negotiate-only
          repo (or remote (ngit-tr--default-remote repo)) specs))
-       ((and specs (seq-every-p (lambda (spec) (string-prefix-p "^" spec)) specs))
-        (unless (or append no-write)
-          (ngit-write-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
-        1)
        (batch
             (when atomic
               (ngit--die "fatal: --atomic can only be used when fetching from one remote"))
@@ -2356,14 +2351,17 @@ A tag that is only the source of a refspec is still followed, as in git."
                             (if prune-tags (eq prune-tags t)
                               (ngit-config-bool repo (concat remote-key "pruneTags")
                                                 (ngit-config-bool repo "fetch.pruneTags" nil)))))
-           (tracking (append (mapcar (lambda (spec)
-                                       (if prefetch (ngit-tr--prefetch-refspec spec) spec))
-                                     (ngit-tr--config-all repo (concat remote-key "fetch")))
+           (tracking (ngit-tr--config-all repo (concat remote-key "fetch")))
+           (cli-specs specs)
+           (tracking (append (if prefetch
+                                 (delq nil (mapcar #'ngit-tr--prefetch-refspec tracking))
+                               tracking)
                              (when prune-tags '("refs/tags/*:refs/tags/*"))))
-           (explicit (not (null specs)))
-           (specs (or (and specs (if prefetch
-                                    (mapcar #'ngit-tr--prefetch-refspec specs) specs))
-                      tracking '("HEAD")))
+           (requested (if prefetch
+                          (delq nil (mapcar #'ngit-tr--prefetch-refspec specs))
+                        specs))
+           (explicit (not (null requested)))
+           (specs (or requested tracking '("HEAD")))
            (conn nil) (updates nil) (deletions nil) (auto-tags nil)
            (promisor (and (ngit--partial-p repo)
                           (progn (require 'ngit-promisor)
@@ -2402,8 +2400,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                           (ngit-write-file
                            (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
                         (setq conn (ngit-tr--open-upload repo url))
-                        (let ((prefixes (ngit-tr--ref-prefixes (if explicit specs tracking))))
-                          (when (and (not explicit) merge)
+                        (let ((prefixes (ngit-tr--ref-prefixes (or cli-specs tracking))))
+                          (when (and (not cli-specs) merge)
                             (setq prefixes (append prefixes (list merge))))
                           (when (and prefixes (or tags (not no-tags)))
                             (setq prefixes (append prefixes '("refs/tags/"))))
@@ -2483,6 +2481,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                                     (or (null oid) (ngit-object-exists-p repo (ngit-unhex oid))))
                                   wants)))
               (ngit-tr--receive repo conn adv wants nil mapping)
+              (when (and (null wants) (ngit-tr--deepening-p))
+                (ngit--die-with 1 ""))
               (when (and new-filter (not dry-run)
                          (ngit-config-get repo (concat remote-key "url")))
                 (require 'ngit-promisor)
