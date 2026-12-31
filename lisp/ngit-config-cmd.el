@@ -382,7 +382,7 @@ was set, including an unset miss and a single-value write over duplicates."
     (ngit--config-validate-entry entry nil "config"))
   (let ((file (getenv "GIT_CONFIG")) (selection (and (getenv "GIT_CONFIG") t))
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
-        (action nil) (rest nil) (show-origin nil) (show-scope nil)
+        (action nil) (rest nil) (system-selection nil) (show-origin nil) (show-scope nil)
         (show-names nil) (name-only nil) (null-output nil) (fixed-value nil)
         (default-set nil) (default-value nil) (value-type nil) (url nil)
         (set-value-pattern nil)
@@ -407,7 +407,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--global")
                (setq selection t file (ngit-config-cmd--global-file)))
               ((string= arg "--system")
-               (setq selection t file (or (getenv "GIT_CONFIG_SYSTEM") (ngit--config-system-file))))
+               (setq selection t system-selection t file (or (getenv "GIT_CONFIG_SYSTEM") (ngit--config-system-file))))
               ((string= arg "--worktree")
                (setq selection t file (ngit-config-cmd--worktree-file repo)))
               ((string= arg "--local")
@@ -831,6 +831,8 @@ was set, including an unset miss and a single-value write over duplicates."
             (unless (memq (length rest) '(1 2))
               (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
             (ngit-config-cmd--require-section-key (car rest))
+            (when system-selection
+              (ngit-config-cmd--preflight-lock file))
             (let ((count (if (cadr rest)
                              (ngit-config-cmd--file-value-match-count
                               file (car rest) (cadr rest) fixed-value)
