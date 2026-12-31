@@ -45,7 +45,8 @@ def one_seed(seed, ngit, base, keep, cases):
         pattern = rng.choice(options)
         args = ["config"]
         action = rng.choice(["--get", "--get-all", "--get-regexp", "get-url", "--get-urlmatch",
-                             "--get-color", "--get-colorbool", "--list"])
+                             "--get-color", "--get-colorbool", "--list", "set-value",
+                             "replace-all", "add-comment"])
         if action in ("--get", "--get-all", "--get-regexp", "--list") and rng.random() < 0.25:
             args.append("--show-scope")
             if rng.random() < 0.5:
@@ -65,7 +66,15 @@ def one_seed(seed, ngit, base, keep, cases):
             args.append("--name-only")
         if action in ("--get", "--get-all", "--get-regexp") and rng.random() < 0.5:
             args.append("--fixed-value")
-        if action == "get-url":
+        if action == "set-value":
+            args += ["set", "--value", rng.choice(values), key, rng.choice(["replacement", "new-value", "x"]) ]
+        elif action == "replace-all":
+            args += ["--replace-all", key, rng.choice(["replacement", "new-value", "x"]),
+                     rng.choice(options)]
+        elif action == "add-comment":
+            args += ["--comment", rng.choice(["random comment", "#tag"]), "--add", key,
+                     rng.choice(["replacement", "new-value", "x"])]
+        elif action == "get-url":
             args += ["get", "--url", rng.choice(["https://example.com/a/b", "https://example.com/x",
                                                   "http://example.com/a"]), key]
         elif action == "--get-urlmatch":
@@ -103,14 +112,21 @@ def one_seed(seed, ngit, base, keep, cases):
                 args += [key_arg, pattern]
         want = run(["git"] + args, gitrepo)
         got = run([ngit] + args, ngitrepo)
-        if want != got:
-            bad.append((case, args, want, got))
-    for case, args, want, got in bad:
+        with open(os.path.join(gitrepo, ".git", "config"), "rb") as f:
+            git_config = f.read()
+        with open(os.path.join(ngitrepo, ".git", "config"), "rb") as f:
+            ngit_config = f.read()
+        if want != got or git_config != ngit_config:
+            bad.append((case, args, want, got, git_config, ngit_config))
+    for case, args, want, got, git_config, ngit_config in bad:
         print("seed %d case %d: %r" % (seed, case, args))
         for label, a, b in zip(("status", "stdout", "stderr"), want, got):
             if a != b:
                 print("  %s git  %r" % (label, a if label == "status" else a[:300]))
                 print("  %s ngit %r" % (label, b if label == "status" else b[:300]))
+        if git_config != ngit_config:
+            print("  config git  %r" % git_config[-300:])
+            print("  config ngit %r" % ngit_config[-300:])
     if bad and keep:
         print("kept", top)
     else:

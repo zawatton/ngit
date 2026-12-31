@@ -88,7 +88,7 @@
               (if (string-prefix-p "#" comment) " " " # ")
               (replace-regexp-in-string "\n" "\\n" comment t t) "\n"))))
 
-(defun ngit-config-cmd--set-file (file key value &optional add comment)
+(defun ngit-config-cmd--set-file (file key value &optional add comment value-pattern fixed-value replace-all)
   "Set KEY to VALUE in FILE, or unset it when VALUE is nil.
 With ADD, append a value.  Return nil when Git would report that nothing
 was set, including an unset miss and a single-value write over duplicates."
@@ -117,7 +117,10 @@ was set, including an unset miss and a single-value write over duplicates."
                  (setq section-seen t)
                  (unless key-seen (setq slot i))))
               ('entry
-               (let ((match (and (not add) (string= (aref e 3) full))))
+               (let ((match (and (not add) (string= (aref e 3) full)
+                                 (or (null value-pattern)
+                                     (ngit-config-cmd--value-matches-p
+                                      (string-trim (aref e 4)) value-pattern fixed-value)))))
                  (cond (key-seen (when match (push i matches)))
                        (in-keys
                         (setq slot i section-seen t)
@@ -125,7 +128,7 @@ was set, including an unset miss and a single-value write over duplicates."
         (setq matches (nreverse matches))
         (cond
          ((and (null matches) (null value)) nil)
-         ((and (cdr matches) value) nil)
+         ((and (cdr matches) value (not replace-all)) nil)
          (t
           (let ((seen (vconcat (or matches (list (or slot (max 0 (1- nev)))))))
                 (out nil) (copy-begin 0) (n (length text)) (k 0))
@@ -154,9 +157,11 @@ was set, including an unset miss and a single-value write over duplicates."
                 (when (> copy-end copy-begin)
                   (push (substring text copy-begin copy-end) out)
                   (when (/= (aref text (1- copy-end)) ?\n) (push "\n" out)))
+                (when (and value matches (= k 0))
+                  (push (ngit-config-cmd--pair-with-comment (cdr split) value comment) out))
                 (setq copy-begin replace-end))
               (setq k (1+ k)))
-            (when value
+            (when (and value (null matches))
               (unless section-seen (push (ngit--cfg-section-header base) out))
               (push (ngit-config-cmd--pair-with-comment (cdr split) value comment) out))
             (when (< copy-begin n) (push (substring text copy-begin) out))
@@ -302,6 +307,17 @@ was set, including an unset miss and a single-value write over duplicates."
         (when (string= (car entry) key) (setq count (1+ count)))))
     count))
 
+(defun ngit-config-cmd--file-value-match-count (file key pattern fixed)
+  (let ((count 0) (key (ngit--config-normalize key)))
+    (when (file-readable-p file)
+      (dolist (entry (ngit--config-parse
+                      (decode-coding-string (ngit--read-file file) 'utf-8)))
+        (when (and (string= (car entry) key)
+                   (ngit-config-cmd--value-matches-p
+                    (if (eq (cdr entry) t) "" (cdr entry)) pattern fixed))
+          (setq count (1+ count)))))
+    count))
+
 ;;;###autoload
 (defun ngit-cmd-config-write (repo args)
   "Implement config get/list/set/add/unset and --global."
@@ -312,6 +328,7 @@ was set, including an unset miss and a single-value write over duplicates."
         (action nil) (rest nil) (show-origin nil) (show-scope nil)
         (show-names nil) (name-only nil) (null-output nil) (fixed-value nil)
         (default-set nil) (default-value nil) (value-type nil) (url nil)
+        (set-value-pattern nil)
         (ngit--config-all-origin-lines nil) (comment nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
@@ -370,6 +387,11 @@ was set, including an unset miss and a single-value write over duplicates."
                (setq comment (pop args)))
               ((string-prefix-p "--comment=" arg)
                (setq comment (substring arg 10)))
+              ((string= arg "--value")
+               (unless args (ngit--option-missing "config" arg))
+               (setq set-value-pattern (pop args)))
+              ((string-prefix-p "--value=" arg)
+               (setq set-value-pattern (substring arg 8)))
               ((member arg '("-z" "--null")) (setq null-output t))
               ((string= arg "--fixed-value") (setq fixed-value t))
               ((string= arg "--get-all") (setq action 'get all t))
@@ -382,6 +404,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((member arg '("--list" "-l")) (setq action 'list))
               ((string= arg "--unset") (setq action 'unset))
               ((string= arg "--add") (setq action 'add))
+              ((string= arg "--replace-all") (setq action 'replace-all))
               ((ngit--option-stop-p arg) (setq rest (append (reverse args) rest) args nil))
               ((string-prefix-p "-" arg)
                (or (ngit--option-error "config" arg "error: unknown option '%s'"
@@ -602,19 +625,33 @@ was set, including an unset miss and a single-value write over duplicates."
            ('set
             (unless (= (length rest) 2)
               (ngit--die-with 129 "error: wrong number of arguments"))
-            (if (> (ngit-config-cmd--file-match-count file (car rest)) 1)
+            (if (> (if set-value-pattern
+                       (ngit-config-cmd--file-value-match-count
+                        file (car rest) set-value-pattern fixed-value)
+                     (ngit-config-cmd--file-match-count file (car rest))) 1)
                 (progn
                   (ngit-native-write-stderr
-                   (format (concat "warning: %s has multiple values\n"
-                                   "error: cannot overwrite multiple values with a single value\n"
-                                   "       Use a regexp, --add or --replace-all to change %s.\n")
-                           (ngit--config-normalize (car rest)) (car rest)))
+                   (if set-value-pattern
+                       (format "warning: %s has multiple values\n"
+                               (ngit--config-normalize (car rest)))
+                     (format (concat "warning: %s has multiple values\n"
+                                     "error: cannot overwrite multiple values with a single value\n"
+                                     "       Use a regexp, --add or --replace-all to change %s.\n")
+                             (ngit--config-normalize (car rest)) (car rest))))
                   5)
-              (if (ngit-config-cmd--set-file file (car rest) (cadr rest) nil comment) 0 5)))
+              (if (ngit-config-cmd--set-file file (car rest) (cadr rest) nil comment
+                                            set-value-pattern fixed-value)
+                  0 5)))
            ('add
             (unless (= (length rest) 2)
               (ngit--die-with 129 "error: wrong number of arguments"))
             (ngit-config-cmd--set-file file (car rest) (cadr rest) t comment)
+            0)
+           ('replace-all
+            (unless (memq (length rest) '(2 3))
+              (ngit--die-with 129 "error: wrong number of arguments, should be from 2 to 3"))
+            (ngit-config-cmd--set-file file (car rest) (cadr rest) nil comment
+                                       (or (caddr rest) set-value-pattern) fixed-value t)
             0)
            ('unset
             (unless (= (length rest) 1)
