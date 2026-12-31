@@ -194,7 +194,7 @@ was set, including an unset miss and a single-value write over duplicates."
          (path (and (stringp origin) (string-prefix-p "file:" origin)
                     (expand-file-name (substring origin 5))))
          (home (getenv "HOME")) (xdg (getenv "XDG_CONFIG_HOME"))
-         (system (expand-file-name (or (getenv "GIT_CONFIG_SYSTEM") "/etc/gitconfig")))
+         (system (expand-file-name (or (getenv "GIT_CONFIG_SYSTEM") (ngit--config-system-file))))
          (global (getenv "GIT_CONFIG_GLOBAL"))
          (global-files
           (if global (list (expand-file-name global))
@@ -391,7 +391,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--global")
                (setq selection t file (ngit-config-cmd--global-file)))
               ((string= arg "--system")
-               (setq selection t file (or (getenv "GIT_CONFIG_SYSTEM") "/etc/gitconfig")))
+               (setq selection t file (or (getenv "GIT_CONFIG_SYSTEM") (ngit--config-system-file))))
               ((string= arg "--worktree")
                (setq selection t file (ngit-config-cmd--worktree-file repo)))
               ((string= arg "--local")

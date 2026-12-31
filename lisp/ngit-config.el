@@ -83,6 +83,16 @@ Return (NUMBER . nil) or (nil . invalid/range).  Git uses symmetric bounds."
                (ngit--die "fatal: bad boolean %s value '%s' for '%s'"
                           (if environment "environment" "config") value key))))))
 
+(defun ngit--config-system-file ()
+  "Return the system config path for this ngit installation."
+  (let ((override (getenv "GIT_CONFIG_SYSTEM")))
+    (expand-file-name
+     (if (and override (not (string= override "")))
+         override
+       (if (and (boundp 'ngit-native--dir) ngit-native--dir)
+           "../etc/gitconfig"
+         "/etc/gitconfig")))))
+
 (defun ngit--config-files (repo)
   "Return the config files of REPO, lowest precedence first."
   (let ((home (getenv "HOME"))
@@ -90,7 +100,7 @@ Return (NUMBER . nil) or (nil . invalid/range).  Git uses symmetric bounds."
         (global (getenv "GIT_CONFIG_GLOBAL"))
         (files nil))
     (unless (ngit--config-boolean-value (getenv "GIT_CONFIG_NOSYSTEM") "GIT_CONFIG_NOSYSTEM" t)
-      (push (or (getenv "GIT_CONFIG_SYSTEM") "/etc/gitconfig") files))
+      (push (ngit--config-system-file) files))
     (if global
         (push global files)
       (push (expand-file-name "git/config"
