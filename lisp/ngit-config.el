@@ -35,10 +35,12 @@
   "Non-nil when the current command was invoked with --no-advice.")
 
 (defun ngit--config-bad-line ()
-  (if (eq ngit--config-source-kind 'stdin)
-      (ngit--die "fatal: bad config line %d in standard input" ngit--config-line)
-    (ngit--die "fatal: bad config line %d in file %s"
-               ngit--config-line ngit--config-source)))
+  (cond ((eq ngit--config-source-kind 'stdin)
+         (ngit--die "fatal: bad config line %d in standard input" ngit--config-line))
+        ((eq ngit--config-source-kind 'blob)
+         (ngit--die "fatal: bad config line %d in blob %s" ngit--config-line ngit--config-source))
+        (t (ngit--die "fatal: bad config line %d in file %s"
+                      ngit--config-line ngit--config-source))))
 
 (defun ngit--config-parse-integer (value)
   "Parse Git's base-zero signed int VALUE with an optional K/M/G suffix.
@@ -457,19 +459,19 @@ Git's repository setup reads the local primary config without following includes
 
 (defun ngit--config-read (file repo includes &optional depth display)
   "Read FILE, expanding INCLUDES in place, to Git's maximum DEPTH of ten."
-  (unless (eq file 'stdin)
+  (unless (memq file '(stdin blob))
     (setq display (or display (ngit--config-display-file file repo))
           file (expand-file-name file)))
-  (when (or (eq file 'stdin)
+  (when (or (memq file '(stdin blob))
             (ngit--config-readable file (or display (ngit--config-display-file file repo)) nil (null depth)))
-    (let* ((stdin (eq file 'stdin))
+    (let* ((stdin (eq file 'stdin)) (blob (eq file 'blob))
            (display (if stdin "standard input" (or display (ngit--config-display-file file repo))))
-           (ngit--config-source-kind (if stdin 'stdin 'file))
+           (ngit--config-source-kind (if stdin 'stdin (if blob 'blob 'file)))
            (ngit--config-source display) (ngit--config-line 0)
            (ngit--config-locations nil)
            (depth (or depth 0)) (out nil))
       (ngit--config-parse
-       (if stdin (ngit-config-input--lines ngit--config-input-lines)
+       (if (or stdin blob) (ngit-config-input--lines ngit--config-input-lines)
          (ngit--config-file-text file))
        (lambda (entry)
         (when (and ngit--config-forbid-remote
@@ -492,7 +494,8 @@ Git's repository setup reads the local primary config without following includes
                                 (and (eq (cdr entry) t) (string-prefix-p "diff." (car entry))))))
                        (cons (if stdin "standard input:" (concat "file:" display))
                              ngit--config-line)
-                     (if stdin "standard input:" (concat "file:" display)))
+                     (cond (stdin "standard input:") (blob (concat "blob:" display))
+                           (t (concat "file:" display))))
                    ngit--config-origins))
         (push entry out)
         (when ngit--config-entry-callback (funcall ngit--config-entry-callback entry))
@@ -501,7 +504,7 @@ Git's repository setup reads the local primary config without following includes
                                (string-match "\\.[^.]*\\'" key)
                                (substring key 10 (match-beginning 0))))
                (matches (and includes condition (ngit--config-condition condition (unless stdin file) repo))))
-          (when (and includes
+          (when (and includes (not blob)
                      (or (string= key "include.path")
                          (and matches (string-suffix-p ".path" key))))
             (unless (stringp (cdr entry))
@@ -564,6 +567,18 @@ Git's repository setup reads the local primary config without following includes
 
 (defun ngit--config-load (repo includes &optional file display required)
   "Read one selected FILE or the complete config, including a lazy URL scan."
+  (when (and (consp file) (eq (car file) 'blob))
+    (let* ((spec (cdr file))
+           (hex (let ((ngit-rev-quietly t))
+                  (condition-case nil (ngit-rev-parse repo spec) (error nil))))
+           (obj (and hex (ngit-read-object repo (ngit-unhex hex)))))
+      (unless obj (ngit--die "fatal: unable to read config blob '%s'" spec))
+      (unless (eq (car obj) 'blob)
+        (ngit--die "error: object %s is not a blob" spec))
+      (setq ngit--config-input-lines
+            (progn (require 'ngit-config-input)
+                   (ngit--config-logical-lines (cdr obj))))
+      (setq file 'blob display hex)))
   (when (equal file "-") (setq file 'stdin))
   (let ((top (and repo (ngit-repo-toplevel repo))))
     (when (and display (stringp file) (not (file-name-absolute-p file)))
@@ -577,10 +592,11 @@ Git's repository setup reads the local primary config without following includes
         (ngit--config-sources (if file (list file) (ngit--config-files repo)))
         (ngit--config-parameters (unless file (ngit--config-env-parameters)))
         (ngit--config-input-lines
-         (when (eq file 'stdin)
-           (require 'ngit-config-input)
-           (ngit--config-logical-lines (ngit-config-input--read)))))
-    (when (and required file (not (eq file 'stdin)))
+         (if (eq file 'stdin)
+             (progn (require 'ngit-config-input)
+                    (ngit--config-logical-lines (ngit-config-input--read)))
+           ngit--config-input-lines)))
+    (when (and required file (not (memq file '(stdin blob))))
       (ngit--config-readable (expand-file-name file) (or display file) t t))
     (if file (ngit--config-read file repo includes nil display)
       (ngit--config-sequence repo includes)))))
