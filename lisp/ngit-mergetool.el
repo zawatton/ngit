@@ -147,6 +147,23 @@
       (ngit-write-file file data)
       (cons file (cons file files)))))
 
+(defun ngit-mergetool--read-answer (&optional default-yes)
+  "Read a y/n answer; return `yes' or `no', honoring DEFAULT-YES."
+  (let* ((owner (nl-ffi-memory-allocate 1))
+         (addr (nl-ffi-memory-address owner)) (answer nil) (done nil))
+    (unwind-protect
+        (while (not done)
+          (let ((n (ngit-native-fd-read 0 addr 1)))
+            (cond ((<= n 0) (setq done t))
+                  ((= (aref (ptr-read-bytes addr 1) 0) ?\n)
+                   (setq answer (if default-yes 'yes 'no) done t))
+                  ((memq (aref (ptr-read-bytes addr 1) 0) '(?y ?Y))
+                   (setq answer 'yes done t))
+                  ((memq (aref (ptr-read-bytes addr 1) 0) '(?n ?N))
+                   (setq answer 'no done t)))))
+      (nl-ffi-memory-release owner))
+    answer))
+
 (defun ngit-mergetool--run-one (repo path stages command name keep-backup keep-temporaries)
   "Run COMMAND for PATH with conflict STAGES; return command status."
   (require 'ngit-diff-helper)
@@ -159,7 +176,13 @@
          (base-result (ngit-mergetool--stage-file repo path "BASE" base-entry (cdr local-result)))
          (remote-result (ngit-mergetool--stage-file repo path "REMOTE" remote-entry (cdr base-result)))
          (local (car local-result)) (base (car base-result)) (remote (car remote-result))
-         (command-result nil) (backup (concat merged ".orig")))
+         (command-result nil) (backup (concat merged ".orig"))
+         (before (if (file-exists-p merged)
+                     (with-temp-buffer
+                       (set-buffer-multibyte nil)
+                       (insert-file-contents-literally merged)
+                       (buffer-string))
+                   :missing)))
     (unwind-protect
         (progn
           (setq files (cdr remote-result))
@@ -175,7 +198,19 @@
                  (list (concat "LOCAL=" local) (concat "BASE=" base)
                        (concat "REMOTE=" remote) (concat "MERGED=" merged))))
           (unless (string= (cdr command-result) "") (princ (cdr command-result)))
-          (car command-result))
+          (if (/= (or (car command-result) 1) 0)
+              (car command-result)
+            (if (or (ngit-config-bool repo (concat "mergetool." name ".trustExitCode") nil)
+                    (if (file-exists-p merged)
+                        (with-temp-buffer
+                          (set-buffer-multibyte nil)
+                          (insert-file-contents-literally merged)
+                          (not (equal before (buffer-string))))
+                      (not (eq before :missing))))
+                0
+              (princ (format "%s seems unchanged.\nWas the merge successful [y/n]? "
+                             (decode-coding-string path 'utf-8)))
+              (if (eq (ngit-mergetool--read-answer) 'yes) 0 1))))
       (unless keep-temporaries
         (dolist (file files)
           (when (file-exists-p file) (delete-file file)))))))
@@ -212,6 +247,7 @@
                              (ngit-mergetool--builtin-command repo name))))
            (keep-backup (ngit-config-bool repo "mergetool.keepbackup" t))
            (keep-temporaries (ngit-config-bool repo "mergetool.keeptemporaries" nil))
+           (prompt (ngit-config-bool repo "mergetool.prompt" t))
            (conflicts (ngit-mergetool--unmerged repo)) (status 0))
       (unless (ngit-repo-toplevel repo)
         (ngit--die "fatal: this operation must be run in a work tree"))
@@ -228,10 +264,10 @@
                      (aref (cdr conflict) 3))
             (princ (format "\nNormal merge conflict for '%s':\n  {local}: modified file\n  {remote}: modified file\n"
                            (decode-coding-string (car conflict) 'utf-8))))
-          (unless no-prompt
-            (ngit-native-write-stderr "error: mergetool prompt is not available yet\n")
-            (setq status 1))
-          (when no-prompt
+          (when (or no-prompt (not prompt)
+                    (progn
+                      (princ (format "Hit return to start merge resolution tool (%s): " name))
+                      (not (eq (ngit-mergetool--read-answer t) 'no))))
             (let ((result (ngit-mergetool--run-one
                            repo (car conflict) (cdr conflict) command name
                            keep-backup keep-temporaries)))
