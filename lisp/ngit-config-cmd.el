@@ -579,8 +579,8 @@ was set, including an unset miss and a single-value write over duplicates."
                              (= (length rest) 3))
                         (and (memq action '(get unset unset-all get-regexp))
                              (= (length rest) 2)))))
-      (ngit--die-with 129
-        "error: --fixed-value only applies with 'value-pattern'"))
+      (ngit--die-with 128
+        "fatal: --fixed-value only applies with 'value-pattern'"))
     (when (and url (or all (eq action 'get-regexp) set-value-pattern))
       (ngit--die "fatal: --url= cannot be used with --all, --regexp or --value"))
     (when (and value-type (memq action '(get-color get-colorbool)))
@@ -843,7 +843,7 @@ was set, including an unset miss and a single-value write over duplicates."
             (unless (memq (length rest) '(2 3))
               (ngit--die-with 129 "error: wrong number of arguments"))
             (when (and fixed-value (null (or (caddr rest) set-value-pattern)))
-              (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
+              (ngit--die-with 128 "fatal: --fixed-value only applies with 'value-pattern'"))
             (ngit-config-cmd--require-section-key (car rest))
             (let ((write-value (if (and value-type (not (equal value-type "expiry-date")))
                                    (ngit-config-cmd--typed-value
