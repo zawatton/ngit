@@ -367,7 +367,9 @@ was set, including an unset miss and a single-value write over duplicates."
   (unless (string-search "." key)
     (ngit--die-with 2 "error: key does not contain a section: %s" key))
   (unless (ngit-config-cmd--key-valid-p key)
-    (ngit--die-with 1 "error: invalid key: %s" key)))
+    (if (string-suffix-p "." key)
+        (ngit--die-with 1 "error: key does not contain variable name: %s" key)
+      (ngit--die-with 1 "error: invalid key: %s" key))))
 
 (defun ngit-config-cmd--key-valid-p (key)
   "Whether KEY has a nonempty section and variable without whitespace."
@@ -522,7 +524,9 @@ was set, including an unset miss and a single-value write over duplicates."
       (ngit--die "fatal: unrecognized --type argument, %s" value-type))
     (when (and (string= (symbol-name action) "get") (car rest)
                (not (ngit-config-cmd--key-valid-p (car rest))))
-      (ngit--die-with 1 "error: invalid key: %s" (car rest)))
+      (if (string-suffix-p "." (car rest))
+          (ngit--die-with 1 "error: key does not contain variable name: %s" (car rest))
+        (ngit--die-with 1 "error: invalid key: %s" (car rest))))
     (when (and value-type (memq action '(get-color get-colorbool)))
       (ngit--die-with 129 "error: --get-color and variable type are incoherent"))
     (when (and name-only (not (memq action '(list get-regexp))))
