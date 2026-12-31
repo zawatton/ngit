@@ -128,6 +128,9 @@
                        "\\.exe\\'" "" (substring (file-name-nondirectory file) 4))))
             (when (and (file-executable-p file) (not (file-directory-p file))
                        (not (member name ngit-cli--git-2473-builtins))
+                       (not (and (not (and (boundp 'ngit--exec-path-option) ngit--exec-path-option))
+                                 (not (getenv "GIT_EXEC_PATH"))
+                                 (member name '("cvsserver" "shell"))))
                        (not (and exec-path
                                  (let ((base (expand-file-name (concat "git-" name)
                                                                exec-path)))
