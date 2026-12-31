@@ -91,6 +91,23 @@ for editor in : false; do
     exit 1
   fi
 done
+cat >"$root/editor.sh" <<'EOF'
+#!/bin/sh
+printf '\n[edited]\n\tvalue = yes\n' >>"$1"
+EOF
+chmod +x "$root/editor.sh"
+export GIT_EDITOR="$root/editor.sh"
+set +e
+cd "$root/repo" || exit 1
+git config --edit >"$root/git.out" 2>"$root/git.err"; gs=$?
+cd "$root/ngit-repo" || exit 1
+"$ngit" config --edit >"$root/ngit.out" 2>"$root/ngit.err"; ns=$?
+set -e
+if [ "$gs" -ne "$ns" ] || ! cmp -s "$root/git.out" "$root/ngit.out" || ! cmp -s "$root/git.err" "$root/ngit.err" || ! cmp -s "$root/repo/.git/config" "$root/ngit-repo/.git/config" || [ -e "$root/ngit-repo/.git/config.lock" ]; then
+  printf 'FAIL config edit with modifying editor (git=%s ngit=%s)\n' "$gs" "$ns" >&2
+  diff -u "$root/repo/.git/config" "$root/ngit-repo/.git/config" >&2 || :
+  exit 1
+fi
 unset GIT_EDITOR
 cmp "$root/repo/.git/config" "$root/ngit-repo/.git/config"
-printf 'PASS config value patterns, writes, section edits, editor, typed values, regexp, URL/color, scope, names, and NUL output: 89 cases\n'
+printf 'PASS config value patterns, writes, section edits, editor, typed values, regexp, URL/color, scope, names, and NUL output: 90 cases\n'
