@@ -347,14 +347,14 @@ done
 
 (defun ngit-filter-branch--import-state (repo directory ref)
   "Load prior commit mappings stored under REF."
-  (when ref
-    (ngit-native-write-stderr
-     (format (if (ngit-resolve-ref repo ref) "Loading rewrite state from %s\n"
-               "Branch %s does not exist. Will create\n") ref)))
   (let* ((oid (and ref (ngit-resolve-ref repo ref)))
          (blob (and oid (condition-case nil
                             (ngit-rev-parse repo (concat oid ":filter.map"))
                           (error nil)))))
+    (when ref
+      (ngit-native-write-stderr
+       (if oid (format "Populating map from %s (%s)\n" ref oid)
+         (format "Branch %s does not exist. Will create\n" ref))))
     (when blob
       (dolist (line (split-string (ngit-filter-branch--object repo blob) "\n" t))
         (when (string-match "\\`\\([[:xdigit:]]+\\):\\(.*\\)\\'" line)
