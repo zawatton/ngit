@@ -561,6 +561,7 @@ was set, including an unset miss and a single-value write over duplicates."
                (memq action '(set add unset unset-all replace-all rename-section remove-section edit)))
       (ngit-config-cmd--preflight-lock file))
     (when (and value-type
+               (not (equal value-type "expiry-date"))
                (memq action '(set add replace-all))
                (memq (length rest) '(2 3)))
       (ngit-config-cmd--typed-value (cadr rest) (car rest) value-type))
@@ -795,7 +796,7 @@ was set, including an unset miss and a single-value write over duplicates."
             (when (and fixed-value (null (or (caddr rest) set-value-pattern)))
               (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
             (ngit-config-cmd--require-section-key (car rest))
-            (let ((write-value (if value-type
+            (let ((write-value (if (and value-type (not (equal value-type "expiry-date")))
                                    (ngit-config-cmd--typed-value
                                     (cadr rest) (car rest) value-type)
                                  (cadr rest))))
@@ -830,7 +831,7 @@ was set, including an unset miss and a single-value write over duplicates."
               (ngit--die-with 129 "error: wrong number of arguments, should be from 2 to 3"))
             (ngit-config-cmd--require-section-key (car rest))
             (ngit-config-cmd--set-file file (car rest)
-                                       (if value-type
+                                       (if (and value-type (not (equal value-type "expiry-date")))
                                            (ngit-config-cmd--typed-value
                                             (cadr rest) (car rest) value-type)
                                          (cadr rest)) nil comment
