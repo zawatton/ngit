@@ -371,6 +371,12 @@ networking disabled and image pulls disabled.
   the filter shell alive across commits so setup functions and variables
   can be reused. Tree and index filters use a temporary worktree and
   index. The command writes objects and refs through ngit's own plumbing.
+- =lisp/ngit-subtree.el= integrates trees with the existing read-tree,
+  merge and transport commands. Its split walk tracks rewritten parents
+  and checks prior subtree markers in commit messages.
+- =lisp/ngit-instaweb.el= writes server configuration under =gitweb/= in
+  the repository's Git directory. It starts the selected server and
+  uses Gitweb assets supplied by a local installation.
 - =lisp/ngit-line-range.el= — reads the ranges of =-L= for log, show and blame.
 - =lisp/ngit-blame.el=, =lisp/ngit-grep.el=, =lisp/ngit-describe.el= (with
   name-rev, shortlog and rev-list), =lisp/ngit-lines.el= (line scans).

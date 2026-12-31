@@ -2,6 +2,8 @@
 """Compare ngit's tool commands with Git on random cases."""
 import os
 import random
+import signal
+import socket
 import shutil
 import subprocess
 import sys
@@ -284,7 +286,7 @@ MERGETOOL_HAND = (
 )
 
 
-def hand_mergetool(git, ngit, keep):
+def hand_mergetool(git, ngit, keep, cases=MERGETOOL_HAND, seed=0):
     import re
     import shlex
 
@@ -310,6 +312,8 @@ def hand_mergetool(git, ngit, keep):
     def write(name, data):
         with open(os.path.join(repo, name), 'w', encoding='utf-8') as stream:
             stream.write(data)
+            if seed and name != 'order':
+                stream.write(f'context {seed}\n')
 
     command('init', '-q', '-b', 'main')
     command('config', 'merge.tool', 'take')
@@ -346,7 +350,7 @@ def hand_mergetool(git, ngit, keep):
                       rb'\1N', value)
 
     differences = 0
-    for n, (description, options, answers) in enumerate(MERGETOOL_HAND, 1):
+    for n, (description, options, answers) in enumerate(cases, 1):
         cfg, separator, opts = options.partition(' + ')
         args = [*shlex.split(cfg), 'mergetool', *shlex.split(opts)] if separator else [
             'mergetool', *shlex.split(cfg)]
@@ -372,7 +376,7 @@ def hand_mergetool(git, ngit, keep):
                 print(f'  repository files differ {changed!r}')
             if keep:
                 shutil.copytree(repo, os.path.join(root, f'failure-{n}'), symlinks=True)
-    print(f'{len(MERGETOOL_HAND)} mergetool hand cases, {differences} differences')
+    print(f'{len(cases)} mergetool hand cases, {differences} differences')
     if keep:
         print(f'kept {root}')
     else:
@@ -444,7 +448,7 @@ SUBTREE_HAND = (
 )
 
 
-def hand_history(git, ngit, keep, verb, cases):
+def hand_history(git, ngit, keep, verb, cases, seed=0):
     import re
     import shlex
 
@@ -475,6 +479,8 @@ def hand_history(git, ngit, keep, verb, cases):
         for name in ('a', 'b c', 'd/file', 'd/café'):
             with open(os.path.join(repo, name), 'w', encoding='utf-8') as stream:
                 stream.write(f'{tick} {name}\n')
+                if seed:
+                    stream.write(f'context {seed * tick}\n')
         command('add', '--', '.')
         command('commit', '-qm', f'change {tick}')
     command('tag', '-am', 'annotated', 'marked', 'HEAD~1')
@@ -507,7 +513,8 @@ def hand_history(git, ngit, keep, verb, cases):
             p = subprocess.run([executable, *args], cwd=repo, env=env, input=b'',
                                capture_output=True, timeout=60)
             state = {key: value for key, value in snapshot(repo).items()
-                     if not any(key.startswith(f'.git/{name}/') for name in ('objects', 'logs'))}
+                     if not any(key == f'.git/{name}' or key.startswith(f'.git/{name}/')
+                                for name in ('objects', 'logs', 'subtree-cache'))}
             state[os.path.join('.git', 'index')] = command('ls-files', '--stage', '-z')
             state['objects'] = command('cat-file', '--batch-all-objects', '--batch-check')
             state['refs'] = command('for-each-ref')
@@ -531,6 +538,186 @@ def hand_history(git, ngit, keep, verb, cases):
     return int(differences != 0)
 
 
+INSTAWEB_HAND = (
+    ('default install configuration', '--httpd=lighttpd start'),
+    ('bind to localhost', '--local --httpd=lighttpd --port=8125 start'),
+    ('short port and daemon options', '-p 8126 -d lighttpd --start'),
+    ('configured server and port', 'start'),
+    ('stop without a running daemon', '--stop'),
+    ('restart without a running daemon', '--restart'),
+    ('start, stop and restart in sequence', 'start | stop | restart'),
+    ('HTTP daemon with explicit flags', '--httpd="lighttpd -f" --port=8127 start'),
+    ('browser invocation', '--browser=firefox --port=8128'),
+    ('Apache module path', '--httpd=apache2 --module-path=missing --local start'),
+    ('Mongoose configuration', '--httpd=mongoose --port=8129 start'),
+    ('an unrecognized daemon', '--httpd=nginx start'),
+    ('a daemon missing from PATH', '--httpd=missing-daemon start'),
+    ('unknown option', '--no-such'),
+    ('unsupported option prefix', '--por=8127 start'),
+    ('help', '-h'),
+)
+
+
+def hand_instaweb(git, ngit, keep, cases=INSTAWEB_HAND, seed=0):
+    import shlex
+
+    root = os.path.abspath('instaweb-hand')
+    repo = os.path.join(root, 'r')
+    saved = os.path.join(root, 'initial')
+    home = os.path.join(root, 'home')
+    tools = os.path.join(root, 'path')
+    assets = os.path.join(root, 'assets')
+    for path in (repo, home, tools, assets):
+        os.makedirs(path)
+    # The daemon and browser are stand-ins. No network socket is opened.
+    script = ('#!/bin/sh\nprintf "%s:" "${0##*/}" >>"$WEB_CAPTURE"\n'
+              'printf " [%s]" "$@" >>"$WEB_CAPTURE"\nprintf "\\n" >>"$WEB_CAPTURE"\n')
+    server = os.path.join(tools, 'ready.py')
+    with open(server, 'w') as stream:
+        stream.write("""import http.server
+import os
+import sys
+import time
+class Ready(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'ready')
+    do_HEAD = do_GET
+server = http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), Ready)
+server.timeout = .2
+for path in sys.argv[2:]:
+    with open(path, 'w') as stream:
+        stream.write(str(os.getpid()) + '\\n')
+until = time.monotonic() + 8
+while time.monotonic() < until:
+    server.handle_request()
+""")
+    for name in ('lighttpd', 'apache2', 'mongoose', 'nginx', 'firefox'):
+        path = os.path.join(tools, name)
+        with open(path, 'w') as stream:
+            if name == 'firefox':
+                stream.write('#!/bin/sh\n'
+                             'case "$1" in -version|--version) echo "Mozilla Firefox 128.0"; exit;; esac\n')
+                stream.write(script[10:])
+            else:
+                stream.write(script)
+            if name == 'lighttpd':
+                stream.write(r'''if test "$WEB_LIVE" = 1; then
+    for conf do :; done
+    pidfile=$(sed -n 's/^server.pid-file = "\(.*\)"$/\1/p' "$conf")
+    port=$(sed -n 's/^server.port = //p' "$conf")
+    python3 "$WEB_SERVER" "$port" "$pidfile" "$WEB_SERVER_PID" </dev/null >/dev/null 2>&1 &
+fi
+''')
+        os.chmod(path, 0o755)
+    with open(os.path.join(assets, 'gitweb.cgi'), 'w') as stream:
+        stream.write('#!/bin/sh\n')
+    capture = os.path.join(root, 'capture')
+    env = dict(os.environ, HOME=home, PATH=tools + os.pathsep + os.environ['PATH'],
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', LC_ALL='C',
+               GIT_ALLOW_PROTOCOL='file', GITWEBDIR=assets, WEB_CAPTURE=capture,
+               WEB_SERVER=server, WEB_SERVER_PID=os.path.join(root, 'server-pid'))
+    for args in (('init', '-q', '-b', 'main'), ('config', 'instaweb.httpd', 'lighttpd'),
+                 ('config', 'instaweb.port', str(8130 + seed % 10)), ('config', 'instaweb.local', 'true'),
+                 ('config', 'browser.firefox.path', os.path.join(tools, 'firefox'))):
+        subprocess.run([git, *args], cwd=repo, env=env, capture_output=True, check=True)
+    shutil.copytree(repo, saved)
+    differences = 0
+    for number, (description, options) in enumerate(cases, 1):
+        result = []
+        commands = [['instaweb', *shlex.split(command)] for command in options.split(' | ')]
+        if '--browser=firefox' in commands[0]:
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0))
+                port = sock.getsockname()[1]
+            commands[0] = [f'--port={port}' if word.startswith('--port=') else word
+                           for word in commands[0]]
+        for executable in (git, ngit):
+            shutil.rmtree(repo)
+            shutil.copytree(saved, repo)
+            with open(capture, 'wb'):
+                pass
+            records = []
+            for args in commands:
+                import re
+
+                live = '--browser=firefox' in args
+                case_env = dict(env, WEB_LIVE='1' if live else '0')
+                try:
+                    p = subprocess.run([executable, *args], cwd=repo, env=case_env, input=b'',
+                                       capture_output=True, timeout=20)
+                    stdout = re.sub(rb"(Waiting for '[^']+' to start )\.+", rb'\1.', p.stdout)
+                    records.append((p.returncode, stdout, p.stderr))
+                except subprocess.TimeoutExpired as error:
+                    records.append(('timeout', error.stdout, error.stderr))
+                finally:
+                    marker = case_env['WEB_SERVER_PID']
+                    if live and os.path.exists(marker):
+                        try:
+                            with open(marker) as stream:
+                                pid = int(stream.read())
+                            with open(f'/proc/{pid}/cmdline', 'rb') as stream:
+                                if os.fsencode(server) in stream.read().split(b'\0'):
+                                    os.kill(pid, signal.SIGTERM)
+                        except (ProcessLookupError, FileNotFoundError):
+                            pass
+                        os.unlink(marker)
+            with open(capture, 'rb') as stream:
+                log = stream.read()
+            files = snapshot(repo)
+            pid = os.path.join('.git', 'pid')
+            if pid in files:
+                files[pid] = ('pid',)
+            result.append((records, log, files))
+        want, got = result
+        if want != got:
+            differences += 1
+            print(f'hand case {number}, {description}: {commands!r}')
+            print(f'  git {want[:2]!r}\n  ngit {got[:2]!r}')
+            changed = sorted(k for k in want[2].keys() | got[2].keys()
+                             if want[2].get(k) != got[2].get(k))
+            if changed:
+                print(f'  repository files differ {changed!r}')
+            if keep:
+                shutil.copytree(repo, os.path.join(root, f'failure-{number}'))
+    print(f'{len(cases)} instaweb hand cases, {differences} differences')
+    if keep:
+        print(f'kept {root}')
+    else:
+        shutil.rmtree(root)
+    return int(differences != 0)
+
+
+def random_case(seed, git, ngit, case_root, home, keep):
+    """Generate a tool case and execute both clients in equal repositories."""
+    import contextlib
+    import io
+
+    rng = random.Random(seed)
+    verb = ('difftool', 'mergetool', 'subtree', 'filter-branch', 'instaweb')[seed % 5]
+    if verb == 'difftool':
+        bad = one_case(seed, 0, ngit, case_root, home)
+        return (verb, bad) if bad else None
+    cwd = os.getcwd()
+    report = io.StringIO()
+    try:
+        os.chdir(case_root)
+        with contextlib.redirect_stdout(report):
+            if verb == 'mergetool':
+                case = rng.choice(MERGETOOL_HAND)
+                status = hand_mergetool(git, ngit, keep, (case,), seed)
+            elif verb == 'instaweb':
+                case = rng.choice(INSTAWEB_HAND)
+                status = hand_instaweb(git, ngit, keep, (case,), seed)
+            else:
+                case = rng.choice(SUBTREE_HAND if verb == 'subtree' else FILTER_BRANCH_HAND)
+                status = hand_history(git, ngit, keep, verb, (case,), seed)
+    finally:
+        os.chdir(cwd)
+    return (verb, case, report.getvalue()) if status else None
+
+
 def worker(argv):
     import argparse
     parser = argparse.ArgumentParser()
@@ -538,7 +725,7 @@ def worker(argv):
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--hand", nargs="?", const="difftool", choices=("difftool", "mergetool", "filter-branch", "subtree"))
+    parser.add_argument("--hand", nargs="?", const="difftool", choices=("difftool", "mergetool", "filter-branch", "subtree", "instaweb"))
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args(argv)
     ngit = os.path.abspath(args.ngit)
@@ -554,6 +741,8 @@ def worker(argv):
         return hand_history(git, ngit, args.keep, args.hand, FILTER_BRANCH_HAND)
     if args.hand == "subtree":
         return hand_history(git, ngit, args.keep, args.hand, SUBTREE_HAND)
+    if args.hand == "instaweb":
+        return hand_instaweb(git, ngit, args.keep)
     seeds = []
     for part in args.seeds.split(","):
         lo, sep, hi = part.partition("-")
@@ -570,7 +759,7 @@ def worker(argv):
         os.mkdir(home)
         case_root = os.path.join(root, "seed-%d" % seed)
         os.mkdir(case_root)
-        bad = one_case(seed, 0, ngit, case_root, home)
+        bad = random_case(seed, git, ngit, case_root, home, args.keep)
         if bad:
             failures += 1
             print("seed %d case 0: %r" % (seed, bad))

@@ -442,6 +442,10 @@ tools. It can use directories or individual files. When the directory tool
 and the worktree both edit the same file independently, ngit keeps the
 worktree file and reports the location of the temporary copy.
 
+=filter-branch= runs user filters in a POSIX shell. Filters that invoke
+=git= use the executable available in their =PATH=. =instaweb= needs a
+local Gitweb installation and the selected server executable.
+
 OAuth login flows, Windows console credential prompts,
 shallow fetch and WebDAV push over dumb HTTP,
 IPv6 in the native HTTP transport, exact Git daemon log formatting, an
