@@ -72,11 +72,11 @@ line's newline.  VALUE is t for a key without `='."
     (when (< i n) (setq i (1+ i)))
     (list (apply #'string (nreverse name)) value i)))
 
-(defun ngit--cfg-events (text)
+(defun ngit--cfg-events (text &optional source)
   "Parse events of config TEXT: a vector of [TYPE BEGIN END VAR VALUE],
 TYPE one of whitespace, comment, section, entry; VAR the section for a
 section event and the full key for an entry."
-  (let ((n (length text)) (pos 0) (events nil) (base "") (comment nil) (prev nil))
+  (let ((n (length text)) (pos 0) (line 1) (events nil) (base "") (comment nil) (prev nil))
     (while (< pos n)
       (let ((c (aref text pos)))
         (cond
@@ -84,7 +84,7 @@ section event and the full key for an entry."
           (unless (eq (car prev) 'whitespace)
             (setq prev (list 'whitespace pos nil nil))
             (push prev events))
-          (setq comment nil pos (1+ pos)))
+          (setq comment nil line (1+ line) pos (1+ pos)))
          (comment (setq pos (1+ pos)))
          ((ngit--cfg-space-p c)
           (unless (eq (car prev) 'whitespace)
@@ -106,7 +106,7 @@ section event and the full key for an entry."
             (setq prev (list 'entry pos (concat base "." (nth 0 r)) (nth 1 r)))
             (push prev events)
             (setq pos (nth 2 r))))
-         (t (ngit--die "fatal: bad config line in %s" "config")))))
+         (t (if source (ngit--die "fatal: bad config line %d in file %s" line source) (ngit--die "fatal: bad config line in %s" "config"))))))
     (setq events (nreverse events))
     ;; Each event ends where the next one begins.
     (let ((v (make-vector (length events) nil)) (i 0) (rest events))

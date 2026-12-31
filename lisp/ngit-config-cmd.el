@@ -109,7 +109,7 @@ was set, including an unset miss and a single-value write over duplicates."
            file (concat (ngit--cfg-section-header base)
                         (ngit-config-cmd--pair-with-comment (cdr split) value comment)))
           t)
-      (let* ((events (ngit--cfg-events text))
+      (let* ((events (ngit--cfg-events text file))
              (nev (length events))
              (slot nil) (matches nil) (key-seen nil) (section-seen nil)
              (in-keys nil) (keys-flags (make-vector nev nil)))
