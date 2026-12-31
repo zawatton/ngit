@@ -337,6 +337,15 @@ was set, including an unset miss and a single-value write over duplicates."
   (unless (string-search "." key)
     (ngit--die-with 2 "error: key does not contain a section: %s" key)))
 
+(defun ngit-config-cmd--key-valid-p (key)
+  "Whether KEY has a nonempty section and variable without whitespace."
+  (let ((i (1- (length key))) dot)
+    (while (and (>= i 0) (not dot))
+      (when (= (aref key i) ?.) (setq dot i))
+      (setq i (1- i)))
+    (and dot (> dot 0) (< dot (1- (length key)))
+         (not (string-match-p "[[:space:]]" (substring key (1+ dot)))))))
+
 (defun ngit-config-cmd--file-value-match-count (file key pattern fixed)
   (let ((count 0) (key (ngit--config-normalize key)))
     (when (file-readable-p file)
@@ -480,6 +489,9 @@ was set, including an unset miss and a single-value write over duplicates."
     (when (and value-type
                (not (member value-type '("bool" "int" "bool-or-int" "bool-or-str" "color" "path" "expiry-date"))))
       (ngit--die "fatal: unrecognized --type argument, %s" value-type))
+    (when (and (string= (symbol-name action) "get") (car rest)
+               (not (ngit-config-cmd--key-valid-p (car rest))))
+      (ngit--die-with 1 "error: invalid key: %s" (car rest)))
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
     (when (and show-origin (not (memq action '(list get get-all get-regexp))) )
