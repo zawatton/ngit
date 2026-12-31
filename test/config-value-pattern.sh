@@ -51,5 +51,18 @@ for args in '--get demo.value alpha' '--get demo.value beta' '--get demo.value z
       ;;
   esac
 done
+for args in '--unset demo.value ^alpha$' '--unset-all demo.value ^beta$' '--fixed-value --unset-all demo.value a.*'; do
+  set +e
+  cd "$root/repo" || exit 1
+  git config $args >"$root/git.out" 2>"$root/git.err"; gs=$?
+  cd "$root/ngit-repo" || exit 1
+  "$ngit" config $args >"$root/ngit.out" 2>"$root/ngit.err"; ns=$?
+  set -e
+  if [ "$gs" -ne "$ns" ] || ! cmp -s "$root/git.out" "$root/ngit.out" || ! cmp -s "$root/git.err" "$root/ngit.err" || ! cmp -s "$root/repo/.git/config" "$root/ngit-repo/.git/config"; then
+    printf 'FAIL config mutation %s (git=%s ngit=%s)\n' "$args" "$gs" "$ns" >&2
+    diff -u "$root/repo/.git/config" "$root/ngit-repo/.git/config" >&2 || :
+    exit 1
+  fi
+done
 cmp "$root/repo/.git/config" "$root/ngit-repo/.git/config"
-printf 'PASS config value patterns, write filters/comments, typed values, regexp, URL/color, scope, names, and NUL output: 80 cases\n'
+printf 'PASS config value patterns, write filters/comments, typed values, regexp, URL/color, scope, names, and NUL output: 83 cases\n'

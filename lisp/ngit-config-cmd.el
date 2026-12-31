@@ -655,15 +655,19 @@ was set, including an unset miss and a single-value write over duplicates."
                                        (or (caddr rest) set-value-pattern) fixed-value t)
             0)
            ('unset
-            (unless (= (length rest) 1)
-              (ngit--die-with 129 "error: wrong number of arguments"))
-            (let ((count (ngit-config-cmd--file-match-count file (car rest))))
+            (unless (memq (length rest) '(1 2))
+              (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
+            (let ((count (if (cadr rest)
+                             (ngit-config-cmd--file-value-match-count
+                              file (car rest) (cadr rest) fixed-value)
+                           (ngit-config-cmd--file-match-count file (car rest)))))
               (cond ((= count 0) 5)
                     ((> count 1)
                      (ngit-native-write-stderr
                       (format "warning: %s has multiple values\n" (ngit--config-normalize (car rest))))
                      5)
-                    (t (ngit-config-cmd--set-file file (car rest) nil) 0))))
+                    (t (ngit-config-cmd--set-file file (car rest) nil nil nil
+                                                  (cadr rest) fixed-value) 0))))
            ('unset-all
             (unless (memq (length rest) '(1 2))
               (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
