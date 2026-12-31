@@ -464,9 +464,16 @@ was set, including an unset miss and a single-value write over duplicates."
     (setq ngit-config-cmd--nul-separator null-output)
     (setq ngit--config-all-origin-lines (member value-type '("color" "expiry-date")))
     (unless action
-      (setq action (cond ((= (length rest) 1) 'get)
-                         ((= (length rest) 2) 'set)
-                         (t (ngit--die-with 129 "error: no action specified")))))
+      (setq action
+             (cond ((= (length rest) 1) 'get)
+                   ((= (length rest) 2) 'set)
+                   ((and (= (length rest) 3)
+                         (not (member (car rest)
+                                      '("get" "get-all" "get-regexp" "get-urlmatch"
+                                        "get-color" "get-colorbool" "list" "set" "add"
+                                        "unset" "unset-all" "replace-all" "rename-section"
+                                        "remove-section")))) 'set)
+                   (t (ngit--die-with 129 "error: no action specified")))))
     (when (and (consp file) (eq (car file) 'blob)
                (not (memq action '(list get get-all get-regexp get-urlmatch get-color get-colorbool))))
       (ngit--die "fatal: writing config blobs is not supported"))
@@ -483,9 +490,16 @@ was set, including an unset miss and a single-value write over duplicates."
     (when (and default-set (or (not (eq action 'get)) all))
       (ngit--die-with 129 "error: --default is only applicable to --get"))
     (unless action
-      (setq action (cond ((= (length rest) 1) 'get)
-                         ((= (length rest) 2) 'set)
-                         (t (ngit--die-with 129 "error: no action specified")))))
+      (setq action
+             (cond ((= (length rest) 1) 'get)
+                   ((= (length rest) 2) 'set)
+                   ((and (= (length rest) 3)
+                         (not (member (car rest)
+                                      '("get" "get-all" "get-regexp" "get-urlmatch"
+                                        "get-color" "get-colorbool" "list" "set" "add"
+                                        "unset" "unset-all" "replace-all" "rename-section"
+                                        "remove-section")))) 'set)
+                   (t (ngit--die-with 129 "error: no action specified")))))
     (pcase action
       ('list
        (when rest (ngit--die-with 129 "error: wrong number of arguments"))
