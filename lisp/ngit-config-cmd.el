@@ -340,12 +340,26 @@ was set, including an unset miss and a single-value write over duplicates."
                           (if (eq (cdr parsed) 'range) "out of range" "invalid unit"))))))
         (t (if (eq value t) "" value))))
 
+(defun ngit-config-cmd--validate-file-header (file)
+  "Report an incomplete section header in FILE like config's write parser."
+  (when (and (stringp file) (file-readable-p file))
+    (dolist (line (split-string
+                   (decode-coding-string (ngit--read-file file) 'utf-8) "\n" t))
+      (let ((trimmed (string-trim line)))
+        (when (and (string-prefix-p "[" trimmed)
+                   (not (string-search "]" trimmed)))
+          (ngit--die-with 3
+                          "error: invalid section name '%s'\nerror: invalid config file %s"
+                          (string-trim (substring trimmed 1)) file))))))
+
 (defun ngit-config-cmd--file-match-count (file key)
   (let ((count 0) (key (ngit--config-normalize key)))
     (when (file-readable-p file)
+      (ngit-config-cmd--validate-file-header file)
       (dolist (entry (ngit--config-parse
                       (decode-coding-string (ngit--read-file file) 'utf-8)))
-        (when (string= (car entry) key) (setq count (1+ count)))))
+        (when (string= (car entry) key)
+          (setq count (1+ count)))))
     count))
 
 (defun ngit-config-cmd--require-section-key (key)
@@ -367,6 +381,7 @@ was set, including an unset miss and a single-value write over duplicates."
 (defun ngit-config-cmd--file-value-match-count (file key pattern fixed)
   (let ((count 0) (key (ngit--config-normalize key)))
     (when (file-readable-p file)
+      (ngit-config-cmd--validate-file-header file)
       (dolist (entry (ngit--config-parse
                       (decode-coding-string (ngit--read-file file) 'utf-8)))
         (when (and (string= (car entry) key)
@@ -546,13 +561,6 @@ was set, including an unset miss and a single-value write over duplicates."
                              (= (length rest) 2)))))
       (ngit--die-with 129
         "error: --fixed-value only applies with 'value-pattern'"))
-    (when (and explicit-file
-               (stringp file)
-               (not (string= file "-"))
-               (not (file-exists-p file))
-               (or (eq action (intern "rename-section"))
-                   (eq action (intern "remove-section"))))
-      (ngit-config-cmd--write-file file ""))
     (when (and url (or all (eq action 'get-regexp) set-value-pattern))
       (ngit--die "fatal: --url= cannot be used with --all, --regexp or --value"))
     (when (and value-type (memq action '(get-color get-colorbool)))
