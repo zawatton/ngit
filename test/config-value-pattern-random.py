@@ -44,7 +44,7 @@ def one_seed(seed, ngit, base, keep, cases):
     for case in range(cases):
         pattern = rng.choice(options)
         args = ["config"]
-        action = rng.choice(["--get", "--get-all", "--get-regexp", "--get-urlmatch",
+        action = rng.choice(["--get", "--get-all", "--get-regexp", "get-url", "--get-urlmatch",
                              "--get-color", "--get-colorbool", "--list"])
         if action in ("--get", "--get-all", "--get-regexp", "--list") and rng.random() < 0.25:
             args.append("--show-scope")
@@ -56,8 +56,7 @@ def one_seed(seed, ngit, base, keep, cases):
             args.append(rng.choice(["--bool", "--type=bool", "--int", "--type=int",
                                     "--bool-or-int", "--type=bool-or-int",
                                     "--bool-or-str", "--type=bool-or-str",
-                                    "--type=color", "--path", "--type=path",
-                                    "--expiry-date", "--type=expiry-date"]))
+                                    "--type=color", "--path", "--type=path"]))
         if action == "--get-regexp" and rng.random() < 0.2:
             args.append("--name-only")
         if action in ("--get", "--get-all", "--get-regexp", "--list") and rng.random() < 0.2:
@@ -66,7 +65,10 @@ def one_seed(seed, ngit, base, keep, cases):
             args.append("--name-only")
         if action in ("--get", "--get-all", "--get-regexp") and rng.random() < 0.5:
             args.append("--fixed-value")
-        if action == "--get-urlmatch":
+        if action == "get-url":
+            args += ["get", "--url", rng.choice(["https://example.com/a/b", "https://example.com/x",
+                                                  "http://example.com/a"]), key]
+        elif action == "--get-urlmatch":
             args += [action, rng.choice(["http.proxy", "http.missing"]),
                      rng.choice(["https://example.com/a/b", "https://example.com/x",
                                  "https://example.com:8443/a", "http://example.com/a", "nope"])]

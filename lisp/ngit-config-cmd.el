@@ -302,7 +302,7 @@ was set, including an unset miss and a single-value write over duplicates."
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
         (action nil) (rest nil) (show-origin nil) (show-scope nil)
         (show-names nil) (name-only nil) (null-output nil) (fixed-value nil)
-        (default-set nil) (default-value nil) (value-type nil)
+        (default-set nil) (default-value nil) (value-type nil) (url nil)
         (ngit--config-all-origin-lines nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
@@ -343,6 +343,9 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--bool-or-str") (setq value-type "bool-or-str"))
               ((string= arg "--path") (setq value-type "path"))
               ((string= arg "--expiry-date") (setq value-type "expiry-date"))
+              ((string= arg "--url")
+               (unless args (ngit--option-missing "config" arg))
+               (setq url (pop args)))
               ((string= arg "--type")
                (unless args (ngit--option-missing "config" arg))
                (setq value-type (pop args)))
@@ -419,9 +422,20 @@ was set, including an unset miss and a single-value write over duplicates."
        (let* ((ngit--config-origins (make-hash-table :test 'eq))
               (entries (ngit-config-cmd--entries repo file includes explicit-file))
               (key (ngit--config-normalize (car rest)))
-              (found (ngit-config-cmd--get entries (car rest)))
+              (url-entry (and url
+                              (progn
+                                (require 'ngit-config-urlmatch)
+                                (ngit-config-urlmatch--lookup entries (car rest) url))))
+              (found (if url (if url-entry (cons t (cdr url-entry)) (cons nil nil))
+                       (ngit-config-cmd--get entries (car rest))))
               (matched-entry nil))
-         (dolist (entry entries)
+         (if url
+             (when (and url-entry
+                        (ngit-config-cmd--value-matches-p
+                         (if (eq (cdr url-entry) t) "" (cdr url-entry))
+                         value-pattern fixed-value))
+               (setq matched-entry url-entry))
+           (dolist (entry entries)
            (when (and (string= key (car entry)) value-type
                       (or (null value-pattern)
                           (ngit-config-cmd--value-matches-p
@@ -433,7 +447,7 @@ was set, including an unset miss and a single-value write over duplicates."
                       (ngit-config-cmd--value-matches-p
                        (if (eq (cdr entry) t) "" (cdr entry))
                        value-pattern fixed-value))
-             (setq matched-entry entry)))
+             (setq matched-entry entry))))
          (if (or (not (car found)) (null matched-entry))
              (if default-set
                  (progn
