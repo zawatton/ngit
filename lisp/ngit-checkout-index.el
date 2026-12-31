@@ -81,7 +81,9 @@
                                     (exists (and (< pos (length entries))
                                                  (equal (aref (aref entries pos) 0) path))))
                                (cond ((not exists)
-                                      (format "git checkout-index: %s is not in the cache\n" path))
+                                      (format "git checkout-index: %s is not in the cache\n"
+                                              (if (equal path (ngit-paths-prefix repo))
+                                                  (file-name-as-directory path) path)))
                                      ((= stage 0) (format "git checkout-index: %s is unmerged\n" path))
                                      (t (format "git checkout-index: %s does not exist at stage %d\n"
                                                 path stage))))))
