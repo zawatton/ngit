@@ -363,6 +363,10 @@ networking disabled and image pulls disabled.
   receive tool variables as shell assignments whose values come from
   argument slots. Directory comparison copies back edits to worktree files
   and retains both versions if the worktree and the temporary copy changed.
+- =lisp/ngit-mergetool.el= reads the unmerged index stages and materializes
+  the tool files on demand. It uses the existing checkout and staging
+  functions when a conflict is resolved and consults rerere when selecting
+  unresolved paths for an invocation without paths.
 - =lisp/ngit-line-range.el= — reads the ranges of =-L= for log, show and blame.
 - =lisp/ngit-blame.el=, =lisp/ngit-grep.el=, =lisp/ngit-describe.el= (with
   name-rev, shortlog and rev-list), =lisp/ngit-lines.el= (line scans).

@@ -247,6 +247,139 @@ def hand_difftool(git, ngit, keep):
     return int(differences != 0)
 
 
+MERGETOOL_HAND = (
+    ('help', '-h', b''),
+    ('built-in and configured tools', '--tool-help', b''),
+    ('selected file', '--tool=take a', b''),
+    ('selected files in reverse order', '-t take -y "b c" a', b''),
+    ('added on each side', '--tool=take -y both', b''),
+    ('modified against deleted, keep', '--tool=take -y del', b'm\n'),
+    ('modified against deleted, remove', '--tool=take -y del', b'd\n'),
+    ('modified against deleted, abort', '--tool=take -y del', b'a\n'),
+    ('select local symbolic link', '--tool=take -y link', b'l\n'),
+    ('select remote symbolic link', '--tool=take -y link', b'r\n'),
+    ('ordinary prompt', '--tool=take --prompt a', b'\n'),
+    ('ordinary prompt EOF', '--tool=take --prompt a', b''),
+    ('no prompt flag', '--tool=take --no-prompt a', b''),
+    ('override configured prompt', '-c mergetool.prompt=true + -t take -y a', b''),
+    ('trust a success status', '-c mergetool.take.trustExitCode=true + -t take a', b''),
+    ('trust a failure status', '-c mergetool.fail.trustExitCode=true + -t fail a', b''),
+    ('skip a failed resolution', '-c mergetool.fail.trustExitCode=true + -t fail a both', b'n\n'),
+    ('temporary files on failure', '-c mergetool.keepTemporaries=true -c mergetool.fail.trustExitCode=true + -t fail a', b''),
+    ('temporary directory', '-c mergetool.writeToTemp=true + -t take a', b''),
+    ('no backup file', '-c mergetool.keepBackup=false + -t take a', b''),
+    ('hide resolved hunks', '-c mergetool.hideResolved=true + -t take a', b''),
+    ('graphical tool', '--gui a', b''),
+    ('cancel graphical tool', '-g --no-gui a', b''),
+    ('an order file', '-Oorder --tool=take a "b c"', b''),
+    ('missing order file', '-Oabsent --tool=take a', b''),
+    ('folder argument', '--tool=take -y -- dir', b''),
+    ('missing path', '--tool=take -- missing', b''),
+    ('no matching conflicts', '--tool=take -- order', b''),
+    ('unknown option', '--no-unknown', b''),
+    ('unsupported option prefix', '--too=take', b''),
+    ('empty tool name falls back to config', '--tool= a', b''),
+    ('missing tool operand', '-t', b''),
+    ('UTF-8 path', '--tool=take -y -- café', b''),
+)
+
+
+def hand_mergetool(git, ngit, keep):
+    import re
+    import shlex
+
+    root = os.path.abspath('mergetool-hand')
+    os.mkdir(root)
+    repo = os.path.join(root, 'r')
+    saved = os.path.join(root, 'initial')
+    home = os.path.join(root, 'home')
+    temp = os.path.join(root, 'tmp')
+    os.mkdir(repo)
+    os.mkdir(home)
+    os.mkdir(temp)
+    env = dict(os.environ, HOME=home, TMPDIR=temp,
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', LC_ALL='C',
+               GIT_OPTIONAL_LOCKS='0', GIT_ALLOW_PROTOCOL='file',
+               GIT_AUTHOR_NAME='A', GIT_AUTHOR_EMAIL='a@example.com',
+               GIT_COMMITTER_NAME='C', GIT_COMMITTER_EMAIL='c@example.com',
+               GIT_AUTHOR_DATE='1700000000 +0000', GIT_COMMITTER_DATE='1700000000 +0000')
+
+    def command(*args, check=True):
+        return subprocess.run([git, *args], cwd=repo, env=env, capture_output=True, check=check)
+
+    def write(name, data):
+        with open(os.path.join(repo, name), 'w', encoding='utf-8') as stream:
+            stream.write(data)
+
+    command('init', '-q', '-b', 'main')
+    command('config', 'merge.tool', 'take')
+    command('config', 'merge.guitool', 'take')
+    command('config', 'mergetool.take.cmd', 'cat "$LOCAL" > "$MERGED"')
+    command('config', 'mergetool.fail.cmd', 'cat "$REMOTE" > "$MERGED"; exit 1')
+    command('config', 'mergetool.take.trustExitCode', 'true')
+    os.mkdir(os.path.join(repo, 'dir'))
+    files = ('a', 'b c', 'café', 'dir/a', 'del')
+    write('order', 'b c\na\n')
+    for name in files:
+        write(name, 'common\nancestor\nend\n')
+    command('add', '--', '.')
+    command('commit', '-qm', 'ancestor')
+    command('branch', 'other')
+    for branch in ('main', 'other'):
+        command('checkout', '-q', branch)
+        for name in (*files, 'both'):
+            if name != 'del' or branch == 'main':
+                write(name, f'common\n{branch}\nend\n')
+        if branch == 'other':
+            os.unlink(os.path.join(repo, 'del'))
+        os.symlink('a' if branch == 'main' else 'b c', os.path.join(repo, 'link'))
+        command('add', '--', '.')
+        command('commit', '-qm', branch)
+    command('checkout', '-q', 'main')
+    merge = command('merge', '--no-edit', 'other', check=False)
+    if merge.returncode != 1:
+        raise RuntimeError(merge)
+    shutil.copytree(repo, saved, symlinks=True)
+
+    def normalize(value):
+        return re.sub(rb'(_(?:BASE|LOCAL|REMOTE|BACKUP)_)\d+',
+                      rb'\1N', value)
+
+    differences = 0
+    for n, (description, options, answers) in enumerate(MERGETOOL_HAND, 1):
+        cfg, separator, opts = options.partition(' + ')
+        args = [*shlex.split(cfg), 'mergetool', *shlex.split(opts)] if separator else [
+            'mergetool', *shlex.split(cfg)]
+        result = []
+        for executable in (git, ngit):
+            shutil.rmtree(repo)
+            shutil.copytree(saved, repo, symlinks=True)
+            p = subprocess.run([executable, *args], cwd=repo, env=env,
+                               input=answers, capture_output=True, timeout=30)
+            state = {os.fsdecode(normalize(os.fsencode(k))): v for k, v in snapshot(repo).items()}
+            state[os.path.join('.git', 'index')] = (
+                command('ls-files', '--stage', '-z').stdout,
+                command('ls-files', '--resolve-undo', '-z').stdout)
+            result.append((p.returncode, normalize(p.stdout), normalize(p.stderr), state))
+        want, got = result
+        if want != got:
+            differences += 1
+            print(f'hand case {n}, {description}: {args!r}')
+            print(f'  git {want[:3]!r}\n  ngit {got[:3]!r}')
+            if want[3] != got[3]:
+                changed = sorted(k for k in want[3].keys() | got[3].keys()
+                                 if want[3].get(k) != got[3].get(k))
+                print(f'  repository files differ {changed!r}')
+            if keep:
+                shutil.copytree(repo, os.path.join(root, f'failure-{n}'), symlinks=True)
+    print(f'{len(MERGETOOL_HAND)} mergetool hand cases, {differences} differences')
+    if keep:
+        print(f'kept {root}')
+    else:
+        shutil.rmtree(root)
+    return int(differences != 0)
+
+
 def worker(argv):
     import argparse
     parser = argparse.ArgumentParser()
@@ -254,7 +387,7 @@ def worker(argv):
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--hand", action="store_true")
+    parser.add_argument("--hand", nargs="?", const="difftool", choices=("difftool", "mergetool"))
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args(argv)
     ngit = os.path.abspath(args.ngit)
@@ -262,8 +395,10 @@ def worker(argv):
     if not git:
         print("git not found in PATH", file=sys.stderr)
         return 2
-    if args.hand:
+    if args.hand == "difftool":
         return hand_difftool(git, ngit, args.keep)
+    if args.hand == "mergetool":
+        return hand_mergetool(git, ngit, args.keep)
     seeds = []
     for part in args.seeds.split(","):
         lo, sep, hi = part.partition("-")

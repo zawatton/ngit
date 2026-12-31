@@ -12,7 +12,7 @@
 (require 'ngit-write)
 
 (defconst ngit-mergetool--tools
-  '(("araxis" "araxis" "Use Araxis Merge (requires a graphical session)")
+  '(("araxis" "compare" "Use Araxis Merge (requires a graphical session)")
     ("bc" "bcompare" "Use Beyond Compare (requires a graphical session)")
     ("bc3" "bcompare" "Use Beyond Compare (requires a graphical session)")
     ("bc4" "bcompare" "Use Beyond Compare (requires a graphical session)")
@@ -48,17 +48,20 @@
     ("xxdiff" "xxdiff" "Use xxdiff (requires a graphical session)")))
 
 (defconst ngit-mergetool--builtin-commands
-  '(("bc" . ("bcompare" "%TOOL% \"$LOCAL\" \"$REMOTE\" \"$BASE\" -mergeoutput=\"$MERGED\""))
+  '(("araxis" . ("compare" "%TOOL% -wait -merge -3 -a1 \"$BASE\" \"$LOCAL\" \"$REMOTE\" \"$MERGED\" >/dev/null 2>&1"))
+    ("codecompare" . ("CodeCompare.exe" "%TOOL% -MF=\"$LOCAL\" -TF=\"$REMOTE\" -BF=\"$BASE\" -RF=\"$MERGED\""))
+    ("tortoisemerge" . ("TortoiseMerge.exe" "%TOOL% -base:\"$BASE\" -mine:\"$LOCAL\" -theirs:\"$REMOTE\" -merged:\"$MERGED\""))
+    ("bc" . ("bcompare" "%TOOL% \"$LOCAL\" \"$REMOTE\" \"$BASE\" -mergeoutput=\"$MERGED\""))
     ("bc3" . ("bcompare" "%TOOL% \"$LOCAL\" \"$REMOTE\" \"$BASE\" -mergeoutput=\"$MERGED\""))
     ("bc4" . ("bcompare" "%TOOL% \"$LOCAL\" \"$REMOTE\" \"$BASE\" -mergeoutput=\"$MERGED\""))
-    ("deltawalker" . ("DeltaWalker" "%TOOL% \"$LOCAL\" \"$REMOTE\" \"$BASE\" -merged=\"$MERGED\""))
+    ("deltawalker" . ("DeltaWalker" "%TOOL% \"$LOCAL\" \"$REMOTE\" \"$BASE\" -merged=\"$PWD/$MERGED\" >/dev/null 2>&1"))
     ("diffmerge" . ("diffmerge" "%TOOL% --merge --result=\"$MERGED\" \"$LOCAL\" \"$BASE\" \"$REMOTE\""))
     ("diffuse" . ("diffuse" "%TOOL% \"$LOCAL\" \"$MERGED\" \"$REMOTE\" \"$BASE\""))
     ("ecmerge" . ("ecmerge" "%TOOL% \"$BASE\" \"$LOCAL\" \"$REMOTE\" --default --mode=merge3 --to=\"$MERGED\""))
     ("emerge" . ("emacs" "%TOOL% -f emerge-files-with-ancestor-command \"$LOCAL\" \"$REMOTE\" \"$BASE\" \"$MERGED\""))
     ("examdiff" . ("ExamDiff.com" "%TOOL% -merge \"$LOCAL\" \"$BASE\" \"$REMOTE\" -o:\"$MERGED\" -nh"))
     ("guiffy" . ("guiffy" "%TOOL% -s \"$LOCAL\" \"$REMOTE\" \"$BASE\" \"$MERGED\""))
-    ("kdiff3" . ("kdiff3" "%TOOL% --auto --L1 \"$MERGED (Base)\" --L2 \"$MERGED (Local)\" --L3 \"$MERGED (Remote)\" -o \"$MERGED\" \"$BASE\" \"$LOCAL\" \"$REMOTE\""))
+    ("kdiff3" . ("kdiff3" "%TOOL% --auto --L1 \"$MERGED (Base)\" --L2 \"$MERGED (Local)\" --L3 \"$MERGED (Remote)\" -o \"$MERGED\" \"$BASE\" \"$LOCAL\" \"$REMOTE\" >/dev/null 2>&1"))
     ("meld" . ("meld" "%TOOL% \"$LOCAL\" \"$MERGED\" \"$REMOTE\""))
     ("opendiff" . ("opendiff" "%TOOL% \"$LOCAL\" \"$REMOTE\" -ancestor \"$BASE\" -merge \"$MERGED\""))
     ("p4merge" . ("p4merge" "%TOOL% \"$BASE\" \"$REMOTE\" \"$LOCAL\" \"$MERGED\""))
@@ -80,40 +83,28 @@
     ("nvimdiff2" . ("nvim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove vertical split | 1b | wincmd l | leftabove vertical split | 4b | wincmd l | 3b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
     ("nvimdiff3" . ("nvim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | silent execute 'bufdo diffthis' | 4b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))))
 
-(defun ngit-mergetool--builtin-command (repo name)
-  "Return NAME's built-in command for REPO, honoring its configured path."
-  (let ((entry (assoc name ngit-mergetool--builtin-commands)))
-    (when entry
-      (require 'ngit-diff-helper)
-      (let* ((program (or (ngit-config-get repo (concat "mergetool." name ".path"))
-                          (cadr entry)))
-             (template (caddr entry)))
-        (replace-regexp-in-string "%TOOL%"
-                                  (ngit-transport--shell-quote program)
-                                  template t t)))))
-
-(defun ngit-mergetool--available-p (program)
-  "Whether PROGRAM is executable somewhere in PATH."
-  (let ((path (getenv "PATH")) (found nil))
-    (dolist (directory (split-string (or path "") path-separator))
-      (when (and (not found)
-                 (file-executable-p
-                  (expand-file-name program (if (equal directory "") "." directory))))
-        (setq found t)))
-    found))
-
-(defun ngit-mergetool--tool-help ()
+(defun ngit-mergetool--tool-help (repo)
   "Print the mergetool list and return zero."
   (princ "'git mergetool --tool=<tool>' may be set to one of the following:\n")
-  (let ((available nil) (missing nil))
+  (let ((available nil) (missing nil) (custom nil))
     (dolist (tool ngit-mergetool--tools)
       (if (and (not (member (car tool) '("codecompare" "tortoisemerge")))
-               (ngit-mergetool--available-p (cadr tool)))
+               (ngit-difftool--executable-p (cadr tool)))
           (push tool available)
         (push tool missing)))
     (when available
       (dolist (tool (nreverse available))
         (princ (format "\t\t%-16s %s\n" (car tool) (nth 2 tool))))
+      (princ "\n"))
+    (dolist (entry (ngit-config-entries repo))
+      (when (string-match "\\`mergetool\\.\\(.+\\.cmd\\)\\'" (car entry))
+        (push (concat (match-string 1 (car entry)) " "
+                      (if (stringp (cdr entry)) (cdr entry) ""))
+              custom)))
+    (when custom
+      (princ "\tuser-defined:\n")
+      (dolist (tool (sort (delete-dups custom) #'string-lessp))
+        (princ (concat "\t\t" tool "\n")))
       (princ "\n"))
     (when missing
       (princ "The following tools are valid, but not currently available:\n")
@@ -123,247 +114,411 @@
   (princ "Some of the tools listed above only work in a windowed\nenvironment. If run in a terminal-only session, they will fail.\n")
   0)
 
-(defun ngit-mergetool--unmerged (repo)
-  "Return (PATH . STAGES) for every unmerged index group in REPO."
-  (let ((entries (ngit-index-entries repo)) (position 0) (result nil))
+(defun ngit-mergetool--read-line ()
+  "Read one response line from standard input, or return nil at EOF."
+  (let* ((owner (nl-ffi-memory-allocate 1))
+         (address (nl-ffi-memory-address owner))
+         (bytes nil)
+         (done nil))
+    (unwind-protect
+        (while (not done)
+          (let ((count (ngit-native-fd-read 0 address 1)))
+            (cond
+             ((= count -4))
+             ((<= count 0) (setq done 'eof))
+             (t
+              (let ((byte (aref (ptr-read-bytes address 1) 0)))
+                (if (= byte ?\n) (setq done t)
+                  (push byte bytes)))))))
+      (nl-ffi-memory-release owner))
+    (unless (and (eq done 'eof) (null bytes))
+      (apply #'unibyte-string (nreverse bytes)))))
+
+(defun ngit-mergetool--ask (question choices)
+  "Ask QUESTION until the first letter of a response is in CHOICES."
+  (let ((answer nil))
+    (while (not answer)
+      (princ question)
+      (let ((line (ngit-mergetool--read-line)))
+        (cond ((not line) (setq answer 'abort))
+              ((and (> (length line) 0) (memq (downcase (aref line 0)) choices))
+               (setq answer (downcase (aref line 0)))))))
+    answer))
+
+(defun ngit-mergetool--config-tool (repo gui)
+  "Choose REPO's configured merge tool, using GUI if requested."
+  (let* ((display (getenv "DISPLAY"))
+         (graphical (and display (not (equal display ""))))
+         (use-gui
+          (cond ((eq gui 'default)
+                 (if (equal (ngit-config-get repo "mergetool.guidefault") "auto")
+                     graphical
+                   (ngit-config-bool repo "mergetool.guidefault" nil)))
+                (t gui))))
+    (or (and use-gui (ngit-config-get repo "merge.guitool"))
+        (ngit-config-get repo "merge.tool"))))
+
+(defun ngit-mergetool--guess ()
+  "Report the merge tool search and return the first candidate found."
+  (let* ((display (getenv "DISPLAY"))
+         (editor (or (getenv "VISUAL") (getenv "EDITOR") ""))
+         (tools (append
+                 (when (and display (not (equal display "")))
+                   '("opendiff" "kdiff3" "tkdiff" "xxdiff" "meld" "tortoisemerge"
+                     "gvimdiff" "diffuse" "diffmerge" "ecmerge" "p4merge" "araxis"
+                     "bc" "codecompare" "smerge"))
+                 (unless (and display (not (equal display ""))) '("tortoisemerge"))
+                 (cond ((string-search "nvim" editor) '("nvimdiff" "vimdiff" "emerge"))
+                       ((string-search "vim" editor) '("vimdiff" "nvimdiff" "emerge"))
+                       (t '("emerge" "vimdiff" "nvimdiff")))))
+         (choice (seq-find #'ngit-difftool--executable-p tools)))
+    (ngit-native-write-stderr
+     (concat "\nThis message is displayed because 'merge.tool' is not configured.\n"
+             "See 'git mergetool --tool-help' or 'git help config' for more details.\n"
+             "'git mergetool' will now attempt to use one of the following tools:\n"
+             (mapconcat #'identity tools " ") "\n"
+             (unless choice "No known merge tool is available.\n")))
+    choice))
+
+(defun ngit-mergetool--meld (repo program)
+  "Construct the Meld merge command using PROGRAM's supported options."
+  (let* ((has-output (ngit-config-get repo "mergetool.meld.hasoutput"))
+         (auto (ngit-config-get repo "mergetool.meld.useautomerge"))
+         (help (when (or (not has-output) (equal auto "auto"))
+                 (cdr (ngit-diff-helper--run repo (concat program " --help 2>/dev/null") nil))))
+         (output (if has-output
+                     (ngit-config-bool repo "mergetool.meld.hasoutput" nil)
+                   (string-search "--output" help)))
+         (auto-merge (if (equal auto "auto")
+                         (string-search "--auto-merge" help)
+                       (ngit-config-bool repo "mergetool.meld.useautomerge" nil))))
+    (concat program (when auto-merge " --auto-merge")
+            (if output " --output=\"$MERGED\" \"$LOCAL\" \"$BASE\" \"$REMOTE\""
+              " \"$LOCAL\" \"$MERGED\" \"$REMOTE\""))))
+
+(defun ngit-mergetool--execution (repo name)
+  "Return (COMMAND . TRUST) for the selected merge tool in REPO."
+  (when name
+    (let* ((key (concat "mergetool." name "."))
+           (custom (ngit-config-get repo (concat key "cmd")))
+           (entry (assoc name ngit-mergetool--builtin-commands))
+           (program (or (ngit-config-get repo (concat key "path")) (cadr entry))))
+      (cond
+       ((and (stringp custom) (not (equal custom "")))
+        (cons custom (ngit-config-bool repo (concat key "trustexitcode") nil)))
+       ((and entry (ngit-difftool--executable-p program))
+        (require 'ngit-diff-helper)
+        (let* ((quoted (ngit-transport--shell-quote program))
+               (command (if (equal name "meld") (ngit-mergetool--meld repo quoted)
+                          (replace-regexp-in-string "%TOOL%" quoted (caddr entry) t t)))
+               (trust (or (member name '("deltawalker" "diffmerge" "emerge" "guiffy" "kdiff3" "tkdiff"))
+                          (string-match-p "\\`[gn]?vimdiff[123]?\\'" name)
+                          (ngit-config-bool repo (concat key "trustexitcode") nil))))
+          (cons command trust)))))))
+
+
+(defun ngit-mergetool--remaining (repo conflicts)
+  "Remove conflicts that rerere has already resolved in REPO."
+  (if (not (and conflicts
+                (file-exists-p (expand-file-name "MERGE_RR" (ngit-repo-gitdir repo)))
+                (ngit-config-bool repo "rerere.enabled"
+                                  (file-directory-p (expand-file-name
+                                                     "rr-cache" (ngit-repo-commondir repo))))))
+      conflicts
+    (require 'ngit-rerere)
+    (let ((paths (let ((ngit--out nil))
+                   (ngit-cmd-rerere repo '("remaining"))
+                   (split-string (apply #'concat (nreverse ngit--out)) "\n" t))))
+      (seq-filter (lambda (conflict) (member (car conflict) paths)) conflicts))))
+
+(defun ngit-mergetool--unmerged (repo paths)
+  "Return the unmerged paths and stages in REPO matching PATHS."
+  (let ((entries (ngit-index-entries repo))
+        (items (ngit-pathspec-items repo paths))
+        (position 0)
+        (result nil))
     (while (< position (length entries))
       (let* ((group (ngit-index-group entries position))
-             (stages (cdr group)))
-        (when (> (ngit-index-stage-mask stages) 0)
-          (push (cons (aref (aref entries position) 0) stages) result))
+             (stages (cdr group))
+             (path (aref (aref entries position) 0)))
+        (when (and (> (ngit-index-stage-mask stages) 0)
+                   (or (not paths) (ngit-pathspec-match-p items path)))
+          (push (cons path stages) result))
         (setq position (car group))))
     (nreverse result)))
 
-(defun ngit-mergetool--order (conflicts file)
-  "Order CONFLICTS using FILE's diff order patterns."
-  (if (not file)
-      conflicts
+(defun ngit-mergetool--order (repo conflicts file)
+  "Reorder CONFLICTS by the diff order patterns in FILE."
+  (if (not file) conflicts
     (require 'ngit-diff-plumbing)
-    (let* ((path (expand-file-name file
-                                   (or ngit--invocation-directory default-directory)))
-           (patterns (seq-remove (lambda (line) (string-prefix-p "#" line))
-                                 (split-string (ngit--read-file path) "\n" t)))
-           (ranked (mapcar (lambda (conflict)
-                             (cons (ngit-dp--order-rank (car conflict) patterns) conflict))
-                           conflicts)))
-      (mapcar #'cdr (cl-stable-sort ranked (lambda (a b) (< (car a) (car b))))))))
+    (let* ((path (expand-file-name file (ngit-repo-toplevel repo)))
+           (data (and (file-regular-p path) (ngit--read-file path))))
+      (if (not data)
+          (progn (ngit-native-write-stderr
+                  (format "fatal: failed to read orderfile '%s': No such file or directory\n" file))
+                 nil)
+        (let* ((patterns (seq-remove (lambda (line) (string-prefix-p "#" line))
+                                     (split-string data "\n" t)))
+               (ranked (mapcar (lambda (conflict)
+                                 (cons (ngit-dp--order-rank (car conflict) patterns) conflict))
+                               conflicts)))
+          (mapcar #'cdr (cl-stable-sort ranked (lambda (a b) (< (car a) (car b))))))))))
 
-(defun ngit-mergetool--stage-file (repo path suffix entry files)
-  "Materialize ENTRY at PATH with SUFFIX; return the file and updated FILES."
-  (if (not entry)
-      (cons "/dev/null" files)
-    (let* ((temporary-prefix
-            (expand-file-name
-             (concat (decode-coding-string path 'utf-8) "_" suffix "_")
-             (ngit-repo-toplevel repo)))
-           (file (make-temp-file temporary-prefix))
-           (data (ngit--diff-blob repo (aref entry 2) (aref entry 1))))
-      (ngit-write-file file data)
-      (cons file (cons file files)))))
+(defun ngit-mergetool--description (repo entry base)
+  "Describe one conflict ENTRY relative to BASE."
+  (cond ((not entry) "deleted")
+        ((= (aref entry 2) #o120000)
+         (format "a symbolic link -> '%s'"
+                 (decode-coding-string (ngit--diff-blob repo #o120000 (aref entry 1)) 'utf-8)))
+        ((= (aref entry 2) #o160000)
+         (format "submodule commit %s" (ngit-hex (aref entry 1))))
+        (base "modified file")
+        (t "created file")))
 
-(defun ngit-mergetool--read-answer (&optional default-yes)
-  "Read a y/n answer; return `yes' or `no', honoring DEFAULT-YES."
-  (let* ((owner (nl-ffi-memory-allocate 1))
-         (addr (nl-ffi-memory-address owner)) (answer nil) (done nil))
-    (unwind-protect
-        (while (not done)
-          (let ((n (ngit-native-fd-read 0 addr 1)))
-            (cond ((<= n 0) (setq done t))
-                  ((= (aref (ptr-read-bytes addr 1) 0) ?\n)
-                   (setq answer (if default-yes 'yes 'no) done t))
-                  ((memq (aref (ptr-read-bytes addr 1) 0) '(?y ?Y))
-                   (setq answer 'yes done t))
-                  ((memq (aref (ptr-read-bytes addr 1) 0) '(?n ?N))
-                   (setq answer 'no done t)))))
-      (nl-ffi-memory-release owner))
-    answer))
+(defun ngit-mergetool--stage (repo name &optional delete)
+  "Update REPO's index for NAME or remove it when DELETE is non-nil."
+  (let* ((root (file-name-as-directory (ngit-repo-toplevel repo)))
+         (ngit--invocation-directory root)
+         (default-directory root)
+         (pathspec (concat ":(top,literal)" name))
+         (ngit--out nil))
+    (if delete
+        (progn (require 'ngit-rm) (ngit-cmd-rm repo (list "-f" "--" pathspec)))
+      (require 'ngit-add)
+      (ngit-cmd-add repo (list "--" pathspec)))))
 
-(defun ngit-mergetool--read-conflict-choice ()
-  "Read the modified/deleted/abort choice for a deletion conflict."
-  (let* ((owner (nl-ffi-memory-allocate 1))
-         (addr (nl-ffi-memory-address owner)) (choice nil))
-    (unwind-protect
-        (while (not choice)
-          (let ((n (ngit-native-fd-read 0 addr 1)))
-            (if (<= n 0)
-                (setq choice 'abort)
-              (let ((byte (aref (ptr-read-bytes addr 1) 0)))
-                (cond ((memq byte '(?m ?M)) (setq choice 'modified))
-                      ((memq byte '(?d ?D)) (setq choice 'deleted))
-                      ((memq byte '(?l ?L)) (setq choice 'local))
-                      ((memq byte '(?r ?R)) (setq choice 'remote))
-                      ((memq byte '(?a ?A)) (setq choice 'abort)))))))
-      (nl-ffi-memory-release owner))
-    choice))
+(defun ngit-mergetool--resolve-choice (repo name local remote choice)
+  "Use the stage selected by CHOICE for NAME in REPO."
+  (pcase choice
+    (?m (ngit-mergetool--stage repo name) t)
+    (?d (ngit-mergetool--stage repo name t) t)
+    ((or ?l ?r)
+     (let ((entry (if (= choice ?l) local remote)))
+       (if (not entry)
+           (ngit-mergetool--stage repo name t)
+         (require 'ngit-checkout)
+         (ngit-checkout-entry repo entry)
+         (ngit-mergetool--stage repo name))
+       t))
+    (_ nil)))
 
-(defun ngit-mergetool--deleted-conflict (repo path stages)
-  "Resolve a one-sided deletion conflict at PATH; return non-nil if handled."
-  (let* ((local (aref stages 2)) (remote (aref stages 3))
-         (local-name (decode-coding-string path 'utf-8)))
-    (when (or (and local (not remote)) (and remote (not local)))
-      (princ (format "\nDeleted merge conflict for '%s':\n  {local}: %s\n  {remote}: %s\nUse (m)odified or (d)eleted file, or (a)bort? "
-                     local-name
-                     (if local "modified file" "deleted")
-                     (if remote "modified file" "deleted")))
-      (pcase (ngit-mergetool--read-conflict-choice)
-        ('modified
-         (require 'ngit-add)
-         (ngit-cmd-add repo (list "--" local-name)))
-        ('deleted
-         (require 'ngit-rm)
-         (ngit-cmd-rm repo (list "--force" "--" local-name)))
-        (_ (ngit-native-write-stderr (format "merge of %s failed\n" local-name))
-           1)))))
+(defun ngit-mergetool--temporary-directory ()
+  "Create a private merge-tool scratch directory."
+  (let ((alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+        (parent (or (getenv "TMPDIR") "/tmp"))
+        (directory nil))
+    (while (not directory)
+      (let ((name (expand-file-name
+                   (concat "git-mergetool-"
+                           (apply #'string (mapcar
+                                            (lambda (_) (aref alphabet (random 62)))
+                                            '(1 2 3 4 5 6))))
+                   parent)))
+        (condition-case err
+            (progn (make-directory name) (setq directory name))
+          (file-already-exists nil)
+          (file-error (signal (car err) (cdr err))))))
+    (set-file-modes directory #o700)
+    directory))
 
-(defun ngit-mergetool--symbolic-conflict (repo path stages)
-  "Resolve a two-sided symbolic link conflict at PATH; return status or nil."
-  (let ((local (aref stages 2)) (remote (aref stages 3)))
-    (when (and local remote (= (aref local 2) #o120000)
-               (= (aref remote 2) #o120000))
-      (let* ((local-target (decode-coding-string
-                            (ngit--diff-blob repo (aref local 2) (aref local 1)) 'utf-8))
-             (remote-target (decode-coding-string
-                             (ngit--diff-blob repo (aref remote 2) (aref remote 1)) 'utf-8))
-             (name (decode-coding-string path 'utf-8))
-             (top (file-name-as-directory (expand-file-name (ngit-repo-toplevel repo))))
-             (destination (expand-file-name name top)))
-        (princ (format "\nSymbolic link merge conflict for '%s':\n  {local}: a symbolic link -> '%s'\n  {remote}: a symbolic link -> '%s'\nUse (l)ocal or (r)emote, or (a)bort? "
-                       name local-target remote-target))
-        (let ((choice (ngit-mergetool--read-conflict-choice)))
-         (pcase choice
-          ((or 'local 'remote)
-           (let ((target (if (eq choice 'local) local-target remote-target)))
-             (when (or (file-exists-p destination) (file-symlink-p destination))
-               (delete-file destination))
-             (make-symbolic-link target destination t)
-             (require 'ngit-add)
-             (ngit-cmd-add repo (list "--" name))))
-          (_ (ngit-native-write-stderr (format "merge of %s failed\n" name)) 1)))))))
+(defun ngit-mergetool--temp-name (name suffix directory)
+  "Construct NAME's temporary SUFFIX path in DIRECTORY, if supplied."
+  (let* ((leaf (file-name-nondirectory name))
+         (extension (file-name-extension leaf t))
+         (ext (and extension (not (equal extension "")) extension))
+         (stem (if ext (substring leaf 0 (- (length ext))) leaf))
+         (temporary (format "%s_%s_%d%s" stem suffix (emacs-pid) (or ext ""))))
+    (if directory
+        (expand-file-name temporary directory)
+      (concat (or (file-name-directory name) "./") temporary))))
 
-(defun ngit-mergetool--run-one (repo path stages command name keep-backup keep-temporaries)
-  "Run COMMAND for PATH with conflict STAGES; return command status."
+(defun ngit-mergetool--stage-bytes (repo path entry)
+  "Return ENTRY's checkout bytes at PATH, or an empty file for an absent stage."
+  (if (not entry) ""
+    (require 'ngit-checkout)
+    (let* ((mode (aref entry 2))
+           (data (ngit--diff-blob repo mode (aref entry 1))))
+      (if (ngit--regular-mode-p mode) (ngit--checkout-smudge repo path data)
+        data))))
+
+(defun ngit-mergetool--stage-content (repo tool path stages kind)
+  "Return stage contents for mergetool TOOL resolving PATH and STAGES."
+  (let* ((base (ngit-mergetool--stage-bytes repo path (aref stages 1)))
+         (local (ngit-mergetool--stage-bytes repo path (aref stages 2)))
+         (remote (ngit-mergetool--stage-bytes repo path (aref stages 3))))
+    (when (and (eq kind 'normal)
+               (ngit-config-bool repo (concat "mergetool." tool ".hideresolved")
+                                 (ngit-config-bool repo "mergetool.hideresolved" nil))
+               (not (seq-some (lambda (text) (string-search "\0" text))
+                              (list base local remote))))
+      (require 'ngit-merge-file)
+      (let ((ours (car (ngit-merge-file base local remote :favor 'ours)))
+            (theirs (car (ngit-merge-file base local remote :favor 'theirs))))
+        (setq local ours remote theirs)))
+    (list base local remote)))
+
+(defun ngit-mergetool--run-tool (repo tool execution name variables prompt)
+  "Run TOOL with VARIABLES, with a launch prompt when PROMPT is non-nil."
   (require 'ngit-diff-helper)
-  (let* ((top (file-name-as-directory (expand-file-name (ngit-repo-toplevel repo))))
-         (merged (expand-file-name (decode-coding-string path 'utf-8) top))
+  (let ((ngit-diff-helper--difftool-p t)
+        (merged (expand-file-name name (ngit-repo-toplevel repo))))
+    (when prompt
+      (princ (format "Hit return to start merge resolution tool (%s): " tool)))
+    (if (and prompt (not (ngit-mergetool--read-line)))
+        'abort
+      (let* ((before (and (file-exists-p merged)
+                          (file-attribute-modification-time (file-attributes merged))))
+             (result (ngit-diff-helper--run repo (car execution) nil nil nil variables))
+             (attributes (file-attributes merged))
+             (after (and attributes (file-attribute-modification-time attributes))))
+        (unless (equal (cdr result) "") (princ (cdr result)))
+        (if (cdr execution) (eq (car result) 0)
+          (or (and after (not (equal before after)))
+              (eq (ngit-mergetool--ask
+                   (format "%s seems unchanged.\nWas the merge successful [y/n]? " name)
+                   '(?y ?n))
+                  ?y)))))))
+
+(defun ngit-mergetool--merge-one (repo conflict name execution keep-backup keep-temporaries
+                                       write-to-temp prompt)
+  "Resolve one index CONFLICT using NAME and EXECUTION."
+  (let* ((path (decode-coding-string (car conflict) 'utf-8))
+         (stages (cdr conflict))
+         (base (aref stages 1))
+         (local (aref stages 2))
+         (remote (aref stages 3))
+         (type (cond ((or (not local) (not remote)) 'deleted)
+                     ((or (= (aref local 2) #o120000) (= (aref remote 2) #o120000)) 'symlink)
+                     ((or (= (aref local 2) #o160000) (= (aref remote 2) #o160000)) 'submodule)
+                     (t 'normal)))
+         (label (cdr (assq type '((normal . "Normal") (deleted . "Deleted")
+                                  (symlink . "Symbolic link") (submodule . "Submodule")))))
+         (root (ngit-repo-toplevel repo))
+         (merged (expand-file-name path root))
+         (link (file-symlink-p merged))
+         (directory (and write-to-temp (ngit-mergetool--temporary-directory)))
+         (names (mapcar (lambda (suffix) (ngit-mergetool--temp-name path suffix directory))
+                        '("BASE" "LOCAL" "REMOTE" "BACKUP")))
+         (backup (expand-file-name (nth 3 names) root))
          (files nil)
-         (local-entry (aref stages 2)) (base-entry (aref stages 1))
-         (remote-entry (aref stages 3))
-         (local-result (ngit-mergetool--stage-file repo path "LOCAL" local-entry files))
-         (base-result (ngit-mergetool--stage-file repo path "BASE" base-entry (cdr local-result)))
-         (remote-result (ngit-mergetool--stage-file repo path "REMOTE" remote-entry (cdr base-result)))
-         (local (car local-result)) (base (car base-result)) (remote (car remote-result))
-         (command-result nil) (backup (concat merged ".orig"))
-         (before (if (file-exists-p merged)
-                     (with-temp-buffer
-                       (set-buffer-multibyte nil)
-                       (insert-file-contents-literally merged)
-                       (buffer-string))
-                   :missing)))
+         (leave nil)
+         (resolved nil))
     (unwind-protect
         (progn
-          (setq files (cdr remote-result))
-          (when (equal name "meld")
-            (let ((program (or (ngit-config-get repo "mergetool.meld.path") "meld")))
-              (ngit-diff-helper--run
-               repo (concat (ngit-transport--shell-quote program) " --help") nil)))
-          (when (and keep-backup (file-exists-p merged) (not (file-exists-p backup)))
-            (copy-file merged backup))
-          (setq command-result
-                (ngit-diff-helper--run
-                 repo command nil
-                 (list (concat "LOCAL=" local) (concat "BASE=" base)
-                       (concat "REMOTE=" remote) (concat "MERGED=" merged))))
-          (unless (string= (cdr command-result) "") (princ (cdr command-result)))
-          (if (/= (or (car command-result) 1) 0)
-              (car command-result)
-            (if (or (ngit-config-bool repo (concat "mergetool." name ".trustExitCode") nil)
-                    (if (file-exists-p merged)
-                        (with-temp-buffer
-                          (set-buffer-multibyte nil)
-                          (insert-file-contents-literally merged)
-                          (not (equal before (buffer-string))))
-                      (not (eq before :missing))))
-                0
-              (princ (format "%s seems unchanged.\nWas the merge successful [y/n]? "
-                             (decode-coding-string path 'utf-8)))
-              (if (eq (ngit-mergetool--read-answer) 'yes) 0 1))))
-      (unless keep-temporaries
+          (cond (link (make-symbolic-link link backup) (push backup files))
+                ((file-regular-p merged) (copy-file merged backup) (push backup files)))
+          (let ((contents (ngit-mergetool--stage-content repo name path stages type)))
+            (dolist (temporary (seq-take names 3))
+              (let ((file (expand-file-name temporary root)))
+                (ngit-write-file file (pop contents) t nil #o600)
+                (push file files))))
+          (princ (format "\n%s merge conflict for '%s':\n  {local}: %s\n  {remote}: %s\n"
+                         label path (ngit-mergetool--description repo local base)
+                         (ngit-mergetool--description repo remote base)))
+          (if (eq type 'normal)
+              (let ((result (ngit-mergetool--run-tool
+                             repo name execution path
+                             (cons (cons "MERGED" path)
+                                   (cl-mapcar #'cons '("BASE" "LOCAL" "REMOTE" "BACKUP") names))
+                             prompt)))
+                (cond ((eq result 'abort) (setq leave t))
+                      (result (ngit-mergetool--stage repo path) (setq resolved t))
+                      (t
+                       (when (member backup files)
+                         (rename-file backup merged t))
+                       (setq leave keep-temporaries)
+                       (ngit-native-write-stderr (format "merge of %s failed\n" path)))))
+            (let ((choice
+                   (if (eq type 'deleted)
+                       (ngit-mergetool--ask "Use (m)odified or (d)eleted file, or (a)bort? " '(?m ?d ?a))
+                     (ngit-mergetool--ask "Use (l)ocal or (r)emote, or (a)bort? " '(?l ?r ?a)))))
+              (setq leave (or (eq choice 'abort) (and (eq type 'symlink) (eq choice ?a)))
+                    resolved (ngit-mergetool--resolve-choice repo path local remote choice))
+              (when (and leave link)
+                (let ((target (and (file-exists-p backup) (ngit--read-file backup))))
+                  (when (file-symlink-p merged) (delete-file merged))
+                  (if target (ngit-write-file merged target)
+                    (ngit-native-write-stderr
+                     (format "cp: cannot stat '%s': No such file or directory\n" (nth 3 names))))))
+              (when (eq choice ?d) (setq keep-backup nil))))
+          (when (and resolved (member backup files) (or keep-backup (eq type 'symlink)))
+            (rename-file backup (concat merged ".orig") t))
+          resolved)
+      (unless leave
         (dolist (file files)
-          (when (file-exists-p file) (delete-file file)))))))
+          (when (or (file-symlink-p file) (file-exists-p file)) (delete-file file)))
+        (when directory (delete-directory directory))))))
 
 (defun ngit-cmd-mergetool (repo args)
-  "Handle the configured mergetool command for unmerged paths in ARGS."
-  (when (member "-h" args) (ngit--option-help "mergetool"))
-  (if (member "--tool-help" args)
-      (ngit-mergetool--tool-help)
-    (let ((tool nil) (gui nil) (no-prompt nil) (paths nil) (order-file nil)
-          (rest args))
-    (while rest
-      (let ((arg (pop rest)))
+  "Run the merge tool on REPO's unmerged paths selected by ARGS."
+  (when (equal (car args) "-h")
+    (princ (concat ngit-mergetool--usage-text "\n"))
+    (ngit--die-with 0 ""))
+  (require 'ngit-difftool)
+  (let ((tool nil) (gui 'default) (prompt 'default) (paths nil) (order nil))
+    (while args
+      (let ((arg (pop args)))
         (cond
+         ((equal arg "--") (setq paths (nconc (reverse args) paths) args nil))
+         ((equal arg "--tool-help") (setq args nil paths nil tool 'help))
          ((string-prefix-p "--tool=" arg) (setq tool (substring arg 7)))
-         ((member arg '("-t" "--tool"))
-          (unless rest (ngit--die "error: option '%s' requires a value" arg))
-          (setq tool (pop rest)))
+         ((string-prefix-p "-t" arg)
+          (setq tool (if (equal arg "-t") (pop args) (substring arg 2)))
+          (unless tool (ngit-mergetool--usage)))
          ((member arg '("-g" "--gui")) (setq gui t))
          ((equal arg "--no-gui") (setq gui nil))
-         ((member arg '("-y" "--no-prompt")) (setq no-prompt t))
-         ((equal arg "--prompt") (setq no-prompt nil))
+         ((member arg '("-y" "--no-prompt")) (setq prompt nil))
+         ((equal arg "--prompt") (setq prompt t))
          ((string-prefix-p "-O" arg)
-          (setq order-file (if (> (length arg) 2) (substring arg 2)
-                             (if rest (pop rest) nil))))
-         ((equal arg "--") (setq paths (append paths rest) rest nil))
-         ((string-prefix-p "-" arg) (ngit--die "error: unknown option '%s'" arg))
+          (setq order (if (equal arg "-O") (pop args) (substring arg 2))))
+         ((string-prefix-p "-" arg) (ngit-mergetool--usage))
          (t (push arg paths)))))
-    (setq paths (nreverse paths))
-    (let* ((name (or tool (and gui (ngit-config-get repo "merge.guitool"))
-                     (ngit-config-get repo "merge.tool")))
-           (command (and name
-                         (or (ngit-config-get repo (concat "mergetool." name ".cmd"))
-                             (ngit-mergetool--builtin-command repo name))))
-           (keep-backup (ngit-config-bool repo "mergetool.keepbackup" t))
-           (keep-temporaries (ngit-config-bool repo "mergetool.keeptemporaries" nil))
-           (prompt (ngit-config-bool repo "mergetool.prompt" t))
-           (conflicts (ngit-mergetool--order
-                       (ngit-mergetool--unmerged repo) order-file))
-           (status 0))
-      (unless (ngit-repo-toplevel repo)
+    (cond
+     ((eq tool 'help) (ngit-mergetool--tool-help repo))
+     (t
+      (unless (and repo (ngit-repo-toplevel repo))
         (ngit--die "fatal: this operation must be run in a work tree"))
-      (unless command
-        (ngit--die "The merge tool %s is not available as '%s'" (or name "") (or name "")))
-      (when conflicts
-        (princ "Merging:\n")
-        (dolist (conflict conflicts)
-          (when (or (null paths) (member (decode-coding-string (car conflict) 'utf-8) paths))
-            (princ (format "%s\n" (decode-coding-string (car conflict) 'utf-8))))))
-      (dolist (conflict conflicts)
-        (when (or (null paths) (member (decode-coding-string (car conflict) 'utf-8) paths))
-          (let ((handled (or (ngit-mergetool--symbolic-conflict
-                              repo (car conflict) (cdr conflict))
-                             (ngit-mergetool--deleted-conflict
-                              repo (car conflict) (cdr conflict)))))
-            (when (and handled (numberp handled) (/= handled 0))
-              (setq status handled))
-            (unless handled
-              (when (and (aref (cdr conflict) 1) (aref (cdr conflict) 2)
-                         (aref (cdr conflict) 3))
-                (princ (format "\nNormal merge conflict for '%s':\n  {local}: modified file\n  {remote}: modified file\n"
-                               (decode-coding-string (car conflict) 'utf-8))))
-              (when (or no-prompt (not prompt)
-                        (progn
-                          (princ (format "Hit return to start merge resolution tool (%s): " name))
-                          (not (eq (ngit-mergetool--read-answer t) 'no))))
-                (let ((result (ngit-mergetool--run-one
-                               repo (car conflict) (cdr conflict) command name
-                               keep-backup keep-temporaries)))
-                  (if (eq result 0)
-                      (progn
-                        (require 'ngit-add)
-                        (ngit-cmd-add repo (list "--" (decode-coding-string (car conflict) 'utf-8))))
-                    (ngit-native-write-stderr
-                     (format "merge of %s failed\n" (decode-coding-string (car conflict) 'utf-8)))
-                    (setq status (or result 1))))))))
-      status)))))
+      (let* ((configured (or (and tool (not (equal tool "")) tool)
+                             (ngit-mergetool--config-tool repo gui)))
+             (name (or configured (ngit-mergetool--guess)))
+             (conflicts (ngit-mergetool--order
+                         repo
+                         (let ((candidates (ngit-mergetool--unmerged repo (nreverse paths))))
+                           (if paths candidates (ngit-mergetool--remaining repo candidates)))
+                         order))
+             (execution (and conflicts (ngit-mergetool--execution repo name)))
+             (keep-backup (ngit-config-bool repo "mergetool.keepbackup" t))
+             (keep-temporaries (ngit-config-bool repo "mergetool.keeptemporaries" nil))
+             (write-to-temp (ngit-config-bool repo "mergetool.writetotemp" nil))
+             (use-prompt (if (eq prompt 'default)
+                             (ngit-config-bool repo "mergetool.prompt" (not configured))
+                           prompt))
+             (status 0))
+        (if (null conflicts)
+            (princ "No files need merging\n")
+          (princ "Merging:\n")
+          (dolist (conflict conflicts)
+            (princ (concat (decode-coding-string (car conflict) 'utf-8) "\n")))
+          (while conflicts
+            (let ((conflict (pop conflicts)))
+              (unless execution (princ "\n"))
+              (unless (and execution
+                           (ngit-mergetool--merge-one repo conflict name execution keep-backup
+                                                      keep-temporaries write-to-temp use-prompt))
+                (setq status 1)
+                (when conflicts
+                  (unless (eq (ngit-mergetool--ask
+                               "Continue merging other unresolved paths [y/n]? " '(?y ?n))
+                              ?y)
+                    (setq conflicts nil)))))))
+        status)))))
+
+(defconst ngit-mergetool--usage-text
+  "usage: git mergetool [--tool=tool] [--tool-help] [-y|--no-prompt|--prompt] [-g|--gui|--no-gui] [-O<orderfile>] [file to merge] ...")
+
+(defun ngit-mergetool--usage ()
+  "Show the command's usage and stop."
+  (ngit--die-with 1 "%s" ngit-mergetool--usage-text))
 
 (provide 'ngit-mergetool)
 
