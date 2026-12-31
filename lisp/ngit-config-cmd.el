@@ -534,7 +534,7 @@ was set, including an unset miss and a single-value write over duplicates."
       (ngit--die-with 129 "error: --get-color and variable type are incoherent"))
     (when (and (consp file) (eq (car file) 'blob) fixed-value
                (null set-value-pattern))
-      (ngit--die "fatal: --fixed-value only applies with 'value-pattern'"))
+      (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
     (when (and (not system-selection)
                (or (and (eq action 'replace-all) name-only)
                    (and (eq action 'unset) fixed-value)))
@@ -573,7 +573,10 @@ was set, including an unset miss and a single-value write over duplicates."
                         (caddr rest))))
       (ngit-config-cmd--validate-value-pattern
        (or set-value-pattern (caddr rest))))
+    (when (and fixed-value (not set-value-pattern) (eq action 'get-urlmatch))
+      (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
     (when (and fixed-value
+               (not (eq action 'get-urlmatch))
                (not set-value-pattern)
                (not (or (and (memq action '(set add replace-all))
                              (= (length rest) 3))
@@ -772,6 +775,8 @@ was set, including an unset miss and a single-value write over duplicates."
        (let* ((entries (ngit-config-cmd--entries repo file includes explicit-file))
               (entry (ngit-config-urlmatch--lookup entries (car rest) (cadr rest))))
          (if (null entry) 1
+           (when (not (string-match-p "\\." (ngit--config-normalize (car rest))))
+             (ngit--emit (car entry) " "))
            (ngit--emit (if (eq (cdr entry) t) "" (cdr entry)) "\n")
            0)))
       ('get-color

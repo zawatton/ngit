@@ -69,7 +69,15 @@
             (when (and (or (equal entry-base base) (> candidate-score 0))
                        (>= candidate-score score))
               (setq best entry score candidate-score))))))
-    best))
+    (or best
+        ;; Git also accepts a bare section name and returns its first
+        ;; matching variable (for example, query "http" can select http.proxy).
+        (when (not (string-match-p "\\." (ngit--config-normalize key)))
+          (let ((prefix (concat (ngit--config-normalize key) ".")) match)
+            (dolist (entry entries)
+              (when (string-prefix-p prefix (car entry))
+                (setq match entry)))
+            match)))))
 
 (provide 'ngit-config-urlmatch)
 
