@@ -349,8 +349,7 @@
                       (substring word 2)
                       (if (equal word "--no-") last-name (car (last matches 2)))
                       last-name)))
-           (ngit-native-write-stderr ngit-subtree--usage-text)
-           (ngit--die-with 129 ""))
+           (ngit-subtree--usage))
           ((car matches))
           (t key))))
 
