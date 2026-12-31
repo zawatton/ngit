@@ -105,5 +105,23 @@ done
 python3 /tmp/reap.py "$GIT" -C ngit-repo ls-files -s >ngit-index.out
 python3 /tmp/reap.py "$GIT" -C git-repo ls-files -s >git-index.out
 cmp ngit-index.out git-index.out || exit 1
+mkdir ngit-prompt git-prompt
+cp -R .git ngit-prompt/.git
+cp -R .git git-prompt/.git
+cp f ngit-prompt/f
+cp f git-prompt/f
+for directory in ngit-prompt git-prompt; do
+  (cd "$directory" || exit 1
+   python3 /tmp/reap.py "$GIT" config merge.tool probe
+   command="true"
+   python3 /tmp/reap.py "$GIT" config mergetool.probe.cmd "$command")
+done
+(cd ngit-prompt && printf 'n\n' | "$NGIT" mergetool >../ngit-prompt.out 2>../ngit-prompt.err)
+ngit_status=$?
+(cd git-prompt && printf 'n\n' | "$GIT" mergetool >../git-prompt.out 2>../git-prompt.err)
+git_status=$?
+cmp ngit-prompt.out git-prompt.out || exit 1
+cmp ngit-prompt.err git-prompt.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
 printf 'mergetool basic: status=%s stdout=%s bytes stderr=%s bytes\n' \
   "$ngit_status" "$(wc -c <ngit.out)" "$(wc -c <ngit.err)"
