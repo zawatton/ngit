@@ -39,8 +39,6 @@
 (defun ngit-pack-server-repo (path &optional root exact check-path)
   "Open PATH within ROOT. With EXACT, use the supplied repository directory.
 Call CHECK-PATH with the lexical entry path when supplied."
-  (when (and (getenv "GIT_NAMESPACE") (not (equal (getenv "GIT_NAMESPACE") "")))
-    (error "fatal: pack services do not support GIT_NAMESPACE"))
   (let* ((process-environment (copy-sequence process-environment))
          (name (replace-regexp-in-string "/+\\'" "" path))
          (name (if (string-empty-p name) "/" name)))

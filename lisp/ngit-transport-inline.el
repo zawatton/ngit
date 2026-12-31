@@ -7,7 +7,8 @@
 
 (defun ngit-tr--inline-open (path)
   (ngit-hash-preserve
-   (let* ((process-environment (ngit-transport--env 2))
+   (let* ((ngit-ref-namespace (getenv "GIT_NAMESPACE"))
+          (process-environment (ngit-transport--env 2))
           (source (ngit-pack-server-repo path)))
     ;; A partial source must refuse to fetch, as upload-pack does.
     (unless (or (ngit--partial-p source) (ngit-shallow-oids source)

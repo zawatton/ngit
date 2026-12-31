@@ -959,10 +959,12 @@ Each object is also verified against its SHA-1 before it is printed."
 (declare-function ngit-upload-pack "ngit-upload-pack" (args))
 (declare-function ngit-cmd-upload-archive "ngit-upload-archive" (_repo args))
 (declare-function ngit-receive-pack "ngit-receive-pack" (args))
+(defvar ngit-ref-namespace)
 
 (defun ngit-cli-upload-pack (_repo args)
   (require 'ngit-upload-pack)
-  (ngit-upload-pack args))
+  (let ((ngit-ref-namespace (getenv "GIT_NAMESPACE")))
+    (ngit-upload-pack args)))
 
 (defun ngit-cli-upload-archive (repo args)
   (require 'ngit-upload-archive)
@@ -970,7 +972,8 @@ Each object is also verified against its SHA-1 before it is printed."
 
 (defun ngit-cli-receive-pack (_repo args)
   (require 'ngit-receive-pack)
-  (ngit-receive-pack args))
+  (let ((ngit-ref-namespace (getenv "GIT_NAMESPACE")))
+    (ngit-receive-pack args)))
 
 (defun ngit-cli-column (_repo args)
   (require 'ngit-column)

@@ -111,14 +111,26 @@ This agrees with the parsed alist without parsing the other lines."
               (setq found (substring data (- at width) at)))))))
     found))
 
+(defvar ngit-ref-namespace nil
+  "Temporary namespace used by pack services, not ordinary ref commands.")
+
+(defun ngit--namespace-ref-name (name)
+  "Map logical ref NAME into the active Git namespace, if any."
+  (let ((namespace ngit-ref-namespace))
+    (if (and namespace (not (string= namespace ""))
+             (string-prefix-p "refs/" name))
+        (concat "refs/namespaces/" namespace "/" name)
+      name)))
+
 (defun ngit--ref-file (repo name)
   "Return the loose file that would hold ref NAME."
   (let* ((name (ngit-refname-bytes name))
          (per-worktree (or (not (string-prefix-p "refs/" name))
                           (string-prefix-p "refs/bisect/" name)
                           (string-prefix-p "refs/worktree/" name)
-                          (string-prefix-p "refs/rewritten/" name))))
-    (expand-file-name name (if per-worktree
+                          (string-prefix-p "refs/rewritten/" name)))
+         (stored (if per-worktree name (ngit--namespace-ref-name name))))
+    (expand-file-name stored (if per-worktree
                                (ngit-repo-gitdir repo)
                              (ngit-repo-commondir repo)))))
 
@@ -132,7 +144,7 @@ alist (the cache is replaced, never edited) starts a fresh entry.")
 (defun ngit--packed-ref (repo name)
   "The packed value of ref NAME in REPO, or nil.
 The first lookups search the file's text; many of them parse it once."
-  (let ((name (ngit-refname-bytes name))
+  (let ((name (ngit-refname-bytes (ngit--namespace-ref-name name)))
         (cached (aref repo 4)))
     (unless cached
       (setq cached (aset repo 4 (cons (ngit--packed-text repo) 0))))
@@ -352,13 +364,16 @@ when no executable reference-transaction hook exists."
 (defun ngit-ref-delete-state (repo name)
   "Delete an unpacked state reference NAME, including when it is absent."
   (let* ((file (ngit--ref-file repo name))
-         (lock (ngit-repo-lock repo file)) packed-lock input)
+         ;; A packed ref may have a directory at its loose path because of a
+         ;; longer ref below it.  Git locks packed-refs and leaves that tree.
+         (lock (unless (file-directory-p file) (ngit-repo-lock repo file)))
+         packed-lock input)
     (unwind-protect
         (progn
           (setq packed-lock (ngit-repo-lock repo (expand-file-name "packed-refs" (ngit-repo-commondir repo))))
           (setq input (ngit-ref-prepare repo (list (list nil nil name)) t
-                                        (list lock packed-lock)))
-          (when (file-exists-p file) (ngit-delete-file file))
+                                        (delq nil (list lock packed-lock))))
+          (when (file-regular-p file) (ngit-delete-file file))
           (ngit-unlock lock)
           (ngit-unlock packed-lock)
           (ngit-ref-finish repo input))
@@ -476,11 +491,19 @@ called with their name and a reason (`name' for a badly formed name,
 ref), returns an element for them.  Files are read only for names the
 directory walk found and for per-worktree names."
   (let* ((prefix (ngit-refname-bytes (or prefix "refs/")))
+         (namespace ngit-ref-namespace)
+         (namespace-prefix (if (and namespace (not (string= namespace "")))
+                               (concat "refs/namespaces/" namespace "/") ""))
+         (stored-prefix (concat namespace-prefix prefix))
          (common (ngit-repo-commondir repo))
-         (dir (directory-file-name (expand-file-name prefix common)))
-         (packed (ngit--packed-below repo prefix))
-         (loose (ngit--loose-refs repo dir prefix))
-         (bad (and loose (ngit--bad-ref-names loose)))
+         (dir (directory-file-name (expand-file-name stored-prefix common)))
+         (packed (ngit--packed-below repo stored-prefix))
+         (loose (ngit--loose-refs repo dir stored-prefix))
+         (bad (and loose
+                   (ngit--bad-ref-names
+                    (if (string= namespace-prefix "") loose
+                      (mapcar (lambda (name)
+                                (substring name (length namespace-prefix))) loose)))))
          ;; Without these the walk's names are not the files a lookup finds.
          (read-all (not (and (string-prefix-p "refs/" prefix)
                              (string-suffix-p "/" prefix)
@@ -490,10 +513,12 @@ directory walk found and for per-worktree names."
     (while (or packed loose)
       (let* ((pname (car (car packed)))
              (from-loose (and loose (or (not packed) (not (string< pname (car loose))))))
-             (name (if from-loose (car loose) pname))
+             (stored-name (if from-loose (car loose) pname))
+             (name (if (string= namespace-prefix "") stored-name
+                     (substring stored-name (length namespace-prefix))))
              (value (cdr (car packed)))
              (row nil) (reason nil))
-        (when (and packed (or (not from-loose) (string= pname name)))
+        (when (and packed (or (not from-loose) (string= pname stored-name)))
           (setq packed (cdr packed)))
         (when from-loose (setq loose (cdr loose)))
         (if (or from-loose read-all (ngit--per-worktree-p name))
