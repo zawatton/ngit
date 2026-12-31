@@ -77,11 +77,15 @@
                         (ngit--read-file (expand-file-name file (or (ngit-repo-toplevel repo)
                                                                     default-directory)))
                       (file-error
-                       (if (file-exists-p (expand-file-name file (or (ngit-repo-toplevel repo)
-                                                                     default-directory)))
-                           (signal (car err) (cdr err))
-                         (ngit--die "fatal: could not open '%s' for reading: No such file or directory"
-                                    file))))))
+                       (let ((resolved (expand-file-name file (or (ngit-repo-toplevel repo)
+                                                                  default-directory))))
+                         (cond ((file-directory-p resolved)
+                                (ngit--die "fatal: Unable to hash %s" resolved))
+                               ((file-exists-p resolved)
+                                (signal (car err) (cdr err)))
+                               (t
+                                (ngit--die "fatal: could not open '%s' for reading: No such file or directory"
+                                           file))))))))
           (ngit-hash-object--write repo type data (and filters (or path file)) write))))
     0))
 
