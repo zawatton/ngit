@@ -167,8 +167,9 @@ was set, including an unset miss and a single-value write over duplicates."
     ;; Git's show_config_origin() always C-quotes origin paths, independent
     ;; of core.quotePath.
     (let ((ngit--quote-high-bytes t))
-      (ngit--emit (ngit-quote-path (gethash entry origins))
-                  (if ngit-config-cmd--nul-separator "\0" "\t")))))
+      (let ((origin (gethash entry origins)))
+        (ngit--emit (ngit-quote-path (if (consp origin) (car origin) origin))
+                  (if ngit-config-cmd--nul-separator "\0" "\t"))))))
 
 (defun ngit-config-cmd--scope (entry origins repo explicit-file)
   "Emit ENTRY's Git config scope from ORIGINS and REPO."
@@ -246,6 +247,19 @@ was set, including an unset miss and a single-value write over duplicates."
                    (ngit--die "fatal: failed to expand user dir in: '%s'" value))
                  path)
              expanded)))
+        ((equal type "expiry-date")
+         (cond ((equal (downcase (or value "")) "never") "0")
+               ((equal (downcase (or value "")) "now") "18446744073709551615")
+               (t
+                (require 'ngit-date)
+                (let ((stamp (and (stringp value) (ngit--parse-approxidate value t))))
+                  (if stamp (number-to-string stamp)
+                    (if (and entry (consp origin) (integerp (cdr origin))
+                             (stringp (car origin)) (string-prefix-p "file:" (car origin)))
+                        (ngit--die "error: '%s' for '%s' is not a valid timestamp\nfatal: bad config line %d in file %s"
+                                   value key (cdr origin) (substring (car origin) 5))
+                      (ngit--die "error: '%s' for '%s' is not a valid timestamp"
+                                 value key)))))))
         ((member type '("int" "bool-or-int"))
          (if entry
              (let* ((raw (cdr entry))
@@ -328,6 +342,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--bool-or-int") (setq value-type "bool-or-int"))
               ((string= arg "--bool-or-str") (setq value-type "bool-or-str"))
               ((string= arg "--path") (setq value-type "path"))
+              ((string= arg "--expiry-date") (setq value-type "expiry-date"))
               ((string= arg "--type")
                (unless args (ngit--option-missing "config" arg))
                (setq value-type (pop args)))
@@ -359,11 +374,11 @@ was set, including an unset miss and a single-value write over duplicates."
     (setq rest (nreverse rest))
     (when (eq includes 'default) (setq includes (or (not selection) (equal file "-"))))
     (setq ngit-config-cmd--nul-separator null-output)
-    (setq ngit--config-all-origin-lines (equal value-type "color"))
+    (setq ngit--config-all-origin-lines (member value-type '("color" "expiry-date")))
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
     (when (and value-type
-               (not (member value-type '("bool" "int" "bool-or-int" "bool-or-str" "color" "path"))))
+               (not (member value-type '("bool" "int" "bool-or-int" "bool-or-str" "color" "path" "expiry-date"))))
       (ngit--die "fatal: unrecognized --type argument, %s" value-type))
     (when (and default-set (or (not (eq action 'get)) all))
       (ngit--die-with 129 "error: --default is only applicable to --get"))
