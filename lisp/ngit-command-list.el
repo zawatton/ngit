@@ -56,6 +56,27 @@
                       (if (= (aref left i) (aref right j)) 0 1))))))
     (aref row m)))
 
+(defun ngit-command-list--common-subsequence-length (left right)
+  "Return the longest common subsequence length of LEFT and RIGHT."
+  (let ((row (make-vector (1+ (length right)) 0)))
+    (dotimes (i (length left))
+      (let ((previous 0))
+        (dotimes (j (length right))
+          (let ((old (aref row (1+ j))))
+            (aset row (1+ j)
+                  (if (= (aref left i) (aref right j))
+                      (1+ previous)
+                    (max (aref row j) old)))
+            (setq previous old)))))
+    (aref row (length right))))
+
+(defun ngit-command-list--common-prefix-length (left right)
+  "Return the number of initial characters shared by LEFT and RIGHT."
+  (let ((i 0) (limit (min (length left) (length right))))
+    (while (and (< i limit) (= (aref left i) (aref right i)))
+      (setq i (1+ i)))
+    i))
+
 (defun ngit-command-list--similar (name)
   "Return Git-like close builtin command suggestions for NAME."
   (let ((best nil) (distance nil))
@@ -63,11 +84,31 @@
       (let ((d (ngit-command-list--distance name command)))
         (when (or (null distance) (< d distance))
           (setq best (list command) distance d))
-        (when (and (= d distance) (not (member command best)) (< (length best) 5))
+        (when (and (= d distance) (not (member command best)))
           (setq best (append best (list command))))))
     (setq best (sort best (function string<)))
-    (and (<= distance (max 2 (/ (length name) 2)))
-         (if (> (length name) 1) (list (car best)) best))))
+    (when (= (length name) 2)
+      (let ((maximum 0) (filtered nil))
+        (dolist (command best)
+          (setq maximum (max maximum
+                             (ngit-command-list--common-subsequence-length name command))))
+        (dolist (command best)
+          (when (= maximum
+                   (ngit-command-list--common-subsequence-length name command))
+            (push command filtered)))
+        (setq best
+              (sort (nreverse filtered)
+                    (lambda (left right)
+                      (let ((left-prefix
+                             (ngit-command-list--common-prefix-length name left))
+                            (right-prefix
+                             (ngit-command-list--common-prefix-length name right)))
+                        (if (= left-prefix right-prefix)
+                            (string< left right)
+                          (> left-prefix right-prefix))))))))
+    (when (> (length name) 2) (setq best (list (car best))))
+    (while (> (length best) 5) (setq best (butlast best)))
+    (and (<= distance (max 2 (/ (length name) 2))) best)))
 
 (defconst ngit-cli--git-2473-command-categories
   '(("ancillaryinterrogators" . ("annotate" "blame" "bugreport" "count-objects" "diagnose" "difftool" "fsck" "help" "instaweb" "merge-tree" "rerere" "show-branch" "verify-commit" "verify-tag" "version" "whatchanged" "gitweb"))
