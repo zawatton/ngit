@@ -261,6 +261,8 @@ unmerged path.  With QUIET the output is dropped."
                      (append (list name) args (and other (list other metainfo)))))
                  (list (format "GIT_DIFF_PATH_COUNTER=%d" ngit-diff-helper--counter)
                        (format "GIT_DIFF_PATH_TOTAL=%d" ngit-diff--queue-total)
+                       (and direct-output (concat "MERGED=" (decode-coding-string name 'utf-8)))
+                       (and direct-output (concat "BASE=" (decode-coding-string name 'utf-8)))
                        (and direct-output (nth 0 args) (concat "LOCAL=" (nth 0 args)))
                        (and direct-output (nth 3 args) (concat "REMOTE=" (nth 3 args)))))))
       (ngit-diff-helper--remove files))

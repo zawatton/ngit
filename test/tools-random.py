@@ -60,7 +60,8 @@ def one_case(seed, case, ngit, root, home):
               'cat "$LOCAL/$n"; printf "|"; cat "$REMOTE/$n"; printf "\\n"; fi; done; '
               'for n in ' + paths + '; do if [ -f "$REMOTE/$n" ]; then printf edited > "$REMOTE/$n"; fi; done; '
               'else printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\\n"; fi; ')
-    tool_command = ('printf "COUNT=%s/%s:" "$GIT_DIFF_PATH_COUNTER" "$GIT_DIFF_PATH_TOTAL"; '
+    tool_command = ('printf "COUNT=%s/%s:MERGED=%s:BASE=%s:" '
+                    '"$GIT_DIFF_PATH_COUNTER" "$GIT_DIFF_PATH_TOTAL" "$MERGED" "$BASE"; '
                     + common + 'exit ' + str(tool_status))
     gui_command = ('printf "GUI:COUNT=%s/%s:" "$GIT_DIFF_PATH_COUNTER" "$GIT_DIFF_PATH_TOTAL"; '
                    + common + 'exit ' + str(tool_status))

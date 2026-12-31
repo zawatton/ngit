@@ -108,7 +108,7 @@ SYMLINKS links the destination to the helper's temporary side when possible."
       (when (car entry) (push source files))
       (if (and symlinks (fboundp 'make-symbolic-link))
           (make-symbolic-link source destination t)
-        (copy-file source destination t t t))
+        (copy-file source destination t))
       (cons destination files))))
 
 (defun ngit-difftool--dir-diff (repo changes command trust prompt tool symlinks extcmd)
@@ -281,8 +281,13 @@ SYMLINKS links the destination to the helper's temporary side when possible."
              (remote (and no-index (expand-file-name (cadr files) cwd))))
         (when (and no-index dir-diff)
           (ngit--die "fatal: options '--dir-diff' and '--no-index' cannot be used together"))
-        (when (and gui tool)
+        (cond
+         ((and gui tool)
           (ngit--die "fatal: options '--gui' and '--tool' cannot be used together"))
+         ((and tool extcmd)
+          (ngit--die "fatal: options '--tool' and '--extcmd' cannot be used together"))
+         ((and gui extcmd)
+          (ngit--die "fatal: options '--gui' and '--extcmd' cannot be used together")))
         (unless command
           (ngit--die "No difftool configured. Set diff.tool or difftool.<tool>.cmd."))
         (if no-index
@@ -308,6 +313,8 @@ SYMLINKS links the destination to the helper's temporary side when possible."
                   (let ((result (ngit-diff-helper--run
                                  _repo command (and extcmd (list (car files) (cadr files)))
                                  (list (concat "LOCAL=" local) (concat "REMOTE=" remote)
+                                       (concat "MERGED=" (car files))
+                                       (concat "BASE=" (car files))
                                        "GIT_DIFF_PATH_COUNTER=1" "GIT_DIFF_PATH_TOTAL=1"))))
                     (unless (car result)
                       (ngit--die "fatal: external diff died, stopping"))
