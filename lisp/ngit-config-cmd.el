@@ -212,11 +212,20 @@ was set, including an unset miss and a single-value write over duplicates."
                              (encode-coding-string value 'utf-8))
           (ngit-ere-error (ngit--die-with 6 "error: invalid pattern: %s" pattern))))))
 
-(defun ngit-config-cmd--typed-value (value key type)
+(defun ngit-config-cmd--typed-value (value key type &optional entry origin)
   "Return VALUE converted to TYPE for KEY."
-  (if (equal type "bool")
-      (if (ngit--config-boolean-value value key) "true" "false")
-    (if (eq value t) "" value)))
+  (cond ((equal type "bool")
+         (if (ngit--config-boolean-value value key) "true" "false"))
+        ((equal type "int")
+         (if entry
+             (number-to-string
+             (ngit--config-entry-int entry origin))
+           (let ((parsed (ngit--config-parse-integer value)))
+             (if (null (cdr parsed)) (number-to-string (car parsed))
+               (ngit--die "fatal: bad numeric config value '%s' for '%s': %s"
+                          value key
+                          (if (eq (cdr parsed) 'range) "out of range" "invalid unit"))))))
+        (t (if (eq value t) "" value))))
 
 (defun ngit-config-cmd--file-match-count (file key)
   (let ((count 0) (key (ngit--config-normalize key)))
@@ -270,6 +279,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--show-names") (setq show-names t))
               ((string= arg "--name-only") (setq name-only t))
               ((string= arg "--bool") (setq value-type "bool"))
+              ((string= arg "--int") (setq value-type "int"))
               ((string= arg "--type")
                (unless args (ngit--option-missing "config" arg))
                (setq value-type (pop args)))
@@ -303,7 +313,7 @@ was set, including an unset miss and a single-value write over duplicates."
     (setq ngit-config-cmd--nul-separator null-output)
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
-    (when (and value-type (not (equal value-type "bool")))
+    (when (and value-type (not (member value-type '("bool" "int"))))
       (ngit--die "fatal: unrecognized --type argument, %s" value-type))
     (when (and default-set (or (not (eq action 'get)) all))
       (ngit--die-with 129 "error: --default is only applicable to --get"))
@@ -317,7 +327,7 @@ was set, including an unset miss and a single-value write over duplicates."
        ;; List consults the normal config for pager setup, even when the
        ;; eventual list selects one file or disables includes.
        (let ((ngit--config-early t)) (ngit--config-load repo t))
-       (let* ((ngit--config-origins (and (or show-origin show-scope) (make-hash-table :test 'eq)))
+       (let* ((ngit--config-origins (make-hash-table :test 'eq))
               (ngit--config-entry-callback
                (lambda (entry)
                  (when show-scope
@@ -341,12 +351,19 @@ was set, including an unset miss and a single-value write over duplicates."
          (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
        (let ((value-pattern (cadr rest)))
        (when all (let ((ngit--config-early t)) (ngit--config-load repo t)))
-       (let* ((ngit--config-origins (and (or show-origin show-scope) (make-hash-table :test 'eq)))
+       (let* ((ngit--config-origins (make-hash-table :test 'eq))
               (entries (ngit-config-cmd--entries repo file includes explicit-file))
               (key (ngit--config-normalize (car rest)))
               (found (ngit-config-cmd--get entries (car rest)))
               (matched-entry nil))
          (dolist (entry entries)
+           (when (and (string= key (car entry)) (equal value-type "int")
+                      (or (null value-pattern)
+                          (ngit-config-cmd--value-matches-p
+                           (if (eq (cdr entry) t) "" (cdr entry))
+                           value-pattern fixed-value)))
+             (ngit-config-cmd--typed-value (cdr entry) (car entry) value-type entry
+                                           (gethash entry ngit--config-origins)))
            (when (and (string= key (car entry))
                       (ngit-config-cmd--value-matches-p
                        (if (eq (cdr entry) t) "" (cdr entry))
@@ -377,7 +394,8 @@ was set, including an unset miss and a single-value write over duplicates."
                              (if (eq (cdr entry) t) "" (cdr entry))
                              value-pattern fixed-value))
                    (let ((typed (ngit-config-cmd--typed-value
-                                 (cdr entry) (car entry) value-type)))
+                                 (cdr entry) (car entry) value-type entry
+                                 (gethash entry ngit--config-origins))))
                      (when show-scope
                        (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
                      (when show-origin
@@ -387,7 +405,8 @@ was set, including an unset miss and a single-value write over duplicates."
                                      (if null-output "\0" "\n"))
                        (ngit--emit typed (if null-output "\0" "\n"))))))
              (let ((typed (ngit-config-cmd--typed-value
-                           (cdr matched-entry) (car matched-entry) value-type)))
+                           (cdr matched-entry) (car matched-entry) value-type matched-entry
+                           (gethash matched-entry ngit--config-origins))))
                (when show-scope
                  (ngit-config-cmd--scope matched-entry ngit--config-origins repo explicit-file))
                (when show-origin
@@ -408,8 +427,7 @@ was set, including an unset miss and a single-value write over duplicates."
                (condition-case nil (ngit-ere-compile key-pattern t)
                  (ngit-ere-error
                   (ngit--die-with 6 "error: invalid key pattern: %s" key-pattern))))
-         (let* ((ngit--config-origins (and (or show-origin show-scope)
-                                           (make-hash-table :test 'eq)))
+         (let* ((ngit--config-origins (make-hash-table :test 'eq))
                 (entries (ngit-config-cmd--entries repo file includes explicit-file))
                 (value-re (and value-pattern (not fixed-value)
                                (condition-case nil (ngit-ere-compile value-pattern t)
@@ -427,7 +445,8 @@ was set, including an unset miss and a single-value write over duplicates."
                  (setq matched t)
                  (let ((typed (unless name-only
                                 (ngit-config-cmd--typed-value
-                                 (cdr entry) (car entry) value-type))))
+                                 (cdr entry) (car entry) value-type entry
+                                 (gethash entry ngit--config-origins)))))
                    (when show-scope
                      (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
                    (when show-origin
