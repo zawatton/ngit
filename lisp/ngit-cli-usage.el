@@ -2504,6 +2504,13 @@
      "    --no-index            passed to `diff`\n"
      "    --index               opposite of --no-index\n"
      "\n")
+    ("mergetool"
+     "usage: git mergetool [--tool=<tool>] [-y|--no-prompt|--prompt] [-g|--gui|--no-gui] [-O<orderfile>] [<file>...]\n\n"
+     "    -t, --tool <tool>     use the specified merge resolution program\n"
+     "    -y, --no-prompt       do not prompt before launching a merge tool\n"
+     "    -g, --gui             use merge.guitool instead of merge.tool\n"
+     "    -O <orderfile>        control the order in which files are processed\n"
+     "\n")
     ("diff --no-index"
      "usage: git diff --no-index [<options>] <path> <path>\n"
      "\n"
@@ -3657,6 +3664,7 @@
     ("clean" . stdout)
     ("diff" . stderr)
     ("difftool" . stdout)
+    ("mergetool" . stdout)
     ("diff --no-index" . stdout)
     ("log" . stdout)
     ("show" . stdout)
