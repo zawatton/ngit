@@ -15,12 +15,20 @@ for program in araxis bcompare CodeCompare.exe DeltaWalker diffmerge diffuse ecm
 #!/bin/sh
 printf 'argc=%s\n' "$#"
 for argument do
-  case "${argument##*/}" in
-    *LOCAL_*) printf '<LOCAL>\n' ;;
-    *BASE_*) printf '<BASE>\n' ;;
-    *REMOTE_*) printf '<REMOTE>\n' ;;
-    f) printf '<MERGED>\n' ;;
-    *) printf '<%s>\n' "$argument" ;;
+  case "$argument" in
+    -mergeoutput=*) printf '<-mergeoutput=MERGED>\n' ;;
+    -merged=*) printf '<-merged=MERGED>\n' ;;
+    --result=*) printf '<--result=MERGED>\n' ;;
+    --to=*) printf '<--to=MERGED>\n' ;;
+    -o:*) printf '<-o:MERGED>\n' ;;
+    *)
+      case "${argument##*/}" in
+        *LOCAL_*) printf '<LOCAL>\n' ;;
+        *BASE_*) printf '<BASE>\n' ;;
+        *REMOTE_*) printf '<REMOTE>\n' ;;
+        f) printf '<MERGED>\n' ;;
+        *) printf '<%s>\n' "$argument" ;;
+      esac ;;
   esac
 done
 EOF
@@ -51,7 +59,7 @@ python3 /tmp/reap.py "$GIT" commit -qam main
 python3 /tmp/reap.py "$GIT" merge side >/dev/null 2>&1
 merge_status=$?
 test "$merge_status" -eq 1 || exit 1
-for tool in vimdiff vimdiff1 vimdiff2 vimdiff3 gvimdiff gvimdiff1 gvimdiff2 gvimdiff3 nvimdiff nvimdiff1 nvimdiff2 nvimdiff3; do
+for tool in bc bc3 bc4 diffmerge diffuse ecmerge emerge examdiff guiffy meld nvimdiff nvimdiff1 nvimdiff2 nvimdiff3 opendiff p4merge smerge tkdiff vimdiff vimdiff1 vimdiff2 vimdiff3 gvimdiff gvimdiff1 gvimdiff2 gvimdiff3 vscode winmerge xxdiff; do
   mkdir "ngit-$tool" "git-$tool"
   for directory in "ngit-$tool" "git-$tool"; do
     cp -R .git "$directory/.git"

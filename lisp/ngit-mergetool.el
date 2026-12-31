@@ -48,7 +48,26 @@
     ("xxdiff" "xxdiff" "Use xxdiff (requires a graphical session)")))
 
 (defconst ngit-mergetool--builtin-commands
-  '(("vimdiff" . ("vim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove split | leftabove vertical split | 1b | wincmd l | leftabove vertical split | 2b | wincmd l | 3b | wincmd j | 4b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+  '(("bc" . ("bcompare" "%TOOL% \"$LOCAL\" \"$REMOTE\" \"$BASE\" -mergeoutput=\"$MERGED\""))
+    ("bc3" . ("bcompare" "%TOOL% \"$LOCAL\" \"$REMOTE\" \"$BASE\" -mergeoutput=\"$MERGED\""))
+    ("bc4" . ("bcompare" "%TOOL% \"$LOCAL\" \"$REMOTE\" \"$BASE\" -mergeoutput=\"$MERGED\""))
+    ("deltawalker" . ("DeltaWalker" "%TOOL% \"$LOCAL\" \"$REMOTE\" \"$BASE\" -merged=\"$MERGED\""))
+    ("diffmerge" . ("diffmerge" "%TOOL% --merge --result=\"$MERGED\" \"$LOCAL\" \"$BASE\" \"$REMOTE\""))
+    ("diffuse" . ("diffuse" "%TOOL% \"$LOCAL\" \"$MERGED\" \"$REMOTE\" \"$BASE\""))
+    ("ecmerge" . ("ecmerge" "%TOOL% \"$BASE\" \"$LOCAL\" \"$REMOTE\" --default --mode=merge3 --to=\"$MERGED\""))
+    ("emerge" . ("emacs" "%TOOL% -f emerge-files-with-ancestor-command \"$LOCAL\" \"$REMOTE\" \"$BASE\" \"$MERGED\""))
+    ("examdiff" . ("ExamDiff.com" "%TOOL% -merge \"$LOCAL\" \"$BASE\" \"$REMOTE\" -o:\"$MERGED\" -nh"))
+    ("guiffy" . ("guiffy" "%TOOL% -s \"$LOCAL\" \"$REMOTE\" \"$BASE\" \"$MERGED\""))
+    ("kdiff3" . ("kdiff3" "%TOOL% --auto --L1 \"$MERGED (Base)\" --L2 \"$MERGED (Local)\" --L3 \"$MERGED (Remote)\" -o \"$MERGED\" \"$BASE\" \"$LOCAL\" \"$REMOTE\""))
+    ("meld" . ("meld" "%TOOL% \"$LOCAL\" \"$MERGED\" \"$REMOTE\""))
+    ("opendiff" . ("opendiff" "%TOOL% \"$LOCAL\" \"$REMOTE\" -ancestor \"$BASE\" -merge \"$MERGED\""))
+    ("p4merge" . ("p4merge" "%TOOL% \"$BASE\" \"$REMOTE\" \"$LOCAL\" \"$MERGED\""))
+    ("smerge" . ("smerge" "%TOOL% mergetool \"$BASE\" \"$LOCAL\" \"$REMOTE\" -o \"$MERGED\""))
+    ("tkdiff" . ("tkdiff" "%TOOL% -a \"$BASE\" -o \"$MERGED\" \"$LOCAL\" \"$REMOTE\""))
+    ("vscode" . ("code" "%TOOL% --wait --merge \"$REMOTE\" \"$LOCAL\" \"$BASE\" \"$MERGED\""))
+    ("winmerge" . ("WinMergeU.exe" "%TOOL% -u -e -dl Local -dr Remote \"$LOCAL\" \"$REMOTE\" \"$MERGED\""))
+    ("xxdiff" . ("xxdiff" "%TOOL% -X --show-merged-pane -R 'Accel.SaveAsMerged: \"Ctrl+S\"' -R 'Accel.Search: \"Ctrl+F\"' -R 'Accel.SearchForward: \"Ctrl+G\"' --merged-file \"$MERGED\" \"$LOCAL\" \"$BASE\" \"$REMOTE\""))
+    ("vimdiff" . ("vim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove split | leftabove vertical split | 1b | wincmd l | leftabove vertical split | 2b | wincmd l | 3b | wincmd j | 4b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
     ("vimdiff1" . ("vim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove vertical split | 1b | wincmd l | 3b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
     ("vimdiff2" . ("vim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove vertical split | 1b | wincmd l | leftabove vertical split | 4b | wincmd l | 3b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
     ("vimdiff3" . ("vim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | silent execute 'bufdo diffthis' | 4b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
@@ -128,7 +147,7 @@
       (ngit-write-file file data)
       (cons file (cons file files)))))
 
-(defun ngit-mergetool--run-one (repo path stages command keep-backup keep-temporaries)
+(defun ngit-mergetool--run-one (repo path stages command name keep-backup keep-temporaries)
   "Run COMMAND for PATH with conflict STAGES; return command status."
   (require 'ngit-diff-helper)
   (let* ((top (file-name-as-directory (expand-file-name (ngit-repo-toplevel repo))))
@@ -144,6 +163,10 @@
     (unwind-protect
         (progn
           (setq files (cdr remote-result))
+          (when (equal name "meld")
+            (let ((program (or (ngit-config-get repo "mergetool.meld.path") "meld")))
+              (ngit-diff-helper--run
+               repo (concat (ngit-transport--shell-quote program) " --help") nil)))
           (when (and keep-backup (file-exists-p merged) (not (file-exists-p backup)))
             (copy-file merged backup))
           (setq command-result
@@ -210,7 +233,7 @@
             (setq status 1))
           (when no-prompt
             (let ((result (ngit-mergetool--run-one
-                           repo (car conflict) (cdr conflict) command
+                           repo (car conflict) (cdr conflict) command name
                            keep-backup keep-temporaries)))
               (if (eq result 0)
                   (progn
