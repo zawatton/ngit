@@ -212,6 +212,12 @@ was set, including an unset miss and a single-value write over duplicates."
                              (encode-coding-string value 'utf-8))
           (ngit-ere-error (ngit--die-with 6 "error: invalid pattern: %s" pattern))))))
 
+(defun ngit-config-cmd--typed-value (value key type)
+  "Return VALUE converted to TYPE for KEY."
+  (if (equal type "bool")
+      (if (ngit--config-boolean-value value key) "true" "false")
+    (if (eq value t) "" value)))
+
 (defun ngit-config-cmd--file-match-count (file key)
   (let ((count 0) (key (ngit--config-normalize key)))
     (when (file-readable-p file)
@@ -229,7 +235,7 @@ was set, including an unset miss and a single-value write over duplicates."
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
         (action nil) (rest nil) (show-origin nil) (show-scope nil)
         (show-names nil) (name-only nil) (null-output nil) (fixed-value nil)
-        (default-set nil) (default-value nil))
+        (default-set nil) (default-value nil) (value-type nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
     (when (member (car args) '("get" "list" "set" "add" "unset"))
@@ -263,6 +269,12 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--show-scope") (setq show-scope t))
               ((string= arg "--show-names") (setq show-names t))
               ((string= arg "--name-only") (setq name-only t))
+              ((string= arg "--bool") (setq value-type "bool"))
+              ((string= arg "--type")
+               (unless args (ngit--option-missing "config" arg))
+               (setq value-type (pop args)))
+              ((string-prefix-p "--type=" arg)
+               (setq value-type (substring arg 7)))
               ((string= arg "--default")
                (unless args (ngit--option-missing "config" arg))
                (setq default-set t default-value (pop args)))
@@ -291,6 +303,8 @@ was set, including an unset miss and a single-value write over duplicates."
     (setq ngit-config-cmd--nul-separator null-output)
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
+    (when (and value-type (not (equal value-type "bool")))
+      (ngit--die "fatal: unrecognized --type argument, %s" value-type))
     (when (and default-set (or (not (eq action 'get)) all))
       (ngit--die-with 129 "error: --default is only applicable to --get"))
     (unless action
@@ -346,9 +360,14 @@ was set, including an unset miss and a single-value write over duplicates."
                    (when show-origin
                      (ngit--emit "command line:" (if null-output "\0" "\t")))
                    (if show-names
-                       (ngit--emit (ngit--config-normalize (car rest)) " " default-value
+                       (ngit--emit (ngit--config-normalize (car rest))
+                                   (if null-output "\n" " ")
+                                   (ngit-config-cmd--typed-value
+                                    default-value (ngit--config-normalize (car rest)) value-type)
                                    (if null-output "\0" "\n"))
-                     (ngit--emit default-value (if null-output "\0" "\n")))
+                     (ngit--emit (ngit-config-cmd--typed-value
+                                  default-value (ngit--config-normalize (car rest)) value-type)
+                                 (if null-output "\0" "\n")))
                    0)
                1)
            (if all
@@ -357,26 +376,26 @@ was set, including an unset miss and a single-value write over duplicates."
                             (ngit-config-cmd--value-matches-p
                              (if (eq (cdr entry) t) "" (cdr entry))
                              value-pattern fixed-value))
-                   (when show-scope
-                     (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
-                   (when show-origin
-                     (ngit-config-cmd--origin entry ngit--config-origins))
-                   (if show-names
-                       (ngit--emit (car entry) (if null-output "\n" " ")
-                                   (if (eq (cdr entry) t) "" (cdr entry))
-                                   (if null-output "\0" "\n"))
-                     (ngit--emit (if (eq (cdr entry) t) "" (cdr entry))
-                                 (if null-output "\0" "\n")))))
-             (when show-scope
-               (ngit-config-cmd--scope matched-entry ngit--config-origins repo explicit-file))
-             (when show-origin
-               (ngit-config-cmd--origin matched-entry ngit--config-origins))
-             (if show-names
-                 (ngit--emit (car matched-entry) (if null-output "\n" " ")
-                             (if (eq (cdr matched-entry) t) "" (cdr matched-entry))
-                             (if null-output "\0" "\n"))
-               (ngit--emit (if (eq (cdr matched-entry) t) "" (cdr matched-entry))
-                           (if null-output "\0" "\n"))))
+                   (let ((typed (ngit-config-cmd--typed-value
+                                 (cdr entry) (car entry) value-type)))
+                     (when show-scope
+                       (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
+                     (when show-origin
+                       (ngit-config-cmd--origin entry ngit--config-origins))
+                     (if show-names
+                         (ngit--emit (car entry) (if null-output "\n" " ") typed
+                                     (if null-output "\0" "\n"))
+                       (ngit--emit typed (if null-output "\0" "\n"))))))
+             (let ((typed (ngit-config-cmd--typed-value
+                           (cdr matched-entry) (car matched-entry) value-type)))
+               (when show-scope
+                 (ngit-config-cmd--scope matched-entry ngit--config-origins repo explicit-file))
+               (when show-origin
+                 (ngit-config-cmd--origin matched-entry ngit--config-origins))
+               (if show-names
+                   (ngit--emit (car matched-entry) (if null-output "\n" " ") typed
+                               (if null-output "\0" "\n"))
+                 (ngit--emit typed (if null-output "\0" "\n")))))
            0))))
       ('get-regexp
        (unless (memq (length rest) '(1 2))
@@ -406,15 +425,18 @@ was set, including an unset miss and a single-value write over duplicates."
                                 (ngit-ere-search value-re
                                                  (encode-coding-string value 'utf-8)))))
                  (setq matched t)
-                 (when show-scope
-                   (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
-                 (when show-origin
-                   (ngit-config-cmd--origin entry ngit--config-origins))
-                 (if name-only
-                 (ngit--emit (car entry) (if null-output "\0" "\n"))
-                   (ngit--emit (car entry)
-                           (if null-output "\n" " ") value
-                           (if null-output "\0" "\n")))))))
+                 (let ((typed (unless name-only
+                                (ngit-config-cmd--typed-value
+                                 (cdr entry) (car entry) value-type))))
+                   (when show-scope
+                     (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
+                   (when show-origin
+                     (ngit-config-cmd--origin entry ngit--config-origins))
+                   (if name-only
+                       (ngit--emit (car entry) (if null-output "\0" "\n"))
+                     (ngit--emit (car entry)
+                                 (if null-output "\n" " ") typed
+                                 (if null-output "\0" "\n"))))))))
          (if matched 0 1)))
       ('get-urlmatch
        (unless (= (length rest) 2)
