@@ -569,6 +569,10 @@ was set, including an unset miss and a single-value write over duplicates."
       (ngit--die "fatal: --url= cannot be used with --all, --regexp or --value"))
     (when (and value-type (memq action '(get-color get-colorbool)))
       (ngit--die-with 129 "error: --get-color and variable type are incoherent"))
+    (when (and system-selection (eq action 'rename-section)
+               (= (length rest) 2)
+               (not (string-match-p "^[A-Za-z0-9.-]+$" (cadr rest))))
+      (ngit--die-with 255 "error: invalid section name: %s" (cadr rest)))
     (when (and system-selection
                (memq action '(set add unset unset-all replace-all rename-section remove-section edit)))
       (ngit-config-cmd--preflight-lock file))
