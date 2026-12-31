@@ -573,17 +573,15 @@ was set, including an unset miss and a single-value write over duplicates."
                         (caddr rest))))
       (ngit-config-cmd--validate-value-pattern
        (or set-value-pattern (caddr rest))))
-    (when (and fixed-value (not set-value-pattern) (eq action 'get-urlmatch))
-      (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
     (when (and fixed-value
-               (not (eq action 'get-urlmatch))
                (not set-value-pattern)
                (not (or (and (memq action '(set add replace-all))
                              (= (length rest) 3))
                         (and (memq action '(get unset unset-all get-regexp))
                              (= (length rest) 2)))))
-      (ngit--die-with 128
-        "fatal: --fixed-value only applies with 'value-pattern'"))
+      (ngit--die-with (if get-subcommand 128 129)
+        "%s: --fixed-value only applies with 'value-pattern'"
+        (if get-subcommand "fatal" "error")))
     (when (and url (or all (eq action 'get-regexp) set-value-pattern))
       (ngit--die "fatal: --url= cannot be used with --all, --regexp or --value"))
     (when (and value-type (memq action '(get-color get-colorbool)))
