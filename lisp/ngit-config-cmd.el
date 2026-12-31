@@ -456,6 +456,8 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--unset-all") (setq action 'unset-all))
               ((string= arg "--add") (setq action 'add))
               ((string= arg "--replace-all") (setq action 'replace-all))
+              ((string= arg "--rename-section") (setq action 'rename-section))
+              ((string= arg "--remove-section") (setq action 'remove-section))
               ((ngit--option-stop-p arg) (setq rest (append (reverse args) rest) args nil))
               ((string-prefix-p "-" arg)
                (or (ngit--option-error "config" arg "error: unknown option '%s'"
@@ -723,7 +725,19 @@ was set, including an unset miss and a single-value write over duplicates."
               (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
             (if (ngit-config-cmd--set-file file (car rest) nil nil nil
                                            (cadr rest) fixed-value)
-                0 5))))))))
+                0 5))
+           ('rename-section
+            (unless (= (length rest) 2)
+              (ngit--die-with 129 "error: wrong number of arguments"))
+            (unless (> (ngit-config-rename-section repo (car rest) (cadr rest) nil file) 0)
+              (ngit--die "fatal: no such section: %s" (car rest)))
+            0)
+           ('remove-section
+            (unless (= (length rest) 1)
+              (ngit--die-with 129 "error: wrong number of arguments"))
+            (unless (> (ngit-config-rename-section repo (car rest) nil nil file) 0)
+              (ngit--die "fatal: no such section: %s" (car rest)))
+            0)))))))
 
 (provide 'ngit-config-cmd)
 
