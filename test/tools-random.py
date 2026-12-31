@@ -380,6 +380,113 @@ def hand_mergetool(git, ngit, keep):
     return int(differences != 0)
 
 
+FILTER_BRANCH_HAND = (
+    ('help', '-h'),
+    ('default revision set', '--msg-filter "sed s/change/changed/"'),
+    ('explicit revision', '--msg-filter "sed s/change/changed/" HEAD'),
+    ('two-dot range', '--msg-filter "sed s/change/changed/" HEAD~2..HEAD'),
+    ('all refs', '--msg-filter "sed s/change/changed/" -- --all'),
+    ('path restriction', '--msg-filter "sed s/change/changed/" -- main -- d'),
+    ('tag revision', '--msg-filter "sed s/change/changed/" marked'),
+    ('missing revision', '--msg-filter cat no-ref'),
+    ('raw commit selection without a ref', '--msg-filter cat HEAD~1'),
+    ('empty filter', 'HEAD'),
+    ('subdirectory filter', '--subdirectory-filter d HEAD'),
+    ('missing subdirectory', '--subdirectory-filter absent HEAD'),
+    ('setup and message filter', '--setup "helper () { sed s/change/changed/; }" --msg-filter helper HEAD'),
+    ('environment filter', '--env-filter "GIT_AUTHOR_NAME=rewrite; export GIT_AUTHOR_NAME" HEAD'),
+    ('tree filter', '--tree-filter "rm a; printf new >new" HEAD'),
+    ('failing tree filter', '--tree-filter false HEAD'),
+    ('index filter', '--index-filter "git rm -q --cached --ignore-unmatch a" HEAD'),
+    ('parent filter', '--parent-filter cat HEAD'),
+    ('commit filter', '--commit-filter \'git_commit_non_empty_tree "$@"\' HEAD'),
+    ('commit filter skipping all commits', '--commit-filter \'skip_commit "$@"\' HEAD'),
+    ('tag name filter', '--msg-filter "sed s/change/changed/" --tag-name-filter "sed s/^/new-/" HEAD'),
+    ('prune empty', '--index-filter "git rm -q --cached --ignore-unmatch a" --prune-empty HEAD'),
+    ('original namespace', '--original refs/pre-rewrite --msg-filter "sed s/change/changed/" HEAD'),
+    ('explicit temporary directory', '-d scratch-filter --msg-filter "sed s/change/changed/" HEAD'),
+    ('force option', '-f --msg-filter "sed s/change/changed/" HEAD'),
+    ('state branch', '--state-branch saved --msg-filter "sed s/change/changed/" HEAD'),
+    ('unknown option', '--made-up HEAD'),
+    ('unknown option prefix', '--msg-fi cat HEAD'),
+)
+
+
+def hand_history(git, ngit, keep, verb, cases):
+    import re
+    import shlex
+
+    root = os.path.abspath(f'{verb}-hand')
+    os.mkdir(root)
+    repo = os.path.join(root, 'r')
+    saved = os.path.join(root, 'initial')
+    home = os.path.join(root, 'home')
+    temp = os.path.join(root, 'tmp')
+    os.mkdir(repo)
+    os.mkdir(home)
+    os.mkdir(temp)
+    env = dict(os.environ, HOME=home, TMPDIR=temp,
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', LC_ALL='C',
+               GIT_OPTIONAL_LOCKS='0', GIT_ALLOW_PROTOCOL='file',
+               GIT_AUTHOR_NAME='A', GIT_AUTHOR_EMAIL='a@example.com',
+               GIT_COMMITTER_NAME='C', GIT_COMMITTER_EMAIL='c@example.com',
+               GIT_AUTHOR_DATE='1700000000 +0900', GIT_COMMITTER_DATE='1700000000 +0900',
+               FILTER_BRANCH_SQUELCH_WARNING='1')
+
+    def command(*args):
+        return subprocess.run([git, *args], cwd=repo, env=env, capture_output=True, check=True).stdout
+
+    command('init', '-q', '-b', 'main')
+    command('config', 'maintenance.auto', 'false')
+    os.mkdir(os.path.join(repo, 'd'))
+    for tick in range(1, 4):
+        for name in ('a', 'b c', 'd/file', 'd/café'):
+            with open(os.path.join(repo, name), 'w', encoding='utf-8') as stream:
+                stream.write(f'{tick} {name}\n')
+        command('add', '--', '.')
+        command('commit', '-qm', f'change {tick}')
+    command('tag', '-am', 'annotated', 'marked', 'HEAD~1')
+    shutil.copytree(repo, saved, symlinks=True)
+
+    def normalize(value):
+        value = re.sub(rb'Rewrite [0-9a-f]+ \(\d+/\d+\) *'
+                       rb'\(\d+ seconds passed, remaining \d+ predicted\)', b'', value)
+        return re.sub(rb'[^\n\r]*\r', b'', value.replace(repo.encode(), b'<repo>'))
+
+    differences = 0
+    for number, (description, options) in enumerate(cases, 1):
+        args = [verb, *shlex.split(options)]
+        result = []
+        for executable in (git, ngit):
+            shutil.rmtree(repo)
+            shutil.copytree(saved, repo, symlinks=True)
+            p = subprocess.run([executable, *args], cwd=repo, env=env, input=b'',
+                               capture_output=True, timeout=60)
+            state = {key: value for key, value in snapshot(repo).items()
+                     if not any(key.startswith(f'.git/{name}/') for name in ('objects', 'logs'))}
+            state[os.path.join('.git', 'index')] = command('ls-files', '--stage', '-z')
+            state['objects'] = command('cat-file', '--batch-all-objects', '--batch-check')
+            state['refs'] = command('for-each-ref')
+            result.append((p.returncode, normalize(p.stdout), normalize(p.stderr), state))
+        want, got = result
+        if want != got:
+            differences += 1
+            print(f'hand case {number}, {description}: {args!r}')
+            print(f'  git {want[:3]!r}\n  ngit {got[:3]!r}')
+            changed = sorted(k for k in want[3].keys() | got[3].keys()
+                             if want[3].get(k) != got[3].get(k))
+            if changed:
+                print(f'  repository files differ {changed!r}')
+            if keep:
+                shutil.copytree(repo, os.path.join(root, f'failure-{number}'), symlinks=True)
+    print(f'{len(cases)} {verb} hand cases, {differences} differences')
+    if keep:
+        print(f'kept {root}')
+    else:
+        shutil.rmtree(root)
+    return int(differences != 0)
+
+
 def worker(argv):
     import argparse
     parser = argparse.ArgumentParser()
@@ -387,7 +494,7 @@ def worker(argv):
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--hand", nargs="?", const="difftool", choices=("difftool", "mergetool"))
+    parser.add_argument("--hand", nargs="?", const="difftool", choices=("difftool", "mergetool", "filter-branch"))
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args(argv)
     ngit = os.path.abspath(args.ngit)
@@ -399,6 +506,8 @@ def worker(argv):
         return hand_difftool(git, ngit, args.keep)
     if args.hand == "mergetool":
         return hand_mergetool(git, ngit, args.keep)
+    if args.hand == "filter-branch":
+        return hand_history(git, ngit, args.keep, args.hand, FILTER_BRANCH_HAND)
     seeds = []
     for part in args.seeds.split(","):
         lo, sep, hi = part.partition("-")

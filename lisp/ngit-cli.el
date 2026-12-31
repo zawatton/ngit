@@ -1142,6 +1142,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("diff-files" . ngit-cmd-diff-plumbing)
     ("diff" . ngit-cmd-diff)
     ("difftool" . ngit-cmd-difftool)
+    ("filter-branch" . ngit-cmd-filter-branch)
     ("mergetool" . ngit-cmd-mergetool)
     ("merge-file" . ngit-cmd-merge-file)
     ("rerere" . ngit-cmd-rerere)
@@ -1406,6 +1407,7 @@ before status prints anything."
 
 (autoload 'ngit-cmd-diff-plumbing "ngit-diff-plumbing")
 (autoload 'ngit-cmd-difftool "ngit-difftool")
+(autoload 'ngit-cmd-filter-branch "ngit-filter-branch")
 (autoload 'ngit-cmd-mergetool "ngit-mergetool")
 
 (defun ngit-cli--dispatch-command (args)

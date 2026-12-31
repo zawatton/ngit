@@ -367,6 +367,10 @@ networking disabled and image pulls disabled.
   the tool files on demand. It uses the existing checkout and staging
   functions when a conflict is resolved and consults rerere when selecting
   unresolved paths for an invocation without paths.
+- =lisp/ngit-filter-branch.el= is loaded for history filtering. It keeps
+  the filter shell alive across commits so setup functions and variables
+  can be reused. Tree and index filters use a temporary worktree and
+  index. The command writes objects and refs through ngit's own plumbing.
 - =lisp/ngit-line-range.el= — reads the ranges of =-L= for log, show and blame.
 - =lisp/ngit-blame.el=, =lisp/ngit-grep.el=, =lisp/ngit-describe.el= (with
   name-rev, shortlog and rev-list), =lisp/ngit-lines.el= (line scans).
