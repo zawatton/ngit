@@ -25,7 +25,8 @@
   "read_value () { cat \"$NGIT_FB_DATA/$1\"; }
 map () {
     case $1 in
-        ''|*[!0123456789abcdef]*) printf '%s\\n' \"$1\" ;;
+        '') printf 'cat: %s/t/../map/: Is a directory\\n' \"$NGIT_FB_DATA\" >&2; return 1 ;;
+        *[!0123456789abcdef]*) printf '%s\\n' \"$1\" ;;
         *) if test -f \"$NGIT_FB_DATA/map/$1\"; then cat \"$NGIT_FB_DATA/map/$1\";
            else printf '%s\\n' \"$1\"; fi ;;
     esac
@@ -261,12 +262,26 @@ done
           (push resolved result))))
     (delete-dups (nreverse result))))
 
-(defun ngit-filter-branch--update (repo directory refs original head)
+(defun ngit-filter-branch--mapped (repo directory oid remap)
+  "Read OID's mapping, using its nearest rewritten ancestor with REMAP."
+  (let ((queue (list oid))
+        (visited (make-hash-table :test 'equal))
+        (file nil))
+    (while (and queue (not file))
+      (let* ((commit (pop queue))
+             (candidate (expand-file-name (concat "map/" commit) directory)))
+        (unless (gethash commit visited)
+          (puthash commit t visited)
+          (if (file-exists-p candidate)
+              (setq file candidate)
+            (when remap
+              (setq queue (nconc queue (copy-sequence (ngit-commit-parents repo commit)))))))))
+    (if file (split-string (ngit--read-file file) "\n" t) (list oid))))
+
+(defun ngit-filter-branch--update (repo directory refs original head remap)
   (let* ((head-ref (car (ngit-rev-parse--full-ref repo "HEAD")))
          (selected (assoc head-ref refs))
-         (file (and selected head (expand-file-name (concat "map/" head) directory)))
-         (next (and file (file-exists-p file)
-                    (car (split-string (ngit--read-file file) "\n" t)))))
+         (next (and selected head (car (ngit-filter-branch--mapped repo directory head remap)))))
     (when (and next (ngit-repo-toplevel repo) (not (equal next head))
                (not (equal (ngit-peel repo head 'tree) (ngit-peel repo next 'tree))))
       (require 'ngit-read-tree)
@@ -275,39 +290,36 @@ done
     (let* ((name (car ref))
            (old (cdr ref))
            (commit (or (ngit-peel repo old 'commit t) old))
-           (map-file (expand-file-name (concat "map/" commit) directory)))
-      (when (file-exists-p map-file)
-        (let ((new (split-string (ngit--read-file map-file) "\n" t)))
-          (cond
-           ((equal new (list commit))
-            (ngit-native-write-stderr (format "WARNING: Ref '%s' is unchanged\n" name)))
-           ((equal (length new) 1)
-            (ngit--write-ref repo (concat original "/" name) commit nil nil)
-            (when (equal old commit)
-              (ngit--write-ref repo name (car new) old "filter-branch: rewrite"))
-            (ngit--emit (format "Ref '%s' was rewritten\n" name))
-            (when (and (not (equal old commit))
-                       (not (assoc "TAG" ngit-filter-branch--active-filters)))
-              (ngit-native-write-stderr
-               (concat "WARNING: You said to rewrite tagged commits, but not the corresponding tag.\n"
-                       "WARNING: Perhaps use '--tag-name-filter cat' to rewrite the tag.\n"))))
-           ((not new)
-            (require 'ngit-update-ref)
-            (ngit--write-ref repo (concat original "/" name) commit nil nil)
-            (when (equal old commit)
-              (ngit-cmd-update-ref repo (list "-d" name old)))
-            (ngit--emit (format "Ref '%s' was deleted\n" name)))))))))
+           (new (ngit-filter-branch--mapped repo directory commit remap)))
+      (cond
+       ((equal new (list commit))
+        (ngit-native-write-stderr (format "WARNING: Ref '%s' is unchanged\n" name)))
+       ((equal (length new) 1)
+        (ngit--write-ref repo (concat original "/" name) commit nil nil)
+        (when (equal old commit)
+          (ngit--write-ref repo name (car new) old "filter-branch: rewrite"))
+        (ngit--emit (format "Ref '%s' was rewritten\n" name))
+        (when (and (not (equal old commit))
+                   (not (assoc "TAG" ngit-filter-branch--active-filters)))
+          (ngit-native-write-stderr
+           (concat "WARNING: You said to rewrite tagged commits, but not the corresponding tag.\n"
+                   "WARNING: Perhaps use '--tag-name-filter cat' to rewrite the tag.\n"))))
+       ((not new)
+        (require 'ngit-update-ref)
+        (ngit--write-ref repo (concat original "/" name) commit nil nil)
+        (when (equal old commit)
+          (ngit-cmd-update-ref repo (list "-d" name old)))
+        (ngit--emit (format "Ref '%s' was deleted\n" name)))))))
 
-(defun ngit-filter-branch--tags (repo directory worker refs)
+(defun ngit-filter-branch--tags (repo directory worker refs remap)
   "Rewrite tag REFS through WORKER's tag filter."
   (dolist (row refs)
     (let* ((ref (car row))
            (old (cadr row))
            (from (and old (ngit-peel repo old 'commit t)))
-           (map-file (and from (expand-file-name (concat "map/" from) directory)))
-           (to (and map-file (file-exists-p map-file)
-                    (car (split-string (ngit--read-file map-file) "\n" t)))))
-      (when to
+           (to (and from (car (ngit-filter-branch--mapped repo directory from remap)))))
+      (when (and to (or (not (equal from to))
+                        (file-exists-p (expand-file-name (concat "map/" from) directory))))
         (let* ((old-name (substring ref (length "refs/tags/")))
                (new-name (string-trim-right
                           (ngit-filter-branch--step worker directory "tag"
@@ -318,9 +330,13 @@ done
                    (data (cdr old-object))
                    (new
                     (if (eq (car old-object) 'tag)
-                        (let* ((tag (replace-regexp-in-string "^object [^\n]*" (concat "object " to) data t t))
-                               (changed (replace-regexp-in-string "^tag [^\n]*"
-                                                                  (concat "tag " new-name) tag t t))
+                        (let* ((end (string-search "\n\n" data))
+                               (header (substring data 0 end))
+                               (tag (replace-regexp-in-string "^object [^\n]*" (concat "object " to) header t t))
+                               (changed (concat
+                                         (replace-regexp-in-string "^tag [^\n]*"
+                                                                   (concat "tag " new-name) tag t t)
+                                         (substring data end)))
                                (signature (string-search "\n-----BEGIN PGP SIGNATURE-----" changed)))
                           (ngit-hex (ngit-write-object repo "tag"
                                                        (if signature (substring changed 0 (1+ signature))
@@ -366,6 +382,19 @@ done
            (new (string-trim (ngit-filter-branch--capture #'ngit-cmd-commit-tree repo args))))
       (ngit--write-ref repo ref new old "filter-branch: save state"))))
 
+(defun ngit-filter-branch--walk (repo revisions prefix)
+  "Return the rewrite rows, including PREFIX alongside any explicit paths."
+  (let* ((options '("--reverse" "--topo-order" "--parents"))
+         (ordinary (append options revisions))
+         (restricted (and prefix (append ordinary (unless (member "--" revisions) '("--"))
+                                         (list prefix)))))
+    (condition-case err
+        (ngit-filter-branch--capture #'ngit-cmd-rev-list repo (or restricted ordinary))
+      (ngit-fatal
+       (when (and restricted (not (member "--" revisions)))
+         (ngit-filter-branch--capture #'ngit-cmd-rev-list repo ordinary))
+       (signal (car err) (cdr err))))))
+
 (defun ngit-cmd-filter-branch (repo args)
   "Rewrite the selected commits and refs of REPO according to ARGS."
   (when (equal (car args) "-h")
@@ -407,7 +436,7 @@ done
       (ngit--die-with 1 "Cannot set --prune-empty and --commit-filter at the same time"))
     (let* ((top (or (ngit-repo-toplevel repo) (ngit-repo-gitdir repo)))
            (root (expand-file-name (or directory ".git-rewrite") top))
-           (data (expand-file-name "data" root))
+           (data root)
            (work (expand-file-name "t" root))
            (scratch (copy-sequence repo))
            (revisions (or args '("HEAD")))
@@ -415,6 +444,7 @@ done
            (existing (ngit-filter-branch--ref-names repo (concat original "/")))
            (ngit-filter-branch--active-filters filters)
            (worker nil)
+           (remap (or prefix (cdr (member "--" revisions))))
            (head (ngit-resolve-ref repo "HEAD"))
            (tags (when (assoc "TAG" filters) (ngit-list-refs repo "refs/tags/"))))
       (when (and existing (not force))
@@ -433,7 +463,6 @@ done
       (make-directory root)
       (unwind-protect
           (progn
-            (make-directory data)
             (make-directory work)
             (make-directory (expand-file-name "map" data))
             (aset scratch 2 work)
@@ -450,12 +479,7 @@ done
                             process-environment work)))
             (ngit-filter-branch--import-state repo data state)
             (ngit-filter-branch--step worker data "setup")
-            (let ((rows (split-string
-                         (ngit-filter-branch--capture
-                          #'ngit-cmd-rev-list repo
-                          (append '("--reverse" "--topo-order" "--parents") revisions
-                                  (and prefix (not (member "--" revisions)) (list "--" prefix))))
-                         "\n" t)))
+            (let ((rows (split-string (ngit-filter-branch--walk repo revisions prefix) "\n" t)))
               (unless rows (ngit--die-with 2 "Found nothing to rewrite"))
               (unless refs (ngit--die-with 1 "You must specify a ref to rewrite."))
               (let ((count (length rows)) (number 0))
@@ -466,9 +490,13 @@ done
                                         (car items) number count))
                     (ngit-filter-branch--rewrite repo scratch data worker filters prefix prune items))))
               (ngit--emit "\n"))
-            (ngit-filter-branch--update repo data refs original head)
+            (when (and force existing)
+              (require 'ngit-update-ref)
+              (dolist (ref existing)
+                (ngit-cmd-update-ref repo (list "-d" ref))))
+            (ngit-filter-branch--update repo data refs original head remap)
             (when (assoc "TAG" filters)
-              (ngit-filter-branch--tags repo data worker tags))
+              (ngit-filter-branch--tags repo data worker tags remap))
             (ngit-filter-branch--export-state repo data state)
             (when (and head (ngit-repo-toplevel repo) (not (ngit-resolve-ref repo "HEAD")))
               (ngit--die "fatal: Not a valid object name HEAD"))
