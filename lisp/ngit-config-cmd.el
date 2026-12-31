@@ -236,6 +236,16 @@ was set, including an unset miss and a single-value write over duplicates."
                   (ngit--die "error: invalid color value: %s\nfatal: bad config line %d in file %s"
                              value (cdr origin) (substring (car origin) 5))
                 (signal (car err) (cdr err)))))))
+        ((equal type "path")
+         (let* ((prefix (expand-file-name ".." ngit-native--dir))
+                (expanded (replace-regexp-in-string "%(prefix)" prefix value t t)))
+           (if (string-prefix-p "~" expanded)
+               (let ((path (condition-case nil (expand-file-name expanded)
+                             (error (ngit--die "fatal: failed to expand user dir in: '%s'" value)))))
+                 (when (string-match-p "\\(?:^\\|/\\)~[^/]+" path)
+                   (ngit--die "fatal: failed to expand user dir in: '%s'" value))
+                 path)
+             expanded)))
         ((member type '("int" "bool-or-int"))
          (if entry
              (let* ((raw (cdr entry))
@@ -317,6 +327,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--int") (setq value-type "int"))
               ((string= arg "--bool-or-int") (setq value-type "bool-or-int"))
               ((string= arg "--bool-or-str") (setq value-type "bool-or-str"))
+              ((string= arg "--path") (setq value-type "path"))
               ((string= arg "--type")
                (unless args (ngit--option-missing "config" arg))
                (setq value-type (pop args)))
@@ -352,7 +363,7 @@ was set, including an unset miss and a single-value write over duplicates."
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
     (when (and value-type
-               (not (member value-type '("bool" "int" "bool-or-int" "bool-or-str" "color"))))
+               (not (member value-type '("bool" "int" "bool-or-int" "bool-or-str" "color" "path"))))
       (ngit--die "fatal: unrecognized --type argument, %s" value-type))
     (when (and default-set (or (not (eq action 'get)) all))
       (ngit--die-with 129 "error: --default is only applicable to --get"))
