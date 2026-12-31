@@ -7,6 +7,8 @@
     "faq" "glossary" "namespaces" "remote-helpers" "submodules"
     "tutorial" "tutorial-2" "workflows"))
 
+(declare-function ngit-config-get "ngit-config" (repo key))
+
 (defun ngit-help-overview ()
   "Print how to call ngit and the names of its commands."
   (require 'ngit-branch)
@@ -19,7 +21,7 @@
   (ngit--emit "\n'ngit <command> -h' lists the options of a command.\n")
   (ngit--flush))
 
-(defun ngit-cmd-help (_repo args)
+(defun ngit-cmd-help (repo args)
   "List ngit commands or name the installed manual page for ARGS."
   (cond
    ((member "-h" args) (ngit--option-help "help"))
@@ -48,8 +50,11 @@
     (ngit--option-error "help" (car args) "error: unknown option `%s'"
                         (substring (car args) 1)))
    (t
-    (ngit--emit (format "Read the installed manual page with: man git-%s\n"
-                        (car args)))
+    (let ((alias (and repo (ngit-config-get repo (concat "alias." (car args))))))
+      (if alias
+          (ngit--emit (format "'%s' is aliased to '%s'\n" (car args) alias))
+        (ngit--emit (format "Read the installed manual page with: man git-%s\n"
+                            (car args)))))
     0)))
 
 (provide 'ngit-help)

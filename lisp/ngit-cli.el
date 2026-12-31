@@ -1439,8 +1439,17 @@ before status prints anything."
                         (require 'ngit-external-command)
                         (ngit-cli--run-external-command args))
                     (progn
+                      (require 'ngit-command-list)
                       (ngit-native-write-stderr
-                       (format "ngit: unsupported command: %s\n" (car args)))
+                       (format "git: '%s' is not a git command. See 'git --help'.\n"
+                               (car args)))
+                      (let ((similar (ngit-command-list--similar (car args))))
+                        (when similar
+                          (ngit-native-write-stderr
+                           (concat "\nThe most similar command"
+                                   (if (cdr similar) "s are\n" " is\n")
+                                   (mapconcat (lambda (name) (concat "\t" name))
+                                              similar "\n") "\n"))))
                       1)))
                 (if (and (member (cdr args) '(("-h") ("--git-completion-helper")))
                          (member (car cmd)

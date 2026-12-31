@@ -40,6 +40,31 @@
     "worktree" "write-tree")
   "Git 2.47.3 builtin command names excluded from the external `others' group.")
 
+(defun ngit-command-list--distance (left right)
+  "Return the Levenshtein distance between LEFT and RIGHT."
+  (let* ((n (length left)) (m (length right))
+         (row (make-vector (1+ m) 0)) (previous nil))
+    (dotimes (j (1+ m)) (aset row j j))
+    (dotimes (i n)
+      (setq previous (copy-sequence row))
+      (aset row 0 (1+ i))
+      (dotimes (j m)
+        (aset row (1+ j)
+              (min (1+ (aref previous (1+ j)))
+                   (1+ (aref row j))
+                   (+ (aref previous j)
+                      (if (= (aref left i) (aref right j)) 0 1))))))
+    (aref row m)))
+
+(defun ngit-command-list--similar (name)
+  "Return Git-like close builtin command suggestions for NAME."
+  (let ((best nil) (distance nil))
+    (dolist (command ngit-cli--git-2473-builtins)
+      (let ((d (ngit-command-list--distance name command)))
+        (when (or (null distance) (< d distance))
+          (setq best (list command) distance d))))
+    (and (<= distance (max 1 (/ (length name) 2))) best)))
+
 (defconst ngit-cli--git-2473-command-categories
   '(("ancillaryinterrogators" . ("annotate" "blame" "bugreport" "count-objects" "diagnose" "difftool" "fsck" "help" "instaweb" "merge-tree" "rerere" "show-branch" "verify-commit" "verify-tag" "version" "whatchanged" "gitweb"))
     ("ancillarymanipulators" . ("config" "fast-export" "fast-import" "filter-branch" "mergetool" "pack-refs" "prune" "reflog" "refs" "remote" "repack" "replace"))
