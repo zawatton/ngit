@@ -392,6 +392,8 @@
                        (ngit-config-bool repo "difftool.prompt" t)))
              (trust (if trust-set trust (ngit-config-bool repo "difftool.trustexitcode" nil)))
              (ngit-diff--difftool (list trust prompt name dir-diff symlinks extcmd)))
+        (when (and repo (not no-index) (not (ngit-repo-toplevel repo)))
+          (ngit--die "fatal: this operation must be run in a work tree"))
         (unless (or repo no-index)
           (ngit--die "fatal: not a git repository (or any parent up to mount point /)"))
         (catch 'ngit-difftool-stop
