@@ -529,6 +529,13 @@ was set, including an unset miss and a single-value write over duplicates."
         (ngit--die-with 1 "error: invalid key: %s" (car rest))))
     (when (and value-type (memq action '(get-color get-colorbool)))
       (ngit--die-with 129 "error: --get-color and variable type are incoherent"))
+    (when (and (consp file) (eq (car file) 'blob) fixed-value
+               (null set-value-pattern))
+      (ngit--die "fatal: --fixed-value only applies with 'value-pattern'"))
+    (when (and (eq action 'replace-all) name-only (not system-selection))
+      (ngit--config-startup repo)
+      (dolist (entry (ngit--config-command-parameters repo))
+        (ngit--config-validate-entry entry nil "config")))
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
     (when (and show-origin (not (memq action '(list get get-all get-regexp))) )
