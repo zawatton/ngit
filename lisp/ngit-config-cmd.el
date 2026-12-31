@@ -518,6 +518,13 @@ was set, including an unset miss and a single-value write over duplicates."
                          (= (length rest) 3))))
       (ngit--die-with 129
         "error: --fixed-value only applies with 'value-pattern'"))
+    (when (and explicit-file
+               (stringp file)
+               (not (string= file "-"))
+               (not (file-exists-p file))
+               (or (eq action (intern "rename-section"))
+                   (eq action (intern "remove-section"))))
+      (ngit-config-cmd--write-file file ""))
     (pcase action
       ('list
        (when rest (ngit--die-with 129 "error: wrong number of arguments"))
@@ -717,6 +724,13 @@ was set, including an unset miss and a single-value write over duplicates."
                          (= (length rest) 3))))
       (ngit--die-with 129
         "error: --fixed-value only applies with 'value-pattern'"))
+    (when (and explicit-file
+               (stringp file)
+               (not (string= file "-"))
+               (not (file-exists-p file))
+               (or (eq action (intern "rename-section"))
+                   (eq action (intern "remove-section"))))
+      (ngit-config-cmd--write-file file ""))
     (pcase action
            ('set
             (unless (memq (length rest) '(2 3))
