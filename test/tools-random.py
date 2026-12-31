@@ -412,6 +412,38 @@ FILTER_BRANCH_HAND = (
 )
 
 
+SUBTREE_HAND = (
+    ('help', '-h'),
+    ('require prefix', 'split'),
+    ('empty prefix', 'split --prefix='),
+    ('add a source commit', 'add --prefix=other side'),
+    ('add with a separate squash commit', 'add --prefix=other --squash side'),
+    ('add from a local remote', 'add --prefix=other . side'),
+    ('add with an explicit message', 'add -Pother -m "manual add" side'),
+    ('reject an existing prefix', 'add --prefix=lib side'),
+    ('merge a source revision', 'merge --prefix=lib side'),
+    ('merge with a custom message', 'merge --prefix=lib -m "manual merge" side'),
+    ('merge using an existing squash', 'merge --prefix=lib --squash side'),
+    ('pull from a local remote', 'pull --prefix=lib . side'),
+    ('push to a local remote', 'push --prefix=lib ./up.git refs/heads/rewrite'),
+    ('split the current history', 'split --prefix=lib'),
+    ('split a historical revision', 'split --prefix=lib HEAD~1'),
+    ('split a missing prefix', 'split --prefix=absent'),
+    ('split a missing revision', 'split --prefix=lib no-rev'),
+    ('quiet split', 'split --prefix=lib --quiet'),
+    ('debug split', 'split --prefix=lib --debug'),
+    ('annotated split', 'split --prefix=lib "--annotate=lib "'),
+    ('publish a split branch', 'split --prefix=lib --branch=split-out'),
+    ('join the split tree back', 'split --prefix=lib --rejoin'),
+    ('ignore earlier joins', 'split --prefix=lib --ignore-joins'),
+    ('anchor a split', 'split --prefix=lib --onto=side'),
+    ('invalid branch option for merge', 'merge --prefix=lib --branch=out side'),
+    ('missing merge operand', 'merge --prefix=lib'),
+    ('unknown option', 'split --prefix=lib --made-up'),
+    ('unknown option prefix', 'split --pre=lib'),
+)
+
+
 def hand_history(git, ngit, keep, verb, cases):
     import re
     import shlex
@@ -446,6 +478,16 @@ def hand_history(git, ngit, keep, verb, cases):
         command('add', '--', '.')
         command('commit', '-qm', f'change {tick}')
     command('tag', '-am', 'annotated', 'marked', 'HEAD~1')
+    if verb == 'subtree':
+        command('branch', 'side', 'HEAD~1')
+        command('subtree', 'add', '-q', '--prefix=lib', 'side~1')
+        with open(os.path.join(repo, 'lib', 'a'), 'a', encoding='utf-8') as stream:
+            stream.write('subtree edit\n')
+        command('add', '--', 'lib')
+        command('commit', '-qm', 'edit subtree')
+        command('init', '--bare', '-q', 'up.git')
+        with open(os.path.join(repo, '.git', 'info', 'exclude'), 'a') as stream:
+            stream.write('up.git/\n')
     shutil.copytree(repo, saved, symlinks=True)
 
     def normalize(value):
@@ -460,6 +502,8 @@ def hand_history(git, ngit, keep, verb, cases):
         for executable in (git, ngit):
             shutil.rmtree(repo)
             shutil.copytree(saved, repo, symlinks=True)
+            if verb == 'subtree':
+                command('update-index', '-q', '--refresh')
             p = subprocess.run([executable, *args], cwd=repo, env=env, input=b'',
                                capture_output=True, timeout=60)
             state = {key: value for key, value in snapshot(repo).items()
@@ -494,7 +538,7 @@ def worker(argv):
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--hand", nargs="?", const="difftool", choices=("difftool", "mergetool", "filter-branch"))
+    parser.add_argument("--hand", nargs="?", const="difftool", choices=("difftool", "mergetool", "filter-branch", "subtree"))
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args(argv)
     ngit = os.path.abspath(args.ngit)
@@ -508,6 +552,8 @@ def worker(argv):
         return hand_mergetool(git, ngit, args.keep)
     if args.hand == "filter-branch":
         return hand_history(git, ngit, args.keep, args.hand, FILTER_BRANCH_HAND)
+    if args.hand == "subtree":
+        return hand_history(git, ngit, args.keep, args.hand, SUBTREE_HAND)
     seeds = []
     for part in args.seeds.split(","):
         lo, sep, hi = part.partition("-")
