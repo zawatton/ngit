@@ -104,8 +104,9 @@
      "   protocol-v2             Git Wire Protocol, Version 2\n"
      "\n")
     0)
-   ((member "--config" args)
-    (ngit--emit "Read the installed configuration variable manual with: man git-config\n")
+   ((or (member "-c" args) (member "--config" args))
+    (require 'ngit-help-config)
+    (ngit-help-config-print)
     0)
    ((or (member "-a" args) (member "--all" args))
     (ngit--emit "ngit command names:\n"
