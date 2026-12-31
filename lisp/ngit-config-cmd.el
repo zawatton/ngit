@@ -549,8 +549,11 @@ was set, including an unset miss and a single-value write over duplicates."
                           (concat "error: unknown option " (string 96) "%s" (string 39))
                           "fixed-value"))
     (when (and (not fixed-value)
-               (or set-value-pattern
-                   (and (memq action '(set add replace-all)) (caddr rest))))
+               (or (and set-value-pattern
+                        (not (memq action '(set add replace-all))))
+                   (and (not set-value-pattern)
+                        (memq action '(set add replace-all))
+                        (caddr rest))))
       (ngit-config-cmd--validate-value-pattern
        (or set-value-pattern (caddr rest))))
     (when (and fixed-value
@@ -774,8 +777,11 @@ was set, including an unset miss and a single-value write over duplicates."
                           (concat "error: unknown option " (string 96) "%s" (string 39))
                           "fixed-value"))
     (when (and (not fixed-value)
-               (or set-value-pattern
-                   (and (memq action '(set add replace-all)) (caddr rest))))
+               (or (and set-value-pattern
+                        (not (memq action '(set add replace-all))))
+                   (and (not set-value-pattern)
+                        (memq action '(set add replace-all))
+                        (caddr rest))))
       (ngit-config-cmd--validate-value-pattern
        (or set-value-pattern (caddr rest))))
     (when (and fixed-value
