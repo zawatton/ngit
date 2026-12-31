@@ -396,7 +396,7 @@ was set, including an unset miss and a single-value write over duplicates."
   (when (equal args '("-h")) (ngit--option-help "config"))
   (let ((file (getenv "GIT_CONFIG")) (selection (and (getenv "GIT_CONFIG") t))
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
-        (action nil) (rest nil) (system-selection nil) (show-origin nil) (show-scope nil)
+        (action nil) (get-subcommand nil) (rest nil) (system-selection nil) (show-origin nil) (show-scope nil)
         (show-names nil) (name-only nil) (null-output nil) (fixed-value nil)
         (default-set nil) (default-value nil) (value-type nil) (url nil)
         (set-value-pattern nil)
@@ -407,7 +407,8 @@ was set, including an unset miss and a single-value write over duplicates."
                   '("get" "get-all" "get-regexp" "get-urlmatch" "get-color"
                     "get-colorbool" "list" "set" "add" "unset" "unset-all"
                     "replace-all" "rename-section" "remove-section"))
-      (setq action (intern (pop args))))
+      (setq action (intern (pop args)))
+      (when (eq action 'get) (setq get-subcommand t)))
     (while args
       ;; cmd_config_actions parses with PARSE_OPT_STOP_AT_NON_OPTION: after
       ;; the first operand a value such as "-abc" or "-12" is an operand.
@@ -729,11 +730,15 @@ was set, including an unset miss and a single-value write over duplicates."
                      (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
                    (when show-origin
                      (ngit-config-cmd--origin entry ngit--config-origins))
-                   (if name-only
-                       (ngit--emit (car entry) (if null-output "\0" "\n"))
+                   (cond
+                    (name-only
+                     (ngit--emit (car entry) (if null-output "\0" "\n")))
+                    ((and get-subcommand (not show-names))
+                     (ngit--emit typed (if null-output "\0" "\n")))
+                    (t
                      (ngit--emit (car entry)
                                  (if null-output "\n" " ") typed
-                                 (if null-output "\0" "\n"))))))))
+                                 (if null-output "\0" "\n")))))))))
          (if matched 0 1)))
       ('get-urlmatch
        (unless (= (length rest) 2)
