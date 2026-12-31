@@ -582,8 +582,10 @@ was set, including an unset miss and a single-value write over duplicates."
                (memq (length rest) '(2 3)))
       (ngit-config-cmd--typed-value (cadr rest) (car rest) value-type))
     (ngit--config-startup repo)
-    (dolist (entry (ngit--config-command-parameters repo))
-      (ngit--config-validate-entry entry nil "config"))
+    (unless (or (and explicit-file (eq action 'get))
+                (eq action 'get-colorbool))
+      (dolist (entry (ngit--config-command-parameters repo))
+        (ngit--config-validate-entry entry nil "config")))
     (pcase action
       ('list
        (when rest (ngit--die-with 129 "error: wrong number of arguments"))
