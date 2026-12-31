@@ -17,6 +17,8 @@
 (defvar ngit--config-origins nil "Optional entry-identity to origin table.")
 (defvar ngit--config-abbrev-origin-lines nil
   "Non-nil when cached core.abbrev origins should retain source line numbers.")
+(defvar ngit--config-all-origin-lines nil
+  "Non-nil when config origin entries should retain source line numbers.")
 (defvar ngit--config-sources nil "Files selected for the current complete read.")
 (defvar ngit--config-parameters nil "Command-scope entries for the current read.")
 (defvar ngit--config-remote-urls 'unread)
@@ -476,7 +478,8 @@ Git's repository setup reads the local primary config without following includes
                              "included by includeIf.hasconfig:remote.*.url")))
         (when ngit--config-origins
           (puthash entry
-                   (if (and ngit--config-abbrev-origin-lines
+                   (if (or ngit--config-all-origin-lines
+                           (and ngit--config-abbrev-origin-lines
                             (or (member (car entry) '("core.abbrev" "diff.algorithm" "diff.colormoved"
                                                       "diff.colormovedws" "diff.context"
                                                       "diff.interhunkcontext" "push.default"
@@ -486,7 +489,7 @@ Git's repository setup reads the local primary config without following includes
                                 (string-prefix-p "color.d" (car entry))
                                 (string-prefix-p "diff.color." (car entry))
                                 ;; A userdiff string without a value is fatal.
-                                (and (eq (cdr entry) t) (string-prefix-p "diff." (car entry)))))
+                                (and (eq (cdr entry) t) (string-prefix-p "diff." (car entry))))))
                        (cons (if stdin "standard input:" (concat "file:" display))
                              ngit--config-line)
                      (if stdin "standard input:" (concat "file:" display)))

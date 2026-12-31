@@ -223,6 +223,19 @@ was set, including an unset miss and a single-value write over duplicates."
                  (null (cdr (ngit--config-parse-integer value))))
              (if (ngit--config-boolean-value value key) "true" "false")
            (if (eq value t) "" value)))
+        ((equal type "color")
+         (if (or (eq value t) (string= (string-trim (or value "")) "")
+                 (string= (string-trim (or value "")) "normal"))
+             ""
+           (require 'ngit-log)
+           (condition-case err
+               (ngit--format-color value)
+             (ngit-fatal
+              (if (and entry (consp origin) (integerp (cdr origin))
+                       (stringp (car origin)) (string-prefix-p "file:" (car origin)))
+                  (ngit--die "error: invalid color value: %s\nfatal: bad config line %d in file %s"
+                             value (cdr origin) (substring (car origin) 5))
+                (signal (car err) (cdr err)))))))
         ((member type '("int" "bool-or-int"))
          (if entry
              (let* ((raw (cdr entry))
@@ -236,7 +249,7 @@ was set, including an unset miss and a single-value write over duplicates."
                       (if (ngit--config-boolean-value raw key) "true" "false"))
                      (t (number-to-string
                          (ngit--config-entry-int
-                          (cons (car entry) (if (eq raw t) "" raw)) origin)))))
+                          (cons (car entry) (if (eq raw t) "" raw)) origin))))))
            (let ((parsed (ngit--config-parse-integer value)))
              (cond ((null (cdr parsed)) (number-to-string (car parsed)))
                    ((and (equal type "bool-or-int")
@@ -245,7 +258,7 @@ was set, including an unset miss and a single-value write over duplicates."
                    (t
                (ngit--die "fatal: bad numeric config value '%s' for '%s': %s"
                           value key
-                          (if (eq (cdr parsed) 'range) "out of range" "invalid unit")))))))
+                          (if (eq (cdr parsed) 'range) "out of range" "invalid unit"))))))
         (t (if (eq value t) "" value))))
 
 (defun ngit-config-cmd--file-match-count (file key)
@@ -265,7 +278,8 @@ was set, including an unset miss and a single-value write over duplicates."
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
         (action nil) (rest nil) (show-origin nil) (show-scope nil)
         (show-names nil) (name-only nil) (null-output nil) (fixed-value nil)
-        (default-set nil) (default-value nil) (value-type nil))
+        (default-set nil) (default-value nil) (value-type nil)
+        (ngit--config-all-origin-lines nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
     (when (member (car args) '("get" "list" "set" "add" "unset"))
@@ -334,9 +348,11 @@ was set, including an unset miss and a single-value write over duplicates."
     (setq rest (nreverse rest))
     (when (eq includes 'default) (setq includes (or (not selection) (equal file "-"))))
     (setq ngit-config-cmd--nul-separator null-output)
+    (setq ngit--config-all-origin-lines (equal value-type "color"))
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
-    (when (and value-type (not (member value-type '("bool" "int" "bool-or-int" "bool-or-str"))))
+    (when (and value-type
+               (not (member value-type '("bool" "int" "bool-or-int" "bool-or-str" "color"))))
       (ngit--die "fatal: unrecognized --type argument, %s" value-type))
     (when (and default-set (or (not (eq action 'get)) all))
       (ngit--die-with 129 "error: --default is only applicable to --get"))
@@ -380,7 +396,7 @@ was set, including an unset miss and a single-value write over duplicates."
               (found (ngit-config-cmd--get entries (car rest)))
               (matched-entry nil))
          (dolist (entry entries)
-           (when (and (string= key (car entry)) (equal value-type "int")
+           (when (and (string= key (car entry)) value-type
                       (or (null value-pattern)
                           (ngit-config-cmd--value-matches-p
                            (if (eq (cdr entry) t) "" (cdr entry))
@@ -457,6 +473,17 @@ was set, including an unset miss and a single-value write over duplicates."
                                  (ngit-ere-error
                                   (ngit--die-with 6 "error: invalid pattern: %s"
                                                   value-pattern))))))
+           (when (and value-type (not name-only))
+             (dolist (entry entries)
+               (let ((value (if (eq (cdr entry) t) "" (cdr entry))))
+                 (when (and (ngit-ere-search key-re
+                                             (encode-coding-string (car entry) 'utf-8))
+                            (or (null value-pattern)
+                                (if fixed-value (string= value value-pattern)
+                                  (ngit-ere-search value-re
+                                                   (encode-coding-string value 'utf-8)))))
+                   (ngit-config-cmd--typed-value (cdr entry) (car entry) value-type entry
+                                                 (gethash entry ngit--config-origins))))))
            (dolist (entry entries)
              (let ((value (if (eq (cdr entry) t) "" (cdr entry))))
                (when (and (ngit-ere-search key-re
