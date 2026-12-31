@@ -441,10 +441,17 @@ On Unix, =difftool= can run configured commands and installed built-in
 tools. It can use directories or individual files. When the directory tool
 and the worktree both edit the same file independently, ngit keeps the
 worktree file and reports the location of the temporary copy.
+=mergetool= preserves original file permissions when restoring a failed
+merge or retaining an =.orig= backup. Tool copies use the process umask
+where Git creates ordinary files.
 
 =filter-branch= runs user filters in a POSIX shell. Filters that invoke
 =git= use the executable available in their =PATH=. =instaweb= needs a
-local Gitweb installation and the selected server executable.
+local Gitweb installation and the selected server executable. Its Python,
+WEBrick and Plack launchers generate ngit's own backend-specific scripts
+in =gitweb/=.
+=subtree --gpg-sign= uses the configured signing program. Git 2.47.3's
+=subtree= command rejects this option, so it cannot compare signed splits.
 
 OAuth login flows, Windows console credential prompts,
 shallow fetch and WebDAV push over dumb HTTP,

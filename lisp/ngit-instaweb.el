@@ -214,32 +214,66 @@
              "\n"))))
 
 
-(defun ngit-instaweb--script (kind file bind port root)
-  "Write a server launcher for KIND, passing it the Gitweb document ROOT."
-  (let ((address (if bind "127.0.0.1" "0.0.0.0")))
-    (ngit-instaweb--write
-     file
-     (pcase kind
-       ("python"
-        (format (concat "import http.server\nimport os\n"
-                        "os.chdir(%S)\n"
-                        "class GitWeb(http.server.CGIHTTPRequestHandler):\n"
-                        "    def is_cgi(self):\n"
-                        "        if self.path == '/' or self.path.startswith('/?'):\n"
-                        "            self.path = '/gitweb.cgi' + self.path[1:]\n"
-                        "        return super().is_cgi()\n"
-                        "    cgi_directories = ['/']\n"
-                        "http.server.ThreadingHTTPServer((%S, %s), GitWeb).serve_forever()\n")
-                root address port))
-       ("webrick"
-        (format (concat "require 'webrick'\nrequire 'webrick/httpservlet/cgihandler'\n"
-                        "server = WEBrick::HTTPServer.new(:BindAddress => %S, :Port => %s, :DocumentRoot => %S)\n"
-                        "server.mount('/gitweb.cgi', WEBrick::HTTPServlet::CGIHandler, File.join(%S, 'gitweb.cgi'))\n"
-                        "trap('TERM') { server.shutdown }\nserver.start\n")
-                address port root root))
-       ("plackup"
-        (format (concat "use Plack::App::CGIBin;\n"
-                        "Plack::App::CGIBin->new(root => %S)->to_app;\n") root))))))
+(defun ngit-instaweb--script (kind file root)
+  "Prepare the assets and launcher for KIND underneath FILE's directory."
+  (let ((directory (expand-file-name kind (file-name-directory file))))
+    (pcase kind
+      ("python"
+       (let ((cgi (expand-file-name "cgi-bin" directory)))
+         (make-directory cgi t)
+         (dolist (link (list (cons (expand-file-name "gitweb.cgi" root)
+                                  (expand-file-name "gitweb.cgi" cgi))
+                             (cons (expand-file-name "static" root)
+                                  (expand-file-name "static" directory))))
+           (unless (or (file-exists-p (cdr link)) (file-symlink-p (cdr link)))
+             (make-symbolic-link (car link) (cdr link))))))
+      ("webrick"
+       (let ((wrapper (expand-file-name "wrapper.sh" directory)))
+         (unless (file-exists-p wrapper)
+           (ngit-instaweb--write wrapper "#!/bin/sh\nexec \"$GITWEBDIR/gitweb.cgi\" \"$@\"\n")
+           (set-file-modes wrapper (ngit-native-creation-mode #o777))))))
+    (unless (file-exists-p file)
+      (ngit-instaweb--write
+       file
+       (pcase kind
+         ("python"
+          (concat "import http.server\nimport os\n"
+                  "os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'python'))\n"
+                  "class GitWeb(http.server.CGIHTTPRequestHandler):\n"
+                  "    def is_cgi(self):\n"
+                  "        if self.path == '/' or self.path.startswith('/?'):\n"
+                  "            self.path = '/cgi-bin/gitweb.cgi' + self.path[1:]\n"
+                  "        return super().is_cgi()\n"
+                  "server = http.server.ThreadingHTTPServer((os.environ['NGIT_INSTAWEB_BIND'],\n"
+                  "    int(os.environ['NGIT_INSTAWEB_PORT'])), GitWeb)\n"
+                  "server.serve_forever()\n"))
+         ("webrick"
+          (concat "require 'webrick'\nrequire 'webrick/httpservlet/cgihandler'\n"
+                  "server = WEBrick::HTTPServer.new(:BindAddress => ENV.fetch('NGIT_INSTAWEB_BIND'),\n"
+                  "  :Port => Integer(ENV.fetch('NGIT_INSTAWEB_PORT')), :DocumentRoot => ENV.fetch('GITWEBDIR'))\n"
+                  "server.mount('/gitweb.cgi', WEBrick::HTTPServlet::CGIHandler, File.join(__dir__, 'webrick', 'wrapper.sh'))\n"
+                  "File.write(ENV.fetch('NGIT_INSTAWEB_PID'), Process.pid.to_s + \"\\n\")\n"
+                  "trap('TERM') { server.shutdown }\nserver.start\n"))
+         ("plackup"
+          (concat "#!/usr/bin/perl\n\nuse strict;\nuse warnings;\n\n"
+                  "# Serve the CGI application and static Gitweb assets.\n"
+                  "# Read the address, port and paths from the launch environment.\n\n"
+                  "use Plack::MIME;\nuse Plack::Runner;\n"
+                  "use Plack::App::CGIBin;\nuse Plack::App::File;\nuse Plack::Builder;\n"
+                  "my $root = $ENV{GITWEBDIR};\n"
+                  "my $cgi = Plack::App::CGIBin->new(root => $root)->to_app;\n"
+                  "my $static = Plack::App::File->new(root => \"$root/static\")->to_app;\n"
+                  "my $dispatch = sub { my $env = shift;\n"
+                  "    $env->{PATH_INFO} = '/gitweb.cgi' if ($env->{PATH_INFO} // '/') eq '/';\n"
+                  "    return $cgi->($env); };\n"
+                  "my $app = builder { mount '/static' => $static; mount '/' => $dispatch; };\n"
+                  "my $runner = Plack::Runner->new;\n"
+                  "shift @ARGV;\n"
+                  "$runner->parse_options('--host', $ENV{NGIT_INSTAWEB_BIND}, '--port', $ENV{NGIT_INSTAWEB_PORT}, @ARGV);\n"
+                  "$runner->run($app);\n"))))
+      (set-file-modes file (if (equal kind "webrick")
+                               (ngit-native-creation-mode #o777)
+                             (logior #o111 (ngit-native-creation-mode #o666)))))))
 
 (defun ngit-instaweb--stop (pidfile)
   "Stop the process recorded in PIDFILE, if there is one."
@@ -257,21 +291,25 @@
          (ngit-http-wire--scratch (nl-ffi-memory-address owner))
          (ngit-http-wire--start (ngit-http-wire--clock))
          (end (+ ngit-http-wire--start 10000))
-         (socket nil))
+         (socket nil)
+         (connect (lambda ()
+                    (condition-case nil
+                        (ngit-http-wire--tcp "127.0.0.1" port
+                                             (+ (ngit-http-wire--clock) 200) nil)
+                      (error nil)))))
     (unwind-protect
         (progn
-          (princ (format "Waiting for '%s' to start " command))
-          (while (and (not socket) (< (ngit-http-wire--clock) end))
-            (princ ".")
-            (setq socket (condition-case nil
-                             (ngit-http-wire--tcp "127.0.0.1" port
-                                                  (+ (ngit-http-wire--clock) 200) nil)
-                           (error nil)))
-            (unless socket (sleep-for 0.1)))
-          (if socket
-              (princ " (done)\n")
-            (princ "\n")
-            (ngit--die-with 1 "Could not connect to the web server")))
+          (setq socket (funcall connect))
+          (unless socket
+            (princ (format "Waiting for '%s' to start " command))
+            (while (and (not socket) (< (ngit-http-wire--clock) end))
+              (princ ".")
+              (sleep-for 0.1)
+              (setq socket (funcall connect)))
+            (if socket
+                (princ " (done)\n")
+              (princ "\n")
+              (ngit--die-with 1 "Could not connect to the web server"))))
       (when socket (syscall-direct 3 socket 0 0 0 0 0))
       (nl-ffi-memory-release owner))))
 
@@ -383,16 +421,19 @@
                  (let ((script (expand-file-name (pcase kind ("python" "gitweb.py")
                                                         ("webrick" "webrick.rb") (_ "gitweb.psgi"))
                                                  directory)))
-                   (unless (file-exists-p script)
-                     (ngit-instaweb--script kind script local port root))
+                   (ngit-instaweb--script kind script root)
                    (pcase kind
                      ("webrick" (list "ruby" script file))
                      ("python" (append argv (list script file)))
-                     (_ (append argv (list "--port" port script))))))))
+                     (_ (append (list script file) (cdr argv))))))))
         (unless (file-exists-p (expand-file-name "gitweb_config.perl" directory))
           (ngit-instaweb--perl (or (ngit-repo-toplevel repo) gitdir) directory))
         (let ((process-environment env))
           (setenv "GIT_DIR" gitdir)
+          (setenv "GITWEBDIR" root)
+          (setenv "NGIT_INSTAWEB_BIND" (if local "127.0.0.1" "0.0.0.0"))
+          (setenv "NGIT_INSTAWEB_PORT" port)
+          (setenv "NGIT_INSTAWEB_PID" pidfile)
           (setenv "GITWEB_CONFIG" (expand-file-name "gitweb_config.perl" directory))
           (setcar argv (ngit-transport--executable (car argv)))
           (let ((conn (ngit-transport--spawn argv process-environment
