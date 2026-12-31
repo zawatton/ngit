@@ -72,6 +72,9 @@
 (defun ngit-update-index--path (repo index entries root arg add remove chmod filemode)
   "Update the exact path ARG in ENTRIES and return the new entry vector."
   (let ((path (if (string= arg "") "" (car (ngit-paths-items repo (list arg))))))
+    (when (and (string= path "") chmod)
+      (ngit-native-write-stderr (format "Ignoring path %s\n" path))
+      (ngit--die "fatal: git update-index: cannot chmod %cx '%s'" chmod path))
     (if (or (string= path "") (string-suffix-p "/" path)
             (member ".git" (split-string (downcase path) "/" t)))
         (progn (ngit-native-write-stderr (format "Ignoring path %s\n" path)) entries)
