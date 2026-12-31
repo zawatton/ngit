@@ -357,7 +357,10 @@ was set, including an unset miss and a single-value write over duplicates."
         (ngit--config-all-origin-lines nil) (comment nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
-    (when (member (car args) '("get" "list" "set" "add" "unset"))
+    (when (member (car args)
+                  '("get" "get-all" "get-regexp" "get-urlmatch" "get-color"
+                    "get-colorbool" "list" "set" "add" "unset" "unset-all"
+                    "replace-all" "rename-section" "remove-section"))
       (setq action (intern (pop args))))
     (while args
       ;; cmd_config_actions parses with PARSE_OPT_STOP_AT_NON_OPTION: after
@@ -400,6 +403,9 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--type")
                (unless args (ngit--option-missing "config" arg))
                (setq value-type (pop args)))
+              ((string= arg "--no-type") (setq value-type nil))
+              ((string= arg "--regexp") (setq action 'get-regexp))
+              ((string= arg "--append") (setq action 'add))
               ((string-prefix-p "--type=" arg)
                (setq value-type (substring arg 7)))
               ((string= arg "--default")
@@ -446,9 +452,14 @@ was set, including an unset miss and a single-value write over duplicates."
     (setq ngit--config-all-origin-lines (member value-type '("color" "expiry-date")))
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
+    (when (and show-origin (not (memq action '(list get get-all get-regexp))) )
+      (ngit--die-with 129 (concat "error: --show-origin is only applicable to --get, "
+                                  "--get-all, --get-regexp, and --list")))
+    (when (and value-type (memq action '(get-color get-colorbool)))
+      (ngit--die-with 129 "error: --get-color and variable type are incoherent"))
     (when (and value-type
                (not (member value-type '("bool" "int" "bool-or-int" "bool-or-str" "color" "path" "expiry-date"))))
-      (ngit--die "fatal: unrecognized --type argument, %s" value-type))
+      (ngit--die-with 129 "error: unrecognized --type argument, %s" value-type))
     (when (and default-set (or (not (eq action 'get)) all))
       (ngit--die-with 129 "error: --default is only applicable to --get"))
     (unless action
@@ -650,7 +661,7 @@ was set, including an unset miss and a single-value write over duplicates."
        (let ((file (or file (ngit-config-cmd--local-file repo))))
          (pcase action
            ('set
-            (unless (= (length rest) 2)
+            (unless (memq (length rest) '(2 3))
               (ngit--die-with 129 "error: wrong number of arguments"))
             (if (> (if set-value-pattern
                        (ngit-config-cmd--file-value-match-count
@@ -667,7 +678,7 @@ was set, including an unset miss and a single-value write over duplicates."
                              (ngit--config-normalize (car rest)) (car rest))))
                   5)
               (if (ngit-config-cmd--set-file file (car rest) (cadr rest) nil comment
-                                            set-value-pattern fixed-value)
+                                            (or (caddr rest) set-value-pattern) fixed-value)
                   0 5)))
            ('add
             (unless (= (length rest) 2)

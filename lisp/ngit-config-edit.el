@@ -405,7 +405,8 @@ PATH names another file than the repository's configuration."
                 (setq copystr (concat copystr output)))
               (push output out))))
         (when copystr (push copystr out))
-        (ngit--config-write repo (apply #'concat (nreverse out)) path)))
+        (when (> count 0)
+          (ngit--config-write repo (apply #'concat (nreverse out)) path))))
     count))
 
 ;;;; Errors and messages
