@@ -670,7 +670,7 @@ was set, including an unset miss and a single-value write over duplicates."
        (let ((key-pattern (car rest)) (value-pattern (or (cadr rest) set-value-pattern))
              (key-re nil) (matched nil))
          (setq key-re
-               (condition-case nil (ngit-ere-compile key-pattern t)
+               (condition-case nil (ngit-ere-compile key-pattern t t)
                  (ngit-ere-error
                   (ngit--die-with 6 "error: invalid key pattern: %s" key-pattern))))
          (let* ((ngit--config-origins (make-hash-table :test 'eq))
