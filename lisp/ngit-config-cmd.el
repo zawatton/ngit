@@ -229,6 +229,19 @@ was set, including an unset miss and a single-value write over duplicates."
                              (encode-coding-string value 'utf-8))
           (ngit-ere-error (ngit--die-with 6 "error: invalid pattern: %s" pattern))))))
 
+(defun ngit-config-cmd--valid-color-p (value)
+  "Return non-nil when VALUE is a valid config color value."
+  (let ((valid t)
+        (colors '("black" "red" "green" "yellow" "blue" "magenta" "cyan" "white"))
+        (attributes '("bold" "dim" "italic" "ul" "blink" "reverse" "strike" "reset")))
+    (dolist (word (split-string value " +" t))
+      (unless (or (member word colors) (member word attributes)
+                  (string-match-p "\\`[0-9]+\\'" word)
+                  (string-match-p "\\`#[0-9a-fA-F]\\{3\\}\\'" word)
+                  (string-match-p "\\`#[0-9a-fA-F]\\{6\\}\\'" word))
+        (setq valid nil)))
+    valid))
+
 (defun ngit-config-cmd--typed-value (value key type &optional entry origin)
   "Return VALUE converted to TYPE for KEY."
   (cond ((equal type "bool")
@@ -245,14 +258,23 @@ was set, including an unset miss and a single-value write over duplicates."
                  (string= (string-trim (or value "")) "normal"))
              ""
            (require 'ngit-log)
-           (condition-case err
-               (ngit--format-color value)
-             (ngit-fatal
-              (if (and entry (consp origin) (integerp (cdr origin))
-                       (stringp (car origin)) (string-prefix-p "file:" (car origin)))
-                  (ngit--die "error: invalid color value: %s\nfatal: bad config line %d in file %s"
-                             value (cdr origin) (substring (car origin) 5))
-                (signal (car err) (cdr err)))))))
+           (if (and (eq origin 'default)
+                    (not (ngit-config-cmd--valid-color-p value)))
+               (ngit--die "error: invalid color value: %s\nfatal: failed to format default config value: %s"
+                          value value)
+             (condition-case err
+                 (ngit--format-color
+                  (if (string-match-p "\\`#[0-9a-fA-F]\\{3\\}\\'" value)
+                      (concat "#" (substring value 1 2) (substring value 1 2)
+                              (substring value 2 3) (substring value 2 3)
+                              (substring value 3 4) (substring value 3 4))
+                    value))
+               (ngit-fatal
+                (if (and entry (consp origin) (integerp (cdr origin))
+                         (stringp (car origin)) (string-prefix-p "file:" (car origin)))
+                    (ngit--die "error: invalid color value: %s\nfatal: bad config line %d in file %s"
+                               value (cdr origin) (substring (car origin) 5))
+                  (signal (car err) (cdr err))))))))
         ((equal type "path")
          (let* ((prefix (expand-file-name ".." ngit-native--dir))
                 (expanded (replace-regexp-in-string "%(prefix)" prefix value t t)))
@@ -495,19 +517,17 @@ was set, including an unset miss and a single-value write over duplicates."
          (if (or (not (car found)) (null matched-entry))
              (if default-set
                  (progn
-                   (when show-scope
-                     (ngit--emit "command" (if null-output "\0" "\t")))
-                   (when show-origin
-                     (ngit--emit "command line:" (if null-output "\0" "\t")))
-                   (if show-names
-                       (ngit--emit (ngit--config-normalize (car rest))
-                                   (if null-output "\n" " ")
-                                   (ngit-config-cmd--typed-value
-                                    default-value (ngit--config-normalize (car rest)) value-type)
-                                   (if null-output "\0" "\n"))
-                     (ngit--emit (ngit-config-cmd--typed-value
-                                  default-value (ngit--config-normalize (car rest)) value-type)
-                                 (if null-output "\0" "\n")))
+                   (let ((typed (ngit-config-cmd--typed-value
+                                 default-value (ngit--config-normalize (car rest)) value-type nil 'default)))
+                     (when show-scope
+                       (ngit--emit "command" (if null-output "\0" "\t")))
+                     (when show-origin
+                       (ngit--emit "command line:" (if null-output "\0" "\t")))
+                     (if show-names
+                         (ngit--emit (ngit--config-normalize (car rest))
+                                     (if null-output "\n" " ") typed
+                                     (if null-output "\0" "\n"))
+                       (ngit--emit typed (if null-output "\0" "\n"))))
                    0)
                1)
            (if all

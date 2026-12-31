@@ -65,7 +65,8 @@ def one_seed(seed, ngit, base, keep, cases):
             args.append("-z")
         if action == "--list" and rng.random() < 0.15:
             args.append("--name-only")
-        if action in ("--get", "--get-all", "--get-regexp") and rng.random() < 0.5:
+        if action in ("--get", "--get-all", "--get-regexp", "set-value",
+                      "replace-all", "unset", "unset-all") and rng.random() < 0.5:
             args.append("--fixed-value")
         if action == "set-value":
             args += ["set", "--value", rng.choice(values), key, rng.choice(["replacement", "new-value", "x"]) ]
