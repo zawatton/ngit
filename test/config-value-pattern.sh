@@ -77,5 +77,20 @@ for args in '--rename-section demo demo2' '--remove-section demo2' '--rename-sec
     exit 1
   fi
 done
+for editor in : false; do
+  export GIT_EDITOR=$editor
+  set +e
+  cd "$root/repo" || exit 1
+  git config --edit >"$root/git.out" 2>"$root/git.err"; gs=$?
+  cd "$root/ngit-repo" || exit 1
+  "$ngit" config --edit >"$root/ngit.out" 2>"$root/ngit.err"; ns=$?
+  set -e
+  if [ "$gs" -ne "$ns" ] || ! cmp -s "$root/git.out" "$root/ngit.out" || ! cmp -s "$root/git.err" "$root/ngit.err" || ! cmp -s "$root/repo/.git/config" "$root/ngit-repo/.git/config" || [ -e "$root/ngit-repo/.git/config.lock" ]; then
+    printf 'FAIL config edit with %s (git=%s ngit=%s)\n' "$editor" "$gs" "$ns" >&2
+    diff -u "$root/git.err" "$root/ngit.err" >&2 || :
+    exit 1
+  fi
+done
+unset GIT_EDITOR
 cmp "$root/repo/.git/config" "$root/ngit-repo/.git/config"
-printf 'PASS config value patterns, write filters/comments, typed values, regexp, URL/color, scope, names, and NUL output: 87 cases\n'
+printf 'PASS config value patterns, writes, section edits, editor, typed values, regexp, URL/color, scope, names, and NUL output: 89 cases\n'

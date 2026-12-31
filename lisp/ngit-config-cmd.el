@@ -458,6 +458,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--replace-all") (setq action 'replace-all))
               ((string= arg "--rename-section") (setq action 'rename-section))
               ((string= arg "--remove-section") (setq action 'remove-section))
+              ((string= arg "--edit") (setq action 'edit))
               ((ngit--option-stop-p arg) (setq rest (append (reverse args) rest) args nil))
               ((string-prefix-p "-" arg)
                (or (ngit--option-error "config" arg "error: unknown option '%s'"
@@ -737,6 +738,26 @@ was set, including an unset miss and a single-value write over duplicates."
               (ngit--die-with 129 "error: wrong number of arguments"))
             (unless (> (ngit-config-rename-section repo (car rest) nil nil file) 0)
               (ngit--die "fatal: no such section: %s" (car rest)))
+            0)
+           ('edit
+            (unless (null rest)
+              (ngit--die-with 129 "error: wrong number of arguments"))
+            (let* ((target (or file (ngit-config-cmd--local-file repo)))
+                   (mode (or (and (file-exists-p target) (file-modes target))
+                             (ngit-native-creation-mode #o666)))
+                   (lock (ngit-config-cmd--lock target)))
+              (unwind-protect
+                  (progn
+                    (when (file-exists-p target)
+                      (ngit-write-file lock (ngit--read-file target)))
+                    (require 'ngit-editor)
+                    (when (= (ngit-editor-run repo lock) 0)
+                      (ngit-commit-lock lock (ngit--read-file lock) mode)
+                      (setq lock nil))
+                    ;; config --edit reports the editor diagnostic but returns
+                    ;; success after an editor failure, matching Git.
+                    0)
+                (when lock (ngit-unlock lock))))
             0)))))))
 
 (provide 'ngit-config-cmd)
