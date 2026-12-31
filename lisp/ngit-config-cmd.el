@@ -857,9 +857,10 @@ was set, including an unset miss and a single-value write over duplicates."
             (ngit-config-cmd--require-section-key (car rest))
             (when system-selection
               (ngit-config-cmd--preflight-lock file))
-            (let ((count (if (cadr rest)
+            (let ((pattern (or (cadr rest) set-value-pattern))
+                  (count (if (or (cadr rest) set-value-pattern)
                              (ngit-config-cmd--file-value-match-count
-                              file (car rest) (cadr rest) fixed-value)
+                              file (car rest) (or (cadr rest) set-value-pattern) fixed-value)
                            (ngit-config-cmd--file-match-count file (car rest)))))
               (cond ((= count 0) 5)
                     ((> count 1)
@@ -867,13 +868,13 @@ was set, including an unset miss and a single-value write over duplicates."
                       (format "warning: %s has multiple values\n" (ngit--config-normalize (car rest))))
                      5)
                     (t (ngit-config-cmd--set-file file (car rest) nil nil nil
-                                                  (cadr rest) fixed-value) 0))))
+                                                  pattern fixed-value) 0))))
            ('unset-all
             (unless (memq (length rest) '(1 2))
               (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
             (ngit-config-cmd--require-section-key (car rest))
             (if (ngit-config-cmd--set-file file (car rest) nil nil nil
-                                           (cadr rest) fixed-value)
+                                           (or (cadr rest) set-value-pattern) fixed-value)
                 0 5))
            ('rename-section
             (unless (= (length rest) 2)
