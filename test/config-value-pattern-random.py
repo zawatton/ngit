@@ -3,39 +3,40 @@
 
 Usage: config-value-pattern-random.py NGIT --seeds S[,S2|A-B] --seconds N [--keep]
 """
-import argparse, os, random, shutil, subprocess, sys, time
+import argparse, os, random, shutil, subprocess, sys, tempfile, time
 
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
            LC_ALL="C", GIT_PAGER="cat", PAGER="cat", HOME=os.path.join(os.getcwd(), "home"))
 
 
-def run(argv, cwd):
-    p = subprocess.run(argv, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
+def run(argv, cwd, env=ENV):
+    p = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                        capture_output=True, timeout=30)
     return p.returncode, p.stdout, p.stderr
 
 
 def one_seed(seed, ngit, base, keep, cases):
     rng = random.Random(seed)
-    top = os.path.join(base, "config-vp-%d" % seed)
+    top = tempfile.mkdtemp(prefix="ngit-config-vp-%d-" % seed)
     gitrepo, ngitrepo = os.path.join(top, "git"), os.path.join(top, "ngit")
+    env = dict(ENV, HOME=os.path.join(top, "home"))
     os.makedirs(gitrepo)
     os.makedirs(ngitrepo)
-    os.makedirs(ENV["HOME"], exist_ok=True)
-    run(["git", "init", "-q", gitrepo], top)
+    os.makedirs(env["HOME"])
+    run(["git", "init", "-q", gitrepo], top, env)
     values = ["alpha", "beta", "a.*", "", "éè", "two words", "alpha"]
     key = rng.choice(["demo.value", "demo.other", "demo.utf8"])
     for value in values:
-        run(["git", "-C", gitrepo, "config", "--add", key, value], top)
+        run(["git", "-C", gitrepo, "config", "--add", key, value], top, env)
     for scoped, value in [("http.proxy", "generic"),
                           ("http.https://example.com/a.proxy", "path-a"),
                           ("http.https://example.com:8443.proxy", "port")]:
-        run(["git", "-C", gitrepo, "config", scoped, value], top)
+        run(["git", "-C", gitrepo, "config", scoped, value], top, env)
     for color, value in [("demo.color", "bold red"), ("demo.normal", "normal")]:
-        run(["git", "-C", gitrepo, "config", color, value], top)
+        run(["git", "-C", gitrepo, "config", color, value], top, env)
     for color, value in [("demo.colorbool", "always"), ("demo.nocolor", "never"),
                          ("demo.autocolor", "auto"), ("demo.badbool", "red bold")]:
-        run(["git", "-C", gitrepo, "config", color, value], top)
+        run(["git", "-C", gitrepo, "config", color, value], top, env)
     shutil.copytree(os.path.join(gitrepo, ".git"), os.path.join(ngitrepo, ".git"))
     options = []
     for value in values + ["missing"]:
@@ -114,8 +115,8 @@ def one_seed(seed, ngit, base, keep, cases):
                 args.append(key_arg)
             else:
                 args += [key_arg, pattern]
-        want = run(["git"] + args, gitrepo)
-        got = run([ngit] + args, ngitrepo)
+        want = run(["git"] + args, gitrepo, env)
+        got = run([ngit] + args, ngitrepo, env)
         with open(os.path.join(gitrepo, ".git", "config"), "rb") as f:
             git_config = f.read()
         with open(os.path.join(ngitrepo, ".git", "config"), "rb") as f:
@@ -153,12 +154,12 @@ def main():
     if not seeds or a.cases < 1:
         ap.error("at least one seed and one case are required")
     ngit = os.path.abspath(a.ngit)
-    base, started, failures, count = os.getcwd(), time.time(), 0, 0
+    started, failures, count = time.time(), 0, 0
     while count < len(seeds) or a.seconds:
         if a.seconds and time.time() - started >= a.seconds:
             break
         seed = seeds[count] if count < len(seeds) else seeds[-1] + count - len(seeds) + 1
-        failures += one_seed(seed, ngit, base, a.keep, a.cases)
+        failures += one_seed(seed, ngit, None, a.keep, a.cases)
         count += 1
     print("%d seeds, %d cases, %d differences" % (count, count * a.cases, failures))
     return 1 if failures or count == 0 else 0
