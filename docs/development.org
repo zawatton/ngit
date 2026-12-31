@@ -358,6 +358,11 @@ networking disabled and image pulls disabled.
 - =lisp/ngit-range-diff.el= — cold-loaded for =range-diff=; resolves two-dot,
   three-dot and three-revision forms, compares patch series, and supplies the
   range-diff and interdiff sections used by =format-patch=.
+- =lisp/ngit-difftool.el= is loaded for =difftool=. The ordinary and
+  =--no-index= diff queues supply its file pairs. Configured commands
+  receive tool variables as shell assignments whose values come from
+  argument slots. Directory comparison copies back edits to worktree files
+  and retains both versions if the worktree and the temporary copy changed.
 - =lisp/ngit-line-range.el= — reads the ranges of =-L= for log, show and blame.
 - =lisp/ngit-blame.el=, =lisp/ngit-grep.el=, =lisp/ngit-describe.el= (with
   name-rev, shortlog and rev-list), =lisp/ngit-lines.el= (line scans).

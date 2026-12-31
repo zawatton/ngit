@@ -45,6 +45,7 @@
   "External diffs run so far (GIT_DIFF_PATH_COUNTER).")
 (defvar ngit-diff-helper--results)
 (defvar ngit-diff-helper--direct-trust nil)
+(defvar ngit-diff-helper--difftool-p nil)
 (defvar ngit-diff-helper--texts (make-hash-table :test 'equal)
   "(CONVERSION PATH BIN) -> converted text.")
 (defvar ngit-diff-helper--text-bytes 0)
@@ -80,8 +81,25 @@
               (expand-file-name (or ngit--invocation-directory default-directory)))))
     (if (and top (string-prefix-p top cwd)) (substring cwd (length top)) "")))
 
-(defun ngit-diff-helper--run (repo command args &optional env)
+(defun ngit-diff-helper--local-argv (command args locals)
+  "Run COMMAND with ARGS and shell-local variables from LOCALS.
+Pass values as argv, including when a value has shell syntax."
+  (let ((index 0)
+        (assignments nil))
+    (dolist (entry locals)
+      (setq index (1+ index))
+      (push (format "%s=\"${%d}\"" (car entry) index) assignments))
+    (append (list "/bin/sh" "-c"
+                  (concat (mapconcat #'identity (nreverse assignments) " ")
+                          (format "\nshift %d\n" index)
+                          command (and args " \"$@\""))
+                  command)
+            (mapcar #'cdr locals) args)))
+
+(defun ngit-diff-helper--run (repo command args &optional env literal locals)
   "Run COMMAND with ARGS at REPO's work tree root, ENV added to the environment.
+With LITERAL, COMMAND is a single executable name.  LOCALS holds
+shell-local variables for tool commands.
 Return (STATUS . OUTPUT).  STATUS is nil when the program could not start,
 which is reported as Git's run_command does."
   (when (and (fboundp 'ngit-windows-p) (ngit-windows-p))
@@ -90,7 +108,9 @@ which is reported as Git's run_command does."
   (ngit-exec-path-setup)
   (let* ((top (and repo (ngit-repo-toplevel repo)
                    (file-name-as-directory (expand-file-name (ngit-repo-toplevel repo)))))
-         (argv (ngit-diff-helper--argv command args))
+         (argv (cond (literal (cons command args))
+                     (locals (ngit-diff-helper--local-argv command args locals))
+                     (t (ngit-diff-helper--argv command args))))
          (program (if (string-search "/" (car argv)) (car argv)
                     (and (not (string= (car argv) ""))
                          (ngit-exec-path-find-command (car argv))))))
@@ -99,8 +119,13 @@ which is reported as Git's run_command does."
           (ngit-native-write-stderr
            (format "error: cannot run %s: No such file or directory\n" (car argv)))
           (cons nil ""))
-      (let* ((changes (seq-remove #'null
-                                  (cons (concat "GIT_PREFIX=" (ngit-diff-helper--prefix top)) env)))
+      (let* ((prefix (ngit-diff-helper--prefix top))
+             (changes (seq-remove #'null
+                                  (cons (concat "GIT_PREFIX="
+                                                (if (and ngit-diff-helper--difftool-p
+                                                         (equal prefix ""))
+                                                    "." prefix))
+                                        env)))
              (names (mapcar (lambda (e) (substring e 0 (1+ (string-search "=" e)))) changes))
              (environment
               (append (seq-remove (lambda (e)
@@ -155,8 +180,8 @@ As reuse_worktree_file: only when the command read the index."
   (and (not ngit--attr-skip-index) (ngit-repo-toplevel repo)
        (let* ((index (ngit-read-index repo))
               ;; Racily clean files are compared by content, as ie_match_stat does.
-           (settled (let ((copy (copy-sequence index))) (aset copy 4 most-positive-fixnum) copy))
-           (entry (ngit-index-lookup (aref index 0) path)))
+              (settled (let ((copy (copy-sequence index))) (aset copy 4 most-positive-fixnum) copy))
+              (entry (ngit-index-lookup (aref index 0) path)))
          (and entry (equal (aref entry 1) bin)
               (ngit--regular-mode-p (aref entry 2))
               (progn (ngit-wt-setup (ngit-repo-toplevel repo))
@@ -239,6 +264,10 @@ handed to the program as it is; a string names the file."
                    repo path mode (or data (ngit--diff-blob repo mode bin)))))
         (list t file (if worktree ngit-hash-null (ngit-hex bin)) (format "%06o" mode))))))
 
+(defun ngit-diff-helper--tool-failed-p (status trust)
+  "Whether a difftool exit STATUS is fatal under TRUST."
+  (or (not (numberp status)) (>= status 126) (and trust (/= status 0))))
+
 (defun ngit-diff-helper-run-external (repo external name other sides metainfo &optional quiet direct-output)
   "Run EXTERNAL, (COMMAND . TRUST), for NAME; return whether it found changes.
 OTHER is the new name of a renamed pair, described by METAINFO.  SIDES lists
@@ -252,25 +281,29 @@ unmerged path.  With QUIET the output is dropped."
             (let ((entry (apply #'ngit-diff-helper--side repo side)))
               (when (car entry) (push (nth 1 entry) files))
               (setq args (append args (cdr entry)))))
-          (setq result
-                (ngit-diff-helper--run
-                 repo (car external)
-                 (if (eq direct-output 'extcmd)
-                     (list (nth 0 args) (nth 3 args))
-                   (if direct-output nil
-                     (append (list name) args (and other (list other metainfo)))))
-                 (list (format "GIT_DIFF_PATH_COUNTER=%d" ngit-diff-helper--counter)
-                       (format "GIT_DIFF_PATH_TOTAL=%d" ngit-diff--queue-total)
-                       (and direct-output (concat "MERGED=" (decode-coding-string name 'utf-8)))
-                       (and direct-output (concat "BASE=" (decode-coding-string name 'utf-8)))
-                       (and direct-output (nth 0 args) (concat "LOCAL=" (nth 0 args)))
-                       (and direct-output (nth 3 args) (concat "REMOTE=" (nth 3 args)))))))
+          (let* ((path (and direct-output (decode-coding-string name 'utf-8)))
+                 (extcmd (eq direct-output 'extcmd))
+                 (ngit-diff-helper--difftool-p (and ngit-diff-helper--difftool-p (not extcmd)))
+                 (env (list (format "GIT_DIFF_PATH_COUNTER=%d" ngit-diff-helper--counter)
+                            (format "GIT_DIFF_PATH_TOTAL=%d" ngit-diff--queue-total))))
+            (when extcmd (push (concat "BASE=" path) env))
+            (setq result
+                  (ngit-diff-helper--run
+                   repo (car external)
+                   (cond (extcmd (list (nth 0 args) (nth 3 args)))
+                         ((not direct-output)
+                          (append (list name) args (and other (list other metainfo)))))
+                   env nil
+                   (when direct-output
+                     (list (cons "MERGED" path)
+                           (cons "BASE" path)
+                           (cons "LOCAL" (or (nth 0 args) ""))
+                           (cons "REMOTE" (or (nth 3 args) ""))))))))
       (ngit-diff-helper--remove files))
     (unless (or quiet direct-output (string= (cdr result) ""))
       (ngit-diff-helper--emit-output (cdr result)))
     (cond (direct-output
-           (when (and ngit-diff-helper--direct-trust
-                      (not (eq (car result) 0)))
+           (when (ngit-diff-helper--tool-failed-p (car result) ngit-diff-helper--direct-trust)
              (unless (string= (cdr result) "") (princ (cdr result)))
              (ngit--die "fatal: external diff died, stopping at %s"
                         (decode-coding-string name 'utf-8)))

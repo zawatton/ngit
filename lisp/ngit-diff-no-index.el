@@ -15,6 +15,8 @@
 
 (defvar ngit-diff--zero nil)
 (defvar ngit-diff-stat--no-oid)
+(declare-function ngit-difftool--no-index "ngit-difftool"
+                  (repo changes prefix blobs trust prompt tool extcmd))
 (defvar ngit-diff-no-index--eol-warnings nil)
 (require 'ngit-rename)
 (declare-function ngit-diff-options--validate-algorithm-config "ngit-diff-options" (repo))
@@ -688,6 +690,14 @@ terminal here, so only \"always\" colors."
           (when (and converted (not ngit-diff--check) (or quiet stats (memq 'patch formats)))
             (let ((ngit-convert-warning-observer nil))
               (ngit-diff-no-index--reload-converted repo prefix changes locate blobs converted)))
+          (when (and ngit-diff--difftool (not quiet) ngit-diff--ext-diff
+                     (memq 'patch formats) (not ngit-diff--check)
+                     (not (or (memq 'name-only formats) (memq 'name-status formats))))
+            (let ((tool ngit-diff--difftool))
+              (throw 'ngit-difftool-stop
+                     (ngit-difftool--no-index repo changes prefix blobs
+                                             (nth 0 tool) (nth 1 tool)
+                                             (nth 2 tool) (nth 5 tool)))))
           (unless (or quiet ngit-diff--check)
             (when (and pickaxe-reloads ngit-diff-no-index--eol-warnings)
               (ngit-diff-no-index--repeat-eol-warnings prefix changes))

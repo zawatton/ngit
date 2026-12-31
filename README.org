@@ -437,6 +437,11 @@ verification records can vary with the signing time, including when two
 clients sign identical commit data. =gpg.ssh.defaultKeyCommand= invokes
 one executable with arguments parsed using Git's quoting rules.
 
+On Unix, =difftool= can run configured commands and installed built-in
+tools. It can use directories or individual files. When the directory tool
+and the worktree both edit the same file independently, ngit keeps the
+worktree file and reports the location of the temporary copy.
+
 OAuth login flows, Windows console credential prompts,
 shallow fetch and WebDAV push over dumb HTTP,
 IPv6 in the native HTTP transport, exact Git daemon log formatting, an

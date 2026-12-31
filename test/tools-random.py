@@ -134,6 +134,119 @@ def one_case(seed, case, ngit, root, home):
     return None
 
 
+DIFFTOOL_HAND = (
+    ('help', '-h'),
+    ('built-in and configured tools', '--tool-help'),
+    ('negate tool help', '--tool-help --no-tool-help --cached'),
+    ('worktree file pairs', '-y'),
+    ('explicit command', '-tprobe -y HEAD'),
+    ('reset explicit tool', '--tool=bad --no-tool -y'),
+    ('select graphical tool', '--gui --no-prompt'),
+    ('disable graphical tool', '-g --no-gui -y'),
+    ('prompt', '--prompt HEAD'),
+    ('read a negative response before accepting the next file', '--prompt'),
+    ('external command', '-x standin -y'),
+    ('reset external command', '--extcmd=standin --no-extcmd -y'),
+    ('trust exit code', '--trust-exit-code --tool=fails -y'),
+    ('ignore exit code', '--no-trust-exit-code --tool=fails -y'),
+    ('mutually exclusive tool and extcmd', '--tool=probe --extcmd=standin'),
+    ('mutually exclusive gui and extcmd', '--gui --extcmd=standin'),
+    ('mutually exclusive gui and tool', '--gui --tool=probe'),
+    ('directory copies and copy-back', '-d --no-symlinks --tool=edit'),
+    ('directory links and copy-back', '--dir-diff --symlinks --tool=edit'),
+    ('reset directory comparison', '--dir-diff --no-dir-diff -y'),
+    ('compare independent files', '--no-index -y -- a "b c"'),
+    ('reset independent comparison', '--no-index --index -y -- a'),
+    ('independent comparison with missing file', '--no-index -y a absent'),
+    ('independent comparison with extra operand', '--no-index -y a "b c" d/x'),
+    ('invalid directory independent comparison', '--dir-diff --no-index a "b c"'),
+    ('rotate the queue', '-y --rotate-to=d/x'),
+    ('skip in the queue', '-y --skip-to=d/x'),
+    ('revisions', '-y HEAD~1 HEAD'),
+    ('revision range', '-y HEAD~2..HEAD'),
+    ('missing revision before separator', '-y nonexistent -- a'),
+    ('unknown option passed to diff', '--nonesuch'),
+    ('ambiguous option prefix passed to diff', '--too'),
+    ('required tool argument missing', '--tool'),
+    ('explicit empty tool argument', '--tool='),
+    ('tool present as a path after separator', '-y -- --tool-help'),
+    ('path with octal quoting', '-y -- café'),
+    ('formatted diff', '--stat'),
+    ('quiet diff', '--quiet'),
+    ('output directory missing', '--output=absent/out -y'),
+)
+
+
+def hand_difftool(git, ngit, keep):
+    import shlex
+
+    root = os.path.abspath('difftool-hand')
+    os.mkdir(root)
+    repo = os.path.join(root, 'r')
+    saved = os.path.join(root, 'initial')
+    home = os.path.join(root, 'home')
+    tools = os.path.join(root, 'path')
+    os.mkdir(repo)
+    os.mkdir(home)
+    os.mkdir(tools)
+    standin = os.path.join(tools, 'standin')
+    with open(standin, 'w') as stream:
+        stream.write('#!/bin/sh\nprintf "standin:%s/%s:%s:%s\\n" '
+                     '"$GIT_DIFF_PATH_COUNTER" "$GIT_DIFF_PATH_TOTAL" "$MERGED" "$BASE"\n')
+    os.chmod(standin, 0o755)
+    env = dict(os.environ, HOME=home, PATH=tools + os.pathsep + os.environ['PATH'],
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', LC_ALL='C',
+               GIT_OPTIONAL_LOCKS='0', GIT_AUTHOR_NAME='A', GIT_AUTHOR_EMAIL='a@example.com',
+               GIT_COMMITTER_NAME='C', GIT_COMMITTER_EMAIL='c@example.com',
+               GIT_AUTHOR_DATE='1700000000 +0000', GIT_COMMITTER_DATE='1700000000 +0000')
+
+    def setup(*args):
+        subprocess.run([git, *args], cwd=repo, env=env, capture_output=True, check=True)
+
+    setup('init', '-q', '-b', 'main')
+    setup('config', 'diff.tool', 'probe')
+    setup('config', 'diff.guitool', 'graphical')
+    setup('config', 'difftool.probe.cmd', 'standin')
+    setup('config', 'difftool.graphical.cmd', 'echo graphical; standin')
+    setup('config', 'difftool.fails.cmd', 'standin; exit 5')
+    setup('config', 'difftool.edit.cmd', 'printf edited > "$REMOTE/a"')
+    paths = ('a', 'b c', 'd/x', '--tool-help', 'café')
+    os.mkdir(os.path.join(repo, 'd'))
+    for i in range(4):
+        for name in paths:
+            with open(os.path.join(repo, name), 'w', encoding='utf-8') as stream:
+                stream.write(f'{i} {name}\n')
+        if i < 3:
+            setup('add', '--', '.')
+            setup('commit', '-qm', f'commit {i}')
+    shutil.copytree(repo, saved)
+    differences = 0
+    for n, (description, options) in enumerate(DIFFTOOL_HAND, 1):
+        result = []
+        args = ['difftool', *shlex.split(options)]
+        for command in (git, ngit):
+            shutil.rmtree(repo)
+            shutil.copytree(saved, repo)
+            p = subprocess.run([command, *args], cwd=repo, env=env,
+                               input=b'n\ny\ny\ny\ny\n', capture_output=True, timeout=30)
+            result.append((p.returncode, p.stdout, p.stderr, snapshot(repo)))
+        want, got = result
+        if want != got:
+            differences += 1
+            print(f'hand case {n}, {description}: {args!r}')
+            print(f'  git {want[:3]!r}\n  ngit {got[:3]!r}')
+            if want[3] != got[3]:
+                print('  repository state differs')
+            if keep:
+                shutil.copytree(repo, os.path.join(root, f'failure-{n}'))
+    print(f'{len(DIFFTOOL_HAND)} hand cases, {differences} differences')
+    if keep:
+        print(f'kept {root}')
+    else:
+        shutil.rmtree(root)
+    return int(differences != 0)
+
+
 def worker(argv):
     import argparse
     parser = argparse.ArgumentParser()
@@ -141,6 +254,7 @@ def worker(argv):
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--hand", action="store_true")
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args(argv)
     ngit = os.path.abspath(args.ngit)
@@ -148,6 +262,8 @@ def worker(argv):
     if not git:
         print("git not found in PATH", file=sys.stderr)
         return 2
+    if args.hand:
+        return hand_difftool(git, ngit, args.keep)
     seeds = []
     for part in args.seeds.split(","):
         lo, sep, hi = part.partition("-")
