@@ -908,9 +908,10 @@ Git's repository setup reads the local primary config without following includes
                 (ngit-config-parameters--push-env value)))))
          ((string= option "--bare")
           (setq ngit--bare-option t)
-          (unless (getenv "GIT_DIR")
-            (ngit-hook-setenv "GIT_DIR" (directory-file-name default-directory)))
-          (ngit-hook-setenv "GIT_IMPLICIT_WORK_TREE" "0"))
+          (unless (member "help" args)
+            (unless (getenv "GIT_DIR")
+              (ngit-hook-setenv "GIT_DIR" (directory-file-name default-directory)))
+            (ngit-hook-setenv "GIT_IMPLICIT_WORK_TREE" "0")))
          ;; These setup.c flags affect behavior through environment consumed
          ;; by repository and pathspec code.  Keep their order with other
          ;; globals, as Git's handle_options does.
