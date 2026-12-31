@@ -178,6 +178,41 @@
       (nl-ffi-memory-release owner))
     answer))
 
+(defun ngit-mergetool--read-conflict-choice ()
+  "Read the modified/deleted/abort choice for a deletion conflict."
+  (let* ((owner (nl-ffi-memory-allocate 1))
+         (addr (nl-ffi-memory-address owner)) (choice nil))
+    (unwind-protect
+        (while (not choice)
+          (let ((n (ngit-native-fd-read 0 addr 1)))
+            (if (<= n 0)
+                (setq choice 'abort)
+              (let ((byte (aref (ptr-read-bytes addr 1) 0)))
+                (cond ((memq byte '(?m ?M)) (setq choice 'modified))
+                      ((memq byte '(?d ?D)) (setq choice 'deleted))
+                      ((memq byte '(?a ?A)) (setq choice 'abort)))))))
+      (nl-ffi-memory-release owner))
+    choice))
+
+(defun ngit-mergetool--deleted-conflict (repo path stages)
+  "Resolve a one-sided deletion conflict at PATH; return non-nil if handled."
+  (let* ((local (aref stages 2)) (remote (aref stages 3))
+         (local-name (decode-coding-string path 'utf-8)))
+    (when (or (and local (not remote)) (and remote (not local)))
+      (princ (format "\nDeleted merge conflict for '%s':\n  {local}: %s\n  {remote}: %s\nUse (m)odified or (d)eleted file, or (a)bort? "
+                     local-name
+                     (if local "modified file" "deleted")
+                     (if remote "modified file" "deleted")))
+      (pcase (ngit-mergetool--read-conflict-choice)
+        ('modified
+         (require 'ngit-add)
+         (ngit-cmd-add repo (list "--" local-name)))
+        ('deleted
+         (require 'ngit-rm)
+         (ngit-cmd-rm repo (list "--force" "--" local-name)))
+        (_ (ngit-native-write-stderr (format "merge of %s failed\n" local-name))
+           1)))))
+
 (defun ngit-mergetool--run-one (repo path stages command name keep-backup keep-temporaries)
   "Run COMMAND for PATH with conflict STAGES; return command status."
   (require 'ngit-diff-helper)
@@ -276,25 +311,30 @@
             (princ (format "%s\n" (decode-coding-string (car conflict) 'utf-8))))))
       (dolist (conflict conflicts)
         (when (or (null paths) (member (decode-coding-string (car conflict) 'utf-8) paths))
-          (when (and (aref (cdr conflict) 1) (aref (cdr conflict) 2)
-                     (aref (cdr conflict) 3))
-            (princ (format "\nNormal merge conflict for '%s':\n  {local}: modified file\n  {remote}: modified file\n"
-                           (decode-coding-string (car conflict) 'utf-8))))
-          (when (or no-prompt (not prompt)
-                    (progn
-                      (princ (format "Hit return to start merge resolution tool (%s): " name))
-                      (not (eq (ngit-mergetool--read-answer t) 'no))))
-            (let ((result (ngit-mergetool--run-one
-                           repo (car conflict) (cdr conflict) command name
-                           keep-backup keep-temporaries)))
-              (if (eq result 0)
-                  (progn
-                    (require 'ngit-add)
-                    (ngit-cmd-add repo (list "--" (decode-coding-string (car conflict) 'utf-8))))
-                (ngit-native-write-stderr
-                 (format "merge of %s failed\n" (decode-coding-string (car conflict) 'utf-8)))
-                (setq status (or result 1)))))))
-      status))))
+          (let ((handled (ngit-mergetool--deleted-conflict
+                          repo (car conflict) (cdr conflict))))
+            (when (and handled (numberp handled) (/= handled 0))
+              (setq status handled))
+            (unless handled
+              (when (and (aref (cdr conflict) 1) (aref (cdr conflict) 2)
+                         (aref (cdr conflict) 3))
+                (princ (format "\nNormal merge conflict for '%s':\n  {local}: modified file\n  {remote}: modified file\n"
+                               (decode-coding-string (car conflict) 'utf-8))))
+              (when (or no-prompt (not prompt)
+                        (progn
+                          (princ (format "Hit return to start merge resolution tool (%s): " name))
+                          (not (eq (ngit-mergetool--read-answer t) 'no))))
+                (let ((result (ngit-mergetool--run-one
+                               repo (car conflict) (cdr conflict) command name
+                               keep-backup keep-temporaries)))
+                  (if (eq result 0)
+                      (progn
+                        (require 'ngit-add)
+                        (ngit-cmd-add repo (list "--" (decode-coding-string (car conflict) 'utf-8))))
+                    (ngit-native-write-stderr
+                     (format "merge of %s failed\n" (decode-coding-string (car conflict) 'utf-8)))
+                    (setq status (or result 1))))))))
+      status)))))
 
 (provide 'ngit-mergetool)
 
