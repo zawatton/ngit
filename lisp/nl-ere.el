@@ -643,22 +643,34 @@ where Emacs treats them as anchors."
        (not (nl-ere-tree-has-p tree '(backref)))
        (not (nl-ere--end-anchored-p tree newline))))
 
-;; Emacs' matcher needs time exponential in the record length on nested
-;; unbounded repetitions only when the record is long; below this size it is
-;; faster than the program-based matcher.
-(defconst nl-ere--vm-min-length 80
-  "Record length from which a nested-repetition pattern uses `nl-ere-vm'.")
+;; Emacs' matcher can take exponential time on a repetition inside another
+;; one, and overflows its stack on very long records.  The program-based
+;; matcher `nl-ere-vm' does neither, but is slower on ordinary patterns.
+(defconst nl-ere--vm-min-length 4096
+  "Record length from which every nested-repetition pattern uses `nl-ere-vm'.")
 
-(defun nl-ere--nested-rep-p (node &optional inside)
-  "Whether NODE has an unbounded-ish repetition inside another one."
+(defun nl-ere--loop-p (node)
+  "Whether NODE repeats something that holds a repetition or alternatives."
   (let ((type (car node)))
     (cond ((eq type 'rep)
-           (let ((many (or (null (nth 3 node)) (> (nth 3 node) 1))))
-             (or (and inside many)
-                 (nl-ere--nested-rep-p (nth 1 node) (or inside many)))))
-          ((memq type '(cat alt))
-           (seq-some (lambda (n) (nl-ere--nested-rep-p n inside)) (cdr node)))
-          ((eq type 'group) (nl-ere--nested-rep-p (nth 2 node) inside)))))
+           (or (and (not (eql (nth 3 node) 1))
+                    (nl-ere-tree-has-p (nth 1 node) '(rep alt)))
+               (nl-ere--loop-p (nth 1 node))))
+          ((memq type '(cat alt)) (seq-some #'nl-ere--loop-p (cdr node)))
+          ((eq type 'group) (nl-ere--loop-p (nth 2 node))))))
+
+(defun nl-ere--use-vm-p (re subject)
+  "Whether RE needs `nl-ere-vm' on SUBJECT.
+Slot 8 of RE is nil without nested repetition, else `loop' until the first
+use, which replaces it by `slow' (exponential in Emacs' matcher) or `fast'.
+Slot 9 of a slow RE holds a regexp that only finds the start, or nil."
+  (let ((kind (aref re 8)))
+    (when (eq kind 'loop)
+      (require 'nl-ere-ambiguity)
+      (setq kind (aset re 8 (if (nl-ere-ambiguity-p (aref re 0) (aref re 3)) 'slow 'fast)))
+      (when (eq kind 'slow) (aset re 9 (nl-ere-ambiguity-regexp re))))
+    (or (eq kind 'slow)
+        (and kind (>= (length subject) nl-ere--vm-min-length)))))
 
 (defun nl-ere--native-regexp (tree icase newline)
   "Emacs regexp of TREE, or nil when only `nl-ere-vm' can match it.
@@ -686,7 +698,7 @@ pattern regcomp rejects or this module cannot match faithfully."
                (re (vector (car parsed) (cdr parsed) icase newline
                            (nl-ere--native-regexp (car parsed) icase newline)
                            nil (nl-ere--needs-longest-p (car parsed) newline) nil
-                           (nl-ere--nested-rep-p (car parsed)))))
+                           (and (nl-ere--loop-p (car parsed)) 'loop) nil)))
           (puthash key re nl-ere--cache)))))
 
 (defun nl-ere-regexp (re &optional strict wide)
@@ -722,8 +734,24 @@ WIDE gives the form for a subject decoded from UTF-8 (always strict)."
 
 (defun nl-ere--search-vm (re subject start)
   "Match RE in SUBJECT from START with `nl-ere-vm'; `unsupported' if it cannot."
-  (require 'nl-ere-vm)
-  (nl-ere-vm-search re subject start (aref re 6)))
+  (let ((start (if (and (aref re 9) (not (multibyte-string-p subject))
+                        (< (length subject) nl-ere--vm-min-length))
+                   (let ((case-fold-search (aref re 2)))
+                     (string-match-p (aref re 9) subject start))
+                 start)))
+    (when start
+      (require 'nl-ere-vm)
+      (nl-ere-vm-search re subject start (aref re 6)))))
+
+(defun nl-ere-safe-regexp (pattern ere &optional icase newline)
+  "Emacs regexp that finds PATTERN where the plain translation is too slow.
+Return nil when PATTERN needs none, or none is known.  The arguments are
+those of `nl-ere-compile'; the regexp has no groups, wants
+`case-fold-search' for ICASE and is for unibyte ASCII patterns."
+  (condition-case nil
+      (let ((re (nl-ere-compile pattern ere icase newline)))
+        (and (aref re 8) (nl-ere--use-vm-p re "") (aref re 9)))
+    (nl-ere-error nil)))
 
 (defun nl-ere-prepare (string)
   "The subject to hand to `nl-ere-search-in' for the unibyte STRING.
@@ -736,14 +764,13 @@ characters and invalid bytes never match as regexec does."
 Return the match start or nil; the match data holds indices into SUBJECT.
 Emacs' matcher takes the first alternative that succeeds; when RE can
 differ, the match is redone with the end `nl-ere-longest-end' finds so that
-the extent, and the groups chosen under it, are those of regexec.  A pattern
-with nested repetitions is matched by `nl-ere-vm' on a long SUBJECT, where
-Emacs' matcher could take exponential time."
+the extent, and the groups chosen under it, are those of regexec.  Patterns
+on which Emacs' matcher could take exponential time go to `nl-ere-vm'."
   (let* ((wide (multibyte-string-p subject))
          (case-fold-search (and (aref re 2) (not wide)))
          (found 'unsupported))
     (when (or (null (aref re 4))
-              (and (aref re 8) (>= (length subject) nl-ere--vm-min-length)))
+              (nl-ere--use-vm-p re subject))
       (setq found (nl-ere--search-vm re subject from)))
     (when (and (eq found 'unsupported) (null (aref re 4)))
       (nl-ere--err "regular expression too big"))

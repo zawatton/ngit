@@ -41,39 +41,45 @@
         nl-ere-vm--code)
   (prog1 nl-ere-vm--count (setq nl-ere-vm--count (1+ nl-ere-vm--count))))
 
-(defun nl-ere-vm--instr (addr)
-  "The instruction at ADDR while the program is still a list."
-  (nth (- nl-ere-vm--count addr 1) nl-ere-vm--code))
+(defun nl-ere-vm--branch (op)
+  "Append the branch instruction OP; return it, to be aimed later."
+  (nl-ere-vm--emit op nil nil)
+  (car nl-ere-vm--code))
+
+(defun nl-ere-vm--aim (instr slot)
+  "Let operand SLOT (1 or 2) of INSTR name the next instruction emitted."
+  (aset instr slot nl-ere-vm--count))
 
 (defun nl-ere-vm--gen-alt (branches)
   "Emit BRANCHES (tree nodes) as prioritized alternatives."
   (let (jumps)
     (while (cdr branches)
-      (let ((split (nl-ere-vm--emit 'split nil nil)))
-        (aset (nl-ere-vm--instr split) 1 nl-ere-vm--count)
+      (let ((split (nl-ere-vm--branch 'split)))
+        (nl-ere-vm--aim split 1)
         (nl-ere-vm--gen (car branches))
-        (push (nl-ere-vm--emit 'jmp nil nil) jumps)
-        (aset (nl-ere-vm--instr split) 2 nl-ere-vm--count))
+        (push (nl-ere-vm--branch 'jmp) jumps)
+        (nl-ere-vm--aim split 2))
       (setq branches (cdr branches)))
     (nl-ere-vm--gen (car branches))
-    (dolist (j jumps) (aset (nl-ere-vm--instr j) 1 nl-ere-vm--count))))
+    (dolist (j jumps) (nl-ere-vm--aim j 1))))
 
 (defun nl-ere-vm--gen-rep (node)
   "Emit repetition NODE: MIN copies, then a loop or optional copies."
   (let ((sub (nth 1 node)) (min (nth 2 node)) (max (nth 3 node)) exits)
     (dotimes (_ min) (nl-ere-vm--gen sub))
     (if (null max)
-        (let* ((loop (nl-ere-vm--emit 'split nil nil)))
-          (aset (nl-ere-vm--instr loop) 1 nl-ere-vm--count)
+        (let* ((start nl-ere-vm--count)
+               (loop (nl-ere-vm--branch 'split)))
+          (nl-ere-vm--aim loop 1)
           (nl-ere-vm--gen sub)
-          (nl-ere-vm--emit 'jmp loop nil)
-          (aset (nl-ere-vm--instr loop) 2 nl-ere-vm--count))
+          (nl-ere-vm--emit 'jmp start nil)
+          (nl-ere-vm--aim loop 2))
       (dotimes (_ (- max min))
-        (let ((split (nl-ere-vm--emit 'split nil nil)))
-          (aset (nl-ere-vm--instr split) 1 nl-ere-vm--count)
+        (let ((split (nl-ere-vm--branch 'split)))
+          (nl-ere-vm--aim split 1)
           (push split exits)
           (nl-ere-vm--gen sub)))
-      (dolist (s exits) (aset (nl-ere-vm--instr s) 2 nl-ere-vm--count)))))
+      (dolist (s exits) (nl-ere-vm--aim s 2)))))
 
 (defun nl-ere-vm--gen (node)
   "Emit instructions for tree NODE."

@@ -1327,11 +1327,21 @@ An excluded commit named after the option turns the walk on again
 (defun ngit--grep-chars (text)
   (if (multibyte-string-p text) text (decode-coding-string text 'utf-8)))
 
-(defun ngit--grep-re (pat mode)
+(defun ngit--grep-safe-re (pat mode icase)
+  "Emacs regexp for PAT when its plain translation takes exponential time, or nil.
+Only a repeated group can do that.  MODE and ICASE are as for `ngit--grep-re'."
+  (when (and (string-match-p (if (eq mode 'extended) ")[*+?{]" "\\\\)\\(?:\\*\\|\\\\[+?{]\\)") pat)
+             (not (string-match-p "[^[:ascii:]]" pat)))
+    (require 'nl-ere)
+    (nl-ere-safe-regexp pat (eq mode 'extended) icase t)))
+
+(defun ngit--grep-re (pat mode &optional icase)
   "Translate grep pattern PAT (MODE `fixed', `extended' or `basic') to an
-Emacs regexp."
-  (if (eq mode 'fixed)
-      (regexp-quote pat)
+Emacs regexp.  ICASE is for its character classes."
+  (cond
+   ((eq mode 'fixed) (regexp-quote pat))
+   ((ngit--grep-safe-re pat mode icase))
+   (t
     (let ((out nil) (i 0) (n (length pat)) (ere (eq mode 'extended)))
       (while (< i n)
         (let ((ch (aref pat i)))
@@ -1352,7 +1362,7 @@ Emacs regexp."
             (push (if ere (string ch) (concat "[" (string ch) "]")) out)
             (setq i (1+ i)))
            (t (push (string ch) out) (setq i (1+ i))))))
-      (apply #'concat (nreverse out)))))
+      (apply #'concat (nreverse out))))))
 
 (defun ngit--grep-hit-p (opts pattern text &optional origin)
   "Whether PATTERN of the log options OPTS matches one line of TEXT.
@@ -1368,7 +1378,8 @@ ORIGIN is for the message about a wrong pattern."
       ;; The runtime matches characters, not high bytes.
       (let* ((wide (string-match-p "[^\000-\177]" pattern))
              (text (if wide (ngit--grep-chars text) text))
-             (regexp (ngit--grep-re (if wide (ngit--grep-chars pattern) pattern) mode))
+             (regexp (ngit--grep-re (if wide (ngit--grep-chars pattern) pattern) mode
+                                    case-fold-search))
              (size (length text)) (pos 0) (found nil))
         (unless (or (eq mode 'fixed) (gethash (cons pattern mode) ngit--grep-checked))
           (require 'ngit-grep-options)

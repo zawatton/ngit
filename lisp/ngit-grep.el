@@ -32,9 +32,12 @@
       (setq opts (cddr opts)))
     supported))
 
-(defun ngit-grep--regexp (pat mode)
-  "Translate POSIX basic/extended PAT to an Emacs regexp."
-  (if (eq mode 'fixed) (regexp-quote (decode-coding-string pat 'utf-8))
+(defun ngit-grep--regexp (pat mode &optional icase)
+  "Translate POSIX basic/extended PAT to an Emacs regexp; ICASE is for its classes."
+  (cond
+   ((eq mode 'fixed) (regexp-quote (decode-coding-string pat 'utf-8)))
+   ((ngit--grep-safe-re pat mode icase))
+   (t
     (let ((i 0) (parts nil) (class nil) (first nil) (n (length pat))
           (ere (eq mode 'extended)))
       (while (< i n)
@@ -60,7 +63,7 @@
            ((and (not ere) (memq ch '(?+ ??)))
             (push (concat "[" (string ch) "]") parts) (setq i (1+ i)))
            (t (push (unibyte-string ch) parts) (setq i (1+ i))))))
-      (decode-coding-string (string-as-unibyte (apply #'concat (nreverse parts))) 'utf-8))))
+      (decode-coding-string (string-as-unibyte (apply #'concat (nreverse parts))) 'utf-8)))))
 
 (defun ngit-grep--eval (expr mask)
   (cond ((integerp expr) (/= 0 (logand mask (ash 1 expr))))
@@ -481,7 +484,7 @@ Files without them can be searched as bytes."
           patterns (cond ((or (eq mode 'perl) (and literals (ngit-grep--fast-options-p opts)))
                           patterns)
                          (folded (list (regexp-quote (car patterns))))
-                         (t (mapcar (lambda (p) (ngit-grep--regexp p mode)) patterns)))
+                         (t (mapcar (lambda (p) (ngit-grep--regexp p mode icase)) patterns)))
           paths (if (ngit-pathspec-magic-p selected-paths)
                     (list (cons selected-paths 'magic))
                   (mapcar #'ngit--ps-item selected-paths)))

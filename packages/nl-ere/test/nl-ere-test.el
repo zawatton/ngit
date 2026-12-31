@@ -22,7 +22,18 @@
   (should (equal (nl-ere-test--match "abc" "xABC" t t) "ABC")))
 
 (ert-deftest nl-ere-test-nested-repetition-ends ()
-  (should-not (nl-ere-test--match "(a*)*b" (make-string 100 ?a) t)))
+  (dolist (length '(24 100))
+    (dolist (pattern '("(a*)*b" "([a-z]+ *)+;" "(a|aa)+b" "(a?){20}b" "(a+|b+)*c"))
+      (should-not (nl-ere-test--match pattern (make-string length ?a) t))))
+  (should (equal (nl-ere-test--match "(a*)*b" (concat (make-string 24 ?a) "b") t)
+                 (concat (make-string 24 ?a) "b"))))
+
+(ert-deftest nl-ere-test-ambiguity ()
+  (require 'nl-ere-ambiguity)
+  (dolist (pattern '("(a*)*" "(a|a)+" "(a|b|ab)*" "(x+x+)+y" "([0-9]{1,3})+" "(.*,)*"))
+    (should (eq (nl-ere-ambiguity-p (car (nl-ere-parse pattern t)) nil) t)))
+  (dolist (pattern '("(a|ab)*c" "([a-z]+,)*" "([0-9]{1,3}[.]){3}" "a*a*" "([^,]*,)*"))
+    (should-not (nl-ere-ambiguity-p (car (nl-ere-parse pattern t)) nil))))
 
 (ert-deftest nl-ere-test-errors ()
   (dolist (pattern '("(" "[a" "a{2,1}"))

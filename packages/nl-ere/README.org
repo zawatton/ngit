@@ -11,3 +11,11 @@ Runs on NeLisp and GNU Emacs.
 - =nl-ere-parse=, =nl-ere-tree-has-p= and =nl-ere-regexp= give the parse tree and the equivalent Emacs regexp.
 
 Text is matched as UTF-8 when =LC_ALL=, =LC_CTYPE= or =LANG= names UTF-8, else as bytes.  The locale is read once.
+
+** Repetitions inside repetitions
+
+Emacs' matcher needs time exponential in the record length on patterns such as
+=(a*)*b=.  nl-ere recognizes them (=nl-ere-ambiguity.el=) and matches them with
+its own program (=nl-ere-vm.el=).  =nl-ere-safe-regexp= returns an equivalent
+Emacs regexp without that problem, when there is one, for callers that search
+with Emacs' own functions.
