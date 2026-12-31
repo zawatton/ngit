@@ -13,10 +13,20 @@ mkdir tool-bin
 for program in araxis bcompare CodeCompare.exe DeltaWalker diffmerge diffuse ecmerge emacs ExamDiff.com guiffy gvim kdiff3 meld nvim opendiff p4merge smerge tkdiff TortoiseMerge.exe vim code WinMergeU.exe xxdiff; do
   cat >"tool-bin/$program" <<'EOF'
 #!/bin/sh
-exit 0
+printf 'argc=%s\n' "$#"
+for argument do
+  case "${argument##*/}" in
+    *LOCAL_*) printf '<LOCAL>\n' ;;
+    *BASE_*) printf '<BASE>\n' ;;
+    *REMOTE_*) printf '<REMOTE>\n' ;;
+    f) printf '<MERGED>\n' ;;
+    *) printf '<%s>\n' "$argument" ;;
+  esac
+done
 EOF
   chmod +x "tool-bin/$program"
 done
+cp tool-bin/vim tool-bin/custom-vim
 PATH="$PWD/tool-bin:$PATH"
 export PATH
 "$NGIT" mergetool --tool-help >ngit-help.out 2>ngit-help.err
@@ -41,6 +51,25 @@ python3 /tmp/reap.py "$GIT" commit -qam main
 python3 /tmp/reap.py "$GIT" merge side >/dev/null 2>&1
 merge_status=$?
 test "$merge_status" -eq 1 || exit 1
+for tool in vimdiff vimdiff1 vimdiff2 vimdiff3 gvimdiff gvimdiff1 gvimdiff2 gvimdiff3 nvimdiff nvimdiff1 nvimdiff2 nvimdiff3; do
+  mkdir "ngit-$tool" "git-$tool"
+  for directory in "ngit-$tool" "git-$tool"; do
+    cp -R .git "$directory/.git"
+    cp f "$directory/f"
+    (cd "$directory" || exit 1
+     python3 /tmp/reap.py "$GIT" config "mergetool.$tool.trustExitCode" true
+     if test "$tool" = vimdiff; then
+       python3 /tmp/reap.py "$GIT" config mergetool.vimdiff.path "$PWD/../tool-bin/custom-vim"
+     fi)
+  done
+  (cd "ngit-$tool" && "$NGIT" mergetool -y --tool="$tool" >"../ngit-$tool.out" 2>"../ngit-$tool.err")
+  ngit_status=$?
+  (cd "git-$tool" && "$GIT" mergetool -y --tool="$tool" >"../git-$tool.out" 2>"../git-$tool.err")
+  git_status=$?
+  cmp "ngit-$tool.out" "git-$tool.out" || { echo "tool $tool stdout differs" >&2; exit 1; }
+  cmp "ngit-$tool.err" "git-$tool.err" || { echo "tool $tool stderr differs" >&2; exit 1; }
+  test "$ngit_status" -eq "$git_status" || { echo "tool $tool status differs" >&2; exit 1; }
+done
 mkdir ngit-repo git-repo
 cp -R .git ngit-repo/.git
 cp -R .git git-repo/.git

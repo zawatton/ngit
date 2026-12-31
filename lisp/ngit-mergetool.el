@@ -47,6 +47,32 @@
     ("winmerge" "WinMergeU.exe" "Use WinMerge (requires a graphical session)")
     ("xxdiff" "xxdiff" "Use xxdiff (requires a graphical session)")))
 
+(defconst ngit-mergetool--builtin-commands
+  '(("vimdiff" . ("vim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove split | leftabove vertical split | 1b | wincmd l | leftabove vertical split | 2b | wincmd l | 3b | wincmd j | 4b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+    ("vimdiff1" . ("vim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove vertical split | 1b | wincmd l | 3b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+    ("vimdiff2" . ("vim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove vertical split | 1b | wincmd l | leftabove vertical split | 4b | wincmd l | 3b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+    ("vimdiff3" . ("vim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | silent execute 'bufdo diffthis' | 4b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+    ("gvimdiff" . ("gvim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove split | leftabove vertical split | 1b | wincmd l | leftabove vertical split | 2b | wincmd l | 3b | wincmd j | 4b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+    ("gvimdiff1" . ("gvim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove vertical split | 1b | wincmd l | 3b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+    ("gvimdiff2" . ("gvim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove vertical split | 1b | wincmd l | leftabove vertical split | 4b | wincmd l | 3b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+    ("gvimdiff3" . ("gvim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | silent execute 'bufdo diffthis' | 4b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+    ("nvimdiff" . ("nvim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove split | leftabove vertical split | 1b | wincmd l | leftabove vertical split | 2b | wincmd l | 3b | wincmd j | 4b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+    ("nvimdiff1" . ("nvim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove vertical split | 1b | wincmd l | 3b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+    ("nvimdiff2" . ("nvim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | leftabove vertical split | 1b | wincmd l | leftabove vertical split | 4b | wincmd l | 3b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))
+    ("nvimdiff3" . ("nvim" "%TOOL% -f -c \"set hidden diffopt-=hiddenoff | echo | silent execute 'bufdo diffthis' | 4b | execute 'tabdo windo diffthis' | tabfirst\" \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""))))
+
+(defun ngit-mergetool--builtin-command (repo name)
+  "Return NAME's built-in command for REPO, honoring its configured path."
+  (let ((entry (assoc name ngit-mergetool--builtin-commands)))
+    (when entry
+      (require 'ngit-diff-helper)
+      (let* ((program (or (ngit-config-get repo (concat "mergetool." name ".path"))
+                          (cadr entry)))
+             (template (caddr entry)))
+        (replace-regexp-in-string "%TOOL%"
+                                  (ngit-transport--shell-quote program)
+                                  template t t)))))
+
 (defun ngit-mergetool--available-p (program)
   "Whether PROGRAM is executable somewhere in PATH."
   (let ((path (getenv "PATH")) (found nil))
@@ -158,7 +184,9 @@
     (setq paths (nreverse paths))
     (let* ((name (or tool (and gui (ngit-config-get repo "merge.guitool"))
                      (ngit-config-get repo "merge.tool")))
-           (command (and name (ngit-config-get repo (concat "mergetool." name ".cmd"))))
+           (command (and name
+                         (or (ngit-config-get repo (concat "mergetool." name ".cmd"))
+                             (ngit-mergetool--builtin-command repo name))))
            (keep-backup (ngit-config-bool repo "mergetool.keepbackup" t))
            (keep-temporaries (ngit-config-bool repo "mergetool.keeptemporaries" nil))
            (conflicts (ngit-mergetool--unmerged repo)) (status 0))
