@@ -105,6 +105,7 @@ was set, including an unset miss and a single-value write over duplicates."
          (split (ngit--cfg-split-key key))
          (base (car split))
          (full (concat base "." (downcase (cdr split)))))
+    (when text (ngit-config-cmd--validate-file-header file))
     (if (or (null text) (= (length text) 0))
         (when value
           (ngit-config-cmd--write-file
@@ -341,16 +342,18 @@ was set, including an unset miss and a single-value write over duplicates."
         (t (if (eq value t) "" value))))
 
 (defun ngit-config-cmd--validate-file-header (file)
-  "Report an incomplete section header in FILE like config's write parser."
+  "Report malformed config lines in FILE with Git's diagnostics."
   (when (and (stringp file) (file-readable-p file))
-    (dolist (line (split-string
-                   (decode-coding-string (ngit--read-file file) 'utf-8) "\n" t))
-      (let ((trimmed (string-trim line)))
-        (when (and (string-prefix-p "[" trimmed)
-                   (not (string-search "]" trimmed)))
-          (ngit--die-with 3
-                          "error: invalid section name '%s'\nerror: invalid config file %s"
-                          (string-trim (substring trimmed 1)) file))))))
+    (let ((text (decode-coding-string (ngit--read-file file) 'utf-8)))
+      (dolist (line (split-string text "\n" t))
+        (let ((trimmed (string-trim line)))
+          (when (and (string-prefix-p "[" trimmed)
+                     (not (string-search "]" trimmed)))
+            (ngit--die-with 3
+                            "error: invalid section name '%s'\nerror: invalid config file %s"
+                            (string-trim (substring trimmed 1)) file))))
+      (let ((ngit--config-source file))
+        (ngit--config-parse text)))))
 
 (defun ngit-config-cmd--file-match-count (file key)
   (let ((count 0) (key (ngit--config-normalize key)))
