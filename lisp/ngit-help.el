@@ -75,6 +75,35 @@
                 ngit-help--guides "")
      "\n\x27git help -a\x27 and \x27git help -g\x27 list available subcommands and some\nconcept guides. See \x27git help <command>\x27 or \x27git help <concept>\x27\nto read about a specific subcommand or concept.\nSee \x27git help git\x27 for an overview of the system.\n")
     0)
+   ((member "--user-interfaces" args)
+    (ngit--emit
+     "User-facing repository, command and file interfaces:\n"
+     "   attributes          Defining attributes per path\n"
+     "   cli                 Git command-line interface and conventions\n"
+     "   hooks               Hooks used by Git\n"
+     "   ignore              Specifies intentionally untracked files to ignore\n"
+     "   mailmap             Map author/committer names and/or E-Mail addresses\n"
+     "   modules             Defining submodule properties\n"
+     "   repository-layout   Git Repository Layout\n"
+     "   revisions           Specifying revisions and ranges for Git\n"
+     "\n")
+    0)
+   ((member "--developer-interfaces" args)
+    (ngit--emit
+     "File formats, protocols and other developer interfaces:\n"
+     "   format-bundle           The bundle file format\n"
+     "   format-chunk            Chunk-based file formats\n"
+     "   format-commit-graph     Git commit-graph format\n"
+     "   format-index            Git index format\n"
+     "   format-pack             Git pack format\n"
+     "   format-signature        Git cryptographic signature formats\n"
+     "   protocol-capabilities   Protocol v0 and v1 capabilities\n"
+     "   protocol-common         Things common to various protocols\n"
+     "   protocol-http           Git HTTP-based protocols\n"
+     "   protocol-pack           How packs are transferred over-the-wire\n"
+     "   protocol-v2             Git Wire Protocol, Version 2\n"
+     "\n")
+    0)
    ((member "--config" args)
     (ngit--emit "Read the installed configuration variable manual with: man git-config\n")
     0)
