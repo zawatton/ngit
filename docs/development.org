@@ -407,6 +407,10 @@ networking disabled and image pulls disabled.
   =lisp/ngit-worktree-cmd.el=, =lisp/ngit-config-cmd.el= (config writes)
   and =lisp/ngit-bisect.el=.
 
+Run =test/tools-random.py NGIT --seeds 1000-1199= with Git and its =subtree=
+command in =PATH=. Use =--hand mergetool= for the manual comparisons and
+=--keep= to retain a failing repository.
+
 ** NeLisp performance notes
 
 Primitive costs depend on the runtime build, value representation and

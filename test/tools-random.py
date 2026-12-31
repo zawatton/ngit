@@ -71,8 +71,8 @@ def one_case(seed, case, ngit, root, home):
     trust_option = rng.choice([[], ["--trust-exit-code"], ["--no-trust-exit-code"]])
     prompt_config = bool(rng.randrange(2))
     prompt_option = rng.choice([[], ["--no-prompt"], ["--prompt"]])
-    shutil.copytree(template, gitdir, copy_function=os.link)
-    shutil.copytree(template, ngitdir, copy_function=os.link)
+    shutil.copytree(template, gitdir)
+    shutil.copytree(template, ngitdir)
     for directory in (gitdir, ngitdir):
         status, out, err = run(["git", "init", "-q"], directory, env)
         if status:
@@ -260,6 +260,9 @@ MERGETOOL_HAND = (
     ('modified against deleted, abort', '--tool=take -y del', b'a\n'),
     ('select local symbolic link', '--tool=take -y link', b'l\n'),
     ('select remote symbolic link', '--tool=take -y link', b'r\n'),
+    ('select a remote gitlink', '--tool=take -y module', b'r\n'),
+    ('keep a file relocated by a directory collision', '--tool=take -y collision~HEAD', b'c\n'),
+    ('remove a file relocated by a directory collision', '--tool=take -y collision~HEAD', b'd\n'),
     ('ordinary prompt', '--tool=take --prompt a', b'\n'),
     ('ordinary prompt EOF', '--tool=take --prompt a', b''),
     ('no prompt flag', '--tool=take --no-prompt a', b''),
@@ -286,7 +289,31 @@ MERGETOOL_HAND = (
 )
 
 
-def hand_mergetool(git, ngit, keep, cases=MERGETOOL_HAND, seed=0):
+MERGETOOL_EXTRA_HAND = (
+    ('use a separate tool argument', '--tool take -y a', b''),
+    ('missing long tool argument', '--tool', b''),
+    ('missing order argument', '-y --tool=take a -O', b''),
+    ('unsupported long order option', '--order-file=order', b''),
+)
+
+
+MERGE_STANDINS = {
+    "araxis": "compare", "bc": "bcompare", "bc3": "bcompare", "bc4": "bcompare",
+    "codecompare": "CodeMerge", "deltawalker": "DeltaWalker",
+    "diffmerge": "diffmerge", "diffuse": "diffuse", "ecmerge": "ecmerge",
+    "emerge": "emacs", "examdiff": "ExamDiff.com", "guiffy": "guiffy",
+    "gvimdiff": "gvim", "gvimdiff1": "gvim", "gvimdiff2": "gvim", "gvimdiff3": "gvim",
+    "kdiff3": "kdiff3", "meld": "meld",
+    "nvimdiff": "nvim", "nvimdiff1": "nvim", "nvimdiff2": "nvim", "nvimdiff3": "nvim",
+    "opendiff": "opendiff", "p4merge": "p4merge", "smerge": "smerge", "tkdiff": "tkdiff",
+    "tortoisemerge": "tortoisemerge",
+    "vimdiff": "vim", "vimdiff1": "vim", "vimdiff2": "vim", "vimdiff3": "vim",
+    "vscode": "code", "winmerge": "WinMergeU.exe", "xxdiff": "xxdiff",
+}
+
+
+def hand_mergetool(git, ngit, keep, cases=MERGETOOL_HAND, seed=0, builtins=False,
+                   mode_checks=False):
     import re
     import shlex
 
@@ -305,6 +332,34 @@ def hand_mergetool(git, ngit, keep, cases=MERGETOOL_HAND, seed=0):
                GIT_AUTHOR_NAME='A', GIT_AUTHOR_EMAIL='a@example.com',
                GIT_COMMITTER_NAME='C', GIT_COMMITTER_EMAIL='c@example.com',
                GIT_AUTHOR_DATE='1700000000 +0000', GIT_COMMITTER_DATE='1700000000 +0000')
+
+    if builtins:
+        tools = os.path.join(root, "tools")
+        os.mkdir(tools)
+        for program in sorted(set(MERGE_STANDINS.values())):
+            path = os.path.join(tools, program)
+            with open(path, "w", encoding="utf-8") as stream:
+                stream.write('#!/bin/sh\nprintf "%s\\0" "${0##*/}" "$@" >>"$NGIT_TEST_TOOL_LOG"\n')
+            os.chmod(path, 0o755)
+        env["PATH"] = tools + os.pathsep + env["PATH"]
+        env["DISPLAY"] = ":test"
+        env["NGIT_TEST_TOOL_LOG"] = os.path.join(root, "tool-argv")
+        cases = (("list built-ins", "--tool-help", b""),) + tuple(
+            (name, f"--tool={name} -y a", b"y\ny\n") for name in MERGE_STANDINS
+        )
+
+    masks = {}
+    if mode_checks:
+        cases = []
+        cfg = '-c mergetool.check.trustExitCode=true + '
+        for mask in (0o002, 0o022, 0o077):
+            for outcome in ("failed", "successful", "deleted", "hidden", "deleted hidden"):
+                description = f"{outcome} tool under umask {mask:03o}"
+                name = "del" if outcome.startswith("deleted") else "a"
+                exit_code = "1" if outcome in ("failed", "hidden") else "0"
+                extra_config = "-c mergetool.check.hideResolved=true " if "hidden" in outcome else ""
+                masks[description] = (mask, exit_code)
+                cases.append((description, f"{extra_config}{cfg}--tool=check -y {name}", b""))
 
     def command(*args, check=True):
         return subprocess.run([git, *args], cwd=repo, env=env, capture_output=True, check=check)
@@ -325,17 +380,26 @@ def hand_mergetool(git, ngit, keep, cases=MERGETOOL_HAND, seed=0):
     files = ('a', 'b c', 'café', 'dir/a', 'del')
     write('order', 'b c\na\n')
     for name in files:
-        write(name, 'common\nancestor\nend\n')
+        text = 'deleted conflict\noriginal content\nindependent file\n' if name == 'del' else 'common\nancestor\nend\n'
+        write(name, text)
+    if mode_checks:
+        os.chmod(os.path.join(repo, "a"), 0o775)
     command('add', '--', '.')
     command('commit', '-qm', 'ancestor')
     command('branch', 'other')
     for branch in ('main', 'other'):
         command('checkout', '-q', branch)
         for name in (*files, 'both'):
-            if name != 'del' or branch == 'main':
+            if name == 'del' and branch == 'main':
+                write(name, 'deleted conflict\nmain edit\nindependent file\n')
+            elif name != 'del':
                 write(name, f'common\n{branch}\nend\n')
         if branch == 'other':
             os.unlink(os.path.join(repo, 'del'))
+            os.mkdir(os.path.join(repo, 'collision'))
+            write('collision/sub', 'side directory\n')
+        else:
+            write('collision', 'main file\n')
         os.symlink('a' if branch == 'main' else 'b c', os.path.join(repo, 'link'))
         command('add', '--', '.')
         command('commit', '-qm', branch)
@@ -343,6 +407,10 @@ def hand_mergetool(git, ngit, keep, cases=MERGETOOL_HAND, seed=0):
     merge = command('merge', '--no-edit', 'other', check=False)
     if merge.returncode != 1:
         raise RuntimeError(merge)
+    gitlinks = b''.join(b'160000 %s %d\tmodule\n' % (command('rev-parse', ref).stdout.strip(), stage)
+                       for stage, ref in enumerate(('HEAD~1', 'HEAD', 'other'), 1))
+    subprocess.run([git, 'update-index', '--index-info'], cwd=repo, env=env,
+                   input=gitlinks, capture_output=True, check=True)
     shutil.copytree(repo, saved, symlinks=True)
 
     def normalize(value):
@@ -351,6 +419,7 @@ def hand_mergetool(git, ngit, keep, cases=MERGETOOL_HAND, seed=0):
 
     differences = 0
     for n, (description, options, answers) in enumerate(cases, 1):
+        mask, exit_code = masks.get(description, (-1, None))
         cfg, separator, opts = options.partition(' + ')
         args = [*shlex.split(cfg), 'mergetool', *shlex.split(opts)] if separator else [
             'mergetool', *shlex.split(cfg)]
@@ -358,9 +427,21 @@ def hand_mergetool(git, ngit, keep, cases=MERGETOOL_HAND, seed=0):
         for executable in (git, ngit):
             shutil.rmtree(repo)
             shutil.copytree(saved, repo, symlinks=True)
-            p = subprocess.run([executable, *args], cwd=repo, env=env,
+            if builtins:
+                with open(env["NGIT_TEST_TOOL_LOG"], "wb"):
+                    pass
+            command_args = args
+            if mode_checks:
+                os.chmod(os.path.join(repo, "a"), 0o775)
+                os.chmod(os.path.join(repo, "del"), 0o666 & ~mask)
+                command_args = ["-c", 'mergetool.check.cmd=stat -c "%a" "$MERGED" '
+                                '"$BACKUP" "$LOCAL" "$BASE" "$REMOTE"; exit ' + exit_code, *args]
+            p = subprocess.run([executable, *command_args], cwd=repo, env=env, umask=mask,
                                input=answers, capture_output=True, timeout=30)
             state = {os.fsdecode(normalize(os.fsencode(k))): v for k, v in snapshot(repo).items()}
+            if builtins:
+                with open(env["NGIT_TEST_TOOL_LOG"], "rb") as stream:
+                    state["tool argv"] = normalize(stream.read())
             state[os.path.join('.git', 'index')] = (
                 command('ls-files', '--stage', '-z').stdout,
                 command('ls-files', '--resolve-undo', '-z').stdout)
@@ -374,6 +455,10 @@ def hand_mergetool(git, ngit, keep, cases=MERGETOOL_HAND, seed=0):
                 changed = sorted(k for k in want[3].keys() | got[3].keys()
                                  if want[3].get(k) != got[3].get(k))
                 print(f'  repository files differ {changed!r}')
+                if builtins:
+                    for name in ("a", "tool argv"):
+                        if name in changed:
+                            print(f'  {name}: git {want[3].get(name)!r}, ngit {got[3].get(name)!r}')
             if keep:
                 shutil.copytree(repo, os.path.join(root, f'failure-{n}'), symlinks=True)
     print(f'{len(cases)} mergetool hand cases, {differences} differences')
@@ -411,8 +496,18 @@ FILTER_BRANCH_HAND = (
     ('explicit temporary directory', '-d scratch-filter --msg-filter "sed s/change/changed/" HEAD'),
     ('force option', '-f --msg-filter "sed s/change/changed/" HEAD'),
     ('state branch', '--state-branch saved --msg-filter "sed s/change/changed/" HEAD'),
+    ('reuse a saved state branch', '-f --state-branch refs/heads/filter-state --msg-filter "sed s/change/edited/" prior'),
     ('unknown option', '--made-up HEAD'),
     ('unknown option prefix', '--msg-fi cat HEAD'),
+)
+
+
+FILTER_BRANCH_EXTRA_HAND = (
+    ('missing subdirectory filter operand', '--subdirectory-filter'),
+    ('missing state branch operand', '--state-branch'),
+    ('missing temporary directory operand', '-d'),
+    ('missing backup namespace operand', '--original'),
+    ('missing env filter operand', '--env-filter'),
 )
 
 
@@ -441,11 +536,36 @@ SUBTREE_HAND = (
     ('join the split tree back', 'split --prefix=lib --rejoin'),
     ('ignore earlier joins', 'split --prefix=lib --ignore-joins'),
     ('anchor a split', 'split --prefix=lib --onto=side'),
+    ('split a file instead of a directory', 'split --prefix=a'),
+    ('split at the end of options', 'split --prefix=lib -- HEAD'),
+    ('a second revision after the selected revision', 'split --prefix=lib HEAD HEAD~1'),
+    ('add with a signing key', 'add --prefix=other --gpg-sign=TESTKEY side'),
+    ('split with a signing key', 'split --prefix=lib --gpg-sign=TESTKEY'),
     ('invalid branch option for merge', 'merge --prefix=lib --branch=out side'),
     ('missing merge operand', 'merge --prefix=lib'),
     ('unknown option', 'split --prefix=lib --made-up'),
-    ('unknown option prefix', 'split --pre=lib'),
+    ('unique option prefix', 'split --pre=lib'),
 )
+
+SUBTREE_EXTENDED_HAND = (
+    ('ambiguous option prefix', 'split --no- --prefix=lib'),
+    ('cancel an explicit prefix', 'split --prefix=lib --no-prefix'),
+    ('cancel an annotation', 'split --prefix=lib --annotate=X --no-annotate'),
+    ('cancel an ancestry anchor', 'split --prefix=lib --onto=side --no-onto'),
+    ('split after a squashed add', 'split --prefix=squashed --quiet'),
+    ('split after a previous rejoin', 'split --prefix=lib --quiet'),
+)
+
+
+def write_signer(signer):
+    with open(signer, 'w', encoding='utf-8') as stream:
+        stream.write(
+            "#!/bin/sh\ncat >/dev/null\n"
+            "printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' "
+            "'fixed-signature' '-----END PGP SIGNATURE-----'\n"
+            "printf '%s\\n' '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2\n"
+        )
+    os.chmod(signer, 0o755)
 
 
 def hand_history(git, ngit, keep, verb, cases, seed=0):
@@ -492,11 +612,15 @@ def hand_history(git, ngit, keep, verb, cases, seed=0):
         command('add', '--', 'lib')
         command('commit', '-qm', 'edit subtree')
         command('init', '--bare', '-q', 'up.git')
+        signer = os.path.join(root, 'signer')
+        write_signer(signer)
+        command('config', 'gpg.program', signer)
         with open(os.path.join(repo, '.git', 'info', 'exclude'), 'a') as stream:
             stream.write('up.git/\n')
     shutil.copytree(repo, saved, symlinks=True)
 
     def normalize(value):
+        value = re.sub(rb'(subtree-cache/)\d+', rb'\1PID', value)
         value = re.sub(rb'Rewrite [0-9a-f]+ \(\d+/\d+\) *'
                        rb'\(\d+ seconds passed, remaining \d+ predicted\)', b'', value)
         return re.sub(rb'[^\n\r]*\r', b'', value.replace(repo.encode(), b'<repo>'))
@@ -510,6 +634,18 @@ def hand_history(git, ngit, keep, verb, cases, seed=0):
             shutil.copytree(saved, repo, symlinks=True)
             if verb == 'subtree':
                 command('update-index', '-q', '--refresh')
+            if description == 'split after a squashed add':
+                command('subtree', 'add', '-q', '--squash', '--prefix=squashed', 'side~1')
+                with open(os.path.join(repo, 'squashed', 'a'), 'a', encoding='utf-8') as stream:
+                    stream.write('edited after the squash\n')
+                command('add', '--', 'squashed/a')
+                command('commit', '-qm', 'edit after squash')
+            if description == 'split after a previous rejoin':
+                command('subtree', 'split', '-q', '--rejoin', '--prefix=lib')
+            if description == 'reuse a saved state branch':
+                command('branch', 'prior')
+                command('filter-branch', '--state-branch', 'refs/heads/filter-state',
+                        '--msg-filter', 'sed s/change/edited/', 'main')
             p = subprocess.run([executable, *args], cwd=repo, env=env, input=b'',
                                capture_output=True, timeout=60)
             state = {key: value for key, value in snapshot(repo).items()
@@ -558,6 +694,13 @@ INSTAWEB_HAND = (
 )
 
 
+INSTAWEB_BACKENDS_HAND = (
+    ('Python daemon', '--httpd=python --local --port=8131 start'),
+    ('WEBrick daemon', '--httpd=webrick --local --port=8132 start'),
+    ('Plack daemon', '--httpd=plackup --local --port=8133 start'),
+)
+
+
 def hand_instaweb(git, ngit, keep, cases=INSTAWEB_HAND, seed=0):
     import shlex
 
@@ -569,7 +712,7 @@ def hand_instaweb(git, ngit, keep, cases=INSTAWEB_HAND, seed=0):
     assets = os.path.join(root, 'assets')
     for path in (repo, home, tools, assets):
         os.makedirs(path)
-    # The daemon and browser are stand-ins. No network socket is opened.
+    # The browser is a stand-in. Its readiness check uses a loopback server.
     script = ('#!/bin/sh\nprintf "%s:" "${0##*/}" >>"$WEB_CAPTURE"\n'
               'printf " [%s]" "$@" >>"$WEB_CAPTURE"\nprintf "\\n" >>"$WEB_CAPTURE"\n')
     server = os.path.join(tools, 'ready.py')
@@ -593,7 +736,8 @@ until = time.monotonic() + 8
 while time.monotonic() < until:
     server.handle_request()
 """)
-    for name in ('lighttpd', 'apache2', 'mongoose', 'nginx', 'firefox'):
+    for name in ('lighttpd', 'apache2', 'mongoose', 'nginx', 'firefox',
+                 'python', 'python3', 'webrick', 'ruby', 'plackup'):
         path = os.path.join(tools, name)
         with open(path, 'w') as stream:
             if name == 'firefox':
@@ -607,7 +751,7 @@ while time.monotonic() < until:
     for conf do :; done
     pidfile=$(sed -n 's/^server.pid-file = "\(.*\)"$/\1/p' "$conf")
     port=$(sed -n 's/^server.port = //p' "$conf")
-    python3 "$WEB_SERVER" "$port" "$pidfile" "$WEB_SERVER_PID" </dev/null >/dev/null 2>&1 &
+    "$WEB_PYTHON" "$WEB_SERVER" "$port" "$pidfile" "$WEB_SERVER_PID" </dev/null >/dev/null 2>&1 &
 fi
 ''')
         os.chmod(path, 0o755)
@@ -617,7 +761,7 @@ fi
     env = dict(os.environ, HOME=home, PATH=tools + os.pathsep + os.environ['PATH'],
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', LC_ALL='C',
                GIT_ALLOW_PROTOCOL='file', GITWEBDIR=assets, WEB_CAPTURE=capture,
-               WEB_SERVER=server, WEB_SERVER_PID=os.path.join(root, 'server-pid'))
+               WEB_PYTHON=sys.executable, WEB_SERVER=server, WEB_SERVER_PID=os.path.join(root, 'server-pid'))
     for args in (('init', '-q', '-b', 'main'), ('config', 'instaweb.httpd', 'lighttpd'),
                  ('config', 'instaweb.port', str(8130 + seed % 10)), ('config', 'instaweb.local', 'true'),
                  ('config', 'browser.firefox.path', os.path.join(tools, 'firefox'))):
@@ -689,6 +833,140 @@ fi
     return int(differences != 0)
 
 
+def hand_subtree_signing(git, ngit, keep):
+    root = os.path.abspath("subtree-signing")
+    os.mkdir(root)
+    home = os.path.join(root, "home")
+    repo = os.path.join(root, "r")
+    expected_repo = os.path.join(root, "expected")
+    os.mkdir(home)
+    os.mkdir(repo)
+    env = dict(os.environ, HOME=home, GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file",
+               GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@example.com",
+               GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@example.com",
+               GIT_AUTHOR_DATE="1700000000 +0000", GIT_COMMITTER_DATE="1700000000 +0000")
+    signer = os.path.join(root, "signer")
+    write_signer(signer)
+
+    def command(*args, cwd=repo, data=b""):
+        return subprocess.run([git, *args], cwd=cwd, env=env, input=data, capture_output=True,
+                              check=True, timeout=30).stdout
+
+    command("init", "-q", "-b", "main")
+    command("config", "maintenance.auto", "false")
+    command("config", "gpg.program", signer)
+    directory = os.path.join(repo, "lib")
+    os.mkdir(directory)
+    for tick in range(2):
+        with open(os.path.join(directory, "input"), "w", encoding="utf-8") as stream:
+            stream.write(f"{tick}\n")
+        command("add", "lib")
+        command("commit", "-qm", f"revision {tick}")
+    shutil.copytree(repo, expected_repo, symlinks=True)
+    unsigned = command("subtree", "split", "-q", "--prefix=lib", cwd=expected_repo).decode().strip()
+    order = command("rev-list", "--reverse", unsigned, cwd=expected_repo).decode().splitlines()
+    signed = {}
+    for oid in order:
+        content = command("cat-file", "commit", oid, cwd=expected_repo)
+        headers, message = content.split(b"\n\n", 1)
+        items = headers.decode().splitlines()
+        args = ["commit-tree", items[0].split()[1], "-STESTKEY", "-F", "-"]
+        for item in items:
+            if item.startswith("parent "):
+                args.extend(("-p", signed[item.split()[1]]))
+        signed[oid] = command(*args, cwd=expected_repo, data=message).decode().strip()
+    actual = run([ngit, "subtree", "split", "-q", "--prefix=lib", "--gpg-sign=TESTKEY"], repo, env)
+    expected = run([git, "rev-parse", signed[unsigned]], expected_repo, env)
+    differences = int(actual != expected)
+    if differences:
+        print(f"subtree signing via Git commit-tree: git {expected!r}, ngit {actual!r}")
+        if keep:
+            print("kept", root)
+    print(f"1 subtree signing case, {differences} differences")
+    return differences
+
+
+REPOSITORY_HAND = (
+    ("difftool", "-y", "--extcmd=true", "HEAD~1", "HEAD"),
+    ("mergetool", "-y"),
+    ("filter-branch", "--msg-filter", "cat", "HEAD"),
+    ("subtree", "split", "--quiet", "--prefix=lib"),
+    ("instaweb", "--httpd=ngit-missing-server", "--stop"),
+)
+
+
+def hand_repositories(git, ngit, keep):
+    root = os.path.abspath("repositories-hand")
+    os.mkdir(root)
+    home = os.path.join(root, "home")
+    os.mkdir(home)
+    env = dict(os.environ, HOME=home, GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file",
+               GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@example.com",
+               GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@example.com",
+               GIT_AUTHOR_DATE="1700000000 +0000", GIT_COMMITTER_DATE="1700000000 +0000",
+               FILTER_BRANCH_SQUELCH_WARNING="1")
+    failures = 0
+    for kind in ("bare", "linked", "sha256", "subdirectory"):
+        case_root = os.path.join(root, kind)
+        os.mkdir(case_root)
+        repo = os.path.join(case_root, "r")
+        actual = repo
+        saved = os.path.join(root, "saved")
+        options = ("--object-format=sha256",) if kind == "sha256" else ()
+
+        def command(*args, cwd=repo):
+            return subprocess.run([git, *args], cwd=cwd, env=env,
+                                  capture_output=True, check=True).stdout
+
+        command("init", "-q", "-b", "main", *options, repo, cwd=case_root)
+        command("config", "maintenance.auto", "false")
+        directory = os.path.join(repo, "lib")
+        os.mkdir(directory)
+        for tick in range(2):
+            with open(os.path.join(directory, "café"), "w", encoding="utf-8") as stream:
+                stream.write(f"{tick}\n")
+            command("add", "--", "lib")
+            command("commit", "-qm", f"revision {tick}")
+        if kind == "linked":
+            actual = os.path.join(case_root, "worktree")
+            command("worktree", "add", "-qb", "linked", actual)
+        elif kind == "bare":
+            actual = os.path.join(case_root, "bare.git")
+            command("clone", "-q", "--bare", repo, actual)
+        elif kind == "subdirectory":
+            actual = directory
+        shutil.copytree(case_root, saved, symlinks=True)
+        for args in REPOSITORY_HAND:
+            result = []
+            for executable in (git, ngit):
+                shutil.rmtree(case_root)
+                shutil.copytree(saved, case_root, symlinks=True)
+                status, out, err = run([executable, *args], actual, env)
+                files = {k: v for k, v in snapshot(case_root).items()
+                         if "/objects/" not in k and "/logs/" not in k
+                         and "subtree-cache" not in k.split(os.sep) and not k.endswith("/index")}
+                files["refs"] = command("for-each-ref", cwd=actual)
+                files["objects"] = command("cat-file", "--batch-all-objects",
+                                          "--batch-check", cwd=actual)
+                files["index"] = command("ls-files", "--stage", "-z", cwd=actual)
+                result.append((status, out, err, files))
+            want, got = result
+            if want != got:
+                failures += 1
+                changed = sorted(k for k in want[3].keys() | got[3].keys()
+                                 if want[3].get(k) != got[3].get(k))
+                print(f"{kind} hand case: {args!r}\n  git {want[:3]!r}\n  ngit {got[:3]!r}")
+                if changed:
+                    print(" ", changed[:15])
+        shutil.rmtree(saved)
+    if keep and failures:
+        print("kept", root)
+    print(f"{4 * len(REPOSITORY_HAND)} repository cases, {failures} differences")
+    return bool(failures)
+
+
 def random_case(seed, git, ngit, case_root, home, keep):
     """Generate a tool case and execute both clients in equal repositories."""
     import contextlib
@@ -725,7 +1003,7 @@ def worker(argv):
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--hand", nargs="?", const="difftool", choices=("difftool", "mergetool", "filter-branch", "subtree", "instaweb"))
+    parser.add_argument("--hand", nargs="?", const="difftool", choices=("difftool", "mergetool", "merge-builtins", "merge-modes", "filter-branch", "subtree", "subtree-signing", "instaweb", "instaweb-backends", "repository"))
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args(argv)
     ngit = os.path.abspath(args.ngit)
@@ -735,18 +1013,29 @@ def worker(argv):
         return 2
     if args.hand == "difftool":
         return hand_difftool(git, ngit, args.keep)
-    if args.hand == "mergetool":
-        return hand_mergetool(git, ngit, args.keep)
+    if args.hand in ("mergetool", "merge-builtins", "merge-modes"):
+        return hand_mergetool(git, ngit, args.keep, cases=MERGETOOL_HAND + MERGETOOL_EXTRA_HAND,
+                              builtins=args.hand == "merge-builtins",
+                              mode_checks=args.hand == "merge-modes")
     if args.hand == "filter-branch":
-        return hand_history(git, ngit, args.keep, args.hand, FILTER_BRANCH_HAND)
+        return hand_history(git, ngit, args.keep, args.hand, FILTER_BRANCH_HAND + FILTER_BRANCH_EXTRA_HAND)
     if args.hand == "subtree":
-        return hand_history(git, ngit, args.keep, args.hand, SUBTREE_HAND)
+        return hand_history(git, ngit, args.keep, args.hand, SUBTREE_HAND + SUBTREE_EXTENDED_HAND)
+    if args.hand == "subtree-signing":
+        return hand_subtree_signing(git, ngit, args.keep)
     if args.hand == "instaweb":
         return hand_instaweb(git, ngit, args.keep)
+    if args.hand == "instaweb-backends":
+        return hand_instaweb(git, ngit, args.keep, INSTAWEB_BACKENDS_HAND)
+    if args.hand == "repository":
+        return hand_repositories(git, ngit, args.keep)
     seeds = []
     for part in args.seeds.split(","):
         lo, sep, hi = part.partition("-")
         seeds.extend(range(int(lo), int(hi if sep else lo) + 1))
+    if not seeds:
+        print("0 seeds, 0 cases, 0 differences")
+        return 1
     start = time.monotonic()
     count = failures = 0
     seed_index = 0
@@ -759,7 +1048,10 @@ def worker(argv):
         os.mkdir(home)
         case_root = os.path.join(root, "seed-%d" % seed)
         os.mkdir(case_root)
-        bad = random_case(seed, git, ngit, case_root, home, args.keep)
+        try:
+            bad = random_case(seed, git, ngit, case_root, home, args.keep)
+        except subprocess.TimeoutExpired as error:
+            bad = ("timeout", error.cmd, error.timeout)
         if bad:
             failures += 1
             print("seed %d case 0: %r" % (seed, bad))
@@ -781,9 +1073,19 @@ def worker(argv):
 
 def main():
     if "--worker" not in sys.argv:
-        command = ['cd "$(mktemp -d)" || exit 1; exec python3 "$0" "$@"',
-                   os.path.abspath(__file__), *sys.argv[1:], "--worker"]
-        return subprocess.call(["bash", "-c", *command])
+        script = """cd "$(mktemp -d)" || exit 1
+scratch=$PWD
+python3 "$0" "$@"
+status=$?
+cd / || exit 1
+if [ "$status" -eq 0 ] || [ "$KEEP_TOOLS_TEST" = 0 ]; then
+    rm -rf -- "$scratch"
+fi
+exit "$status"
+"""
+        command = [script, os.path.abspath(__file__), *sys.argv[1:], "--worker"]
+        env = {**os.environ, "KEEP_TOOLS_TEST": str(int("--keep" in sys.argv))}
+        return subprocess.call(["bash", "-c", *command], env=env)
     return worker(sys.argv[1:])
 
 
