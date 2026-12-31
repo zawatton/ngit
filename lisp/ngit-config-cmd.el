@@ -557,6 +557,9 @@ was set, including an unset miss and a single-value write over duplicates."
       (ngit--die "fatal: --url= cannot be used with --all, --regexp or --value"))
     (when (and value-type (memq action '(get-color get-colorbool)))
       (ngit--die-with 129 "error: --get-color and variable type are incoherent"))
+    (when (and system-selection
+               (memq action '(set add unset unset-all replace-all rename-section remove-section edit)))
+      (ngit-config-cmd--preflight-lock file))
     (ngit--config-startup repo)
     (dolist (entry (ngit--config-command-parameters repo))
       (ngit--config-validate-entry entry nil "config"))
