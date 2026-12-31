@@ -228,7 +228,8 @@ was set, including an unset miss and a single-value write over duplicates."
   (let ((file (getenv "GIT_CONFIG")) (selection (and (getenv "GIT_CONFIG") t))
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
         (action nil) (rest nil) (show-origin nil) (show-scope nil)
-        (show-names nil) (name-only nil) (null-output nil) (fixed-value nil))
+        (show-names nil) (name-only nil) (null-output nil) (fixed-value nil)
+        (default-set nil) (default-value nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
     (when (member (car args) '("get" "list" "set" "add" "unset"))
@@ -262,6 +263,11 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--show-scope") (setq show-scope t))
               ((string= arg "--show-names") (setq show-names t))
               ((string= arg "--name-only") (setq name-only t))
+              ((string= arg "--default")
+               (unless args (ngit--option-missing "config" arg))
+               (setq default-set t default-value (pop args)))
+              ((string-prefix-p "--default=" arg)
+               (setq default-set t default-value (substring arg 10)))
               ((member arg '("-z" "--null")) (setq null-output t))
               ((string= arg "--fixed-value") (setq fixed-value t))
               ((string= arg "--get-all") (setq action 'get all t))
@@ -285,6 +291,8 @@ was set, including an unset miss and a single-value write over duplicates."
     (setq ngit-config-cmd--nul-separator null-output)
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
+    (when (and default-set (or (not (eq action 'get)) all))
+      (ngit--die-with 129 "error: --default is only applicable to --get"))
     (unless action
       (setq action (cond ((= (length rest) 1) 'get)
                          ((= (length rest) 2) 'set)
@@ -331,7 +339,18 @@ was set, including an unset miss and a single-value write over duplicates."
                        value-pattern fixed-value))
              (setq matched-entry entry)))
          (if (or (not (car found)) (null matched-entry))
-             1
+             (if default-set
+                 (progn
+                   (when show-scope
+                     (ngit--emit "command" (if null-output "\0" "\t")))
+                   (when show-origin
+                     (ngit--emit "command line:" (if null-output "\0" "\t")))
+                   (if show-names
+                       (ngit--emit (ngit--config-normalize (car rest)) " " default-value
+                                   (if null-output "\0" "\n"))
+                     (ngit--emit default-value (if null-output "\0" "\n")))
+                   0)
+               1)
            (if all
                (dolist (entry entries)
                  (when (and (string= key (car entry))

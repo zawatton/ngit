@@ -76,6 +76,8 @@ def one_seed(seed, ngit, base, keep, cases):
         elif action == "--list":
             args.append(action)
         else:
+            if action == "--get" and rng.random() < 0.25:
+                args += ["--default", rng.choice(["fallback", "", "two words"])]
             if action == "--get-regexp":
                 args.append(action)
                 key_arg = rng.choice(["demo", ".*", "^" + key + "$", "^nosuch$", "["])
