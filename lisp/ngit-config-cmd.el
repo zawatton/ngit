@@ -88,10 +88,12 @@
               (if (string-prefix-p "#" comment) " " " # ")
               (replace-regexp-in-string "\n" "\\n" comment t t) "\n"))))
 
-(defun ngit-config-cmd--preflight-lock (file)
+(defun ngit-config-cmd--preflight-lock (file &optional omit-missing-reason)
   "Check the target config path is lockable before filtering its entries."
-  (let ((lock (ngit-config-cmd--lock file)))
-    (ngit-unlock lock)))
+  (if (and omit-missing-reason (not (file-exists-p file)))
+      (ngit--die-with 255 "error: could not lock config file %s" file)
+    (let ((lock (ngit-config-cmd--lock file)))
+      (ngit-unlock lock))))
 
 (defun ngit-config-cmd--set-file (file key value &optional add comment value-pattern fixed-value replace-all)
   "Set KEY to VALUE in FILE, or unset it when VALUE is nil.
@@ -857,7 +859,7 @@ was set, including an unset miss and a single-value write over duplicates."
             (when (and (eq action 'rename-section)
                        (not (string-match-p "^[A-Za-z0-9.-]+$" (cadr rest))))
               (ngit--die-with 255 "error: invalid section name: %s" (cadr rest)))
-            (ngit-config-cmd--preflight-lock (or file (ngit-config-cmd--local-file repo)))
+            (ngit-config-cmd--preflight-lock (or file (ngit-config-cmd--local-file repo)) t)
             (unless (> (ngit-config-rename-section repo (car rest) (cadr rest) nil file) 0)
               (ngit--die "fatal: no such section: %s" (car rest)))
             0)
@@ -867,7 +869,7 @@ was set, including an unset miss and a single-value write over duplicates."
             (when (and (eq action 'rename-section)
                        (not (string-match-p "^[A-Za-z0-9.-]+$" (cadr rest))))
               (ngit--die-with 255 "error: invalid section name: %s" (cadr rest)))
-            (ngit-config-cmd--preflight-lock (or file (ngit-config-cmd--local-file repo)))
+            (ngit-config-cmd--preflight-lock (or file (ngit-config-cmd--local-file repo)) t)
             (unless (> (ngit-config-rename-section repo (car rest) nil nil file) 0)
               (ngit--die "fatal: no such section: %s" (car rest)))
             0)
