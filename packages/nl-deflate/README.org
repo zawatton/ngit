@@ -1,0 +1,13 @@
+#+TITLE: nl-deflate
+
+Deflate, zlib and gzip data in memory, without starting a program and without zlib.
+Needs NeLisp on x86-64 Linux: the work is done by machine code that NeLisp's compiler made from Lisp.
+Elsewhere (GNU Emacs too) =nl-deflate-available-p= is nil and the other functions signal =nl-deflate-error=.
+
+- =(nl-deflate-compress BYTES &optional FORMAT LEVEL)=: =FORMAT= is =zlib= (default), =gzip= or =raw=, =LEVEL= 0 to 9.
+- =(nl-deflate-decompress BYTES &optional FORMAT LIMIT)= checks the checksums of zlib and gzip data; =LIMIT= bounds the output.
+- =(nl-deflate-crc32 BYTES &optional CRC)= and =(nl-deflate-adler32 BYTES &optional ADLER)=.
+
+Strings are unibyte.  The compressed bytes are valid but not the same as zlib's.
+
+=nl-deflate-code.el= is generated: run =tools/make-nl-deflate-code.sh= of ngit after a change of =lisp/ngit-codec-*-source.el=.

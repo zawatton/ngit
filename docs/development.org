@@ -930,6 +930,11 @@ Parts that know nothing of ngit are =nl-*= packages that nelix can install:
 =nl-ere= (POSIX regular expressions), =nl-charset= (text to UTF-8) and =nl-tar=
 (tar output).  Their sources are =lisp/nl-*.el=, so ngit needs no nelix;
 =packages/NAME= holds the manifest, README, tests and links to the sources.
+=nl-deflate= (deflate, zlib and gzip in memory) is not used by ngit itself: it
+holds ngit's kernels as machine code in a Lisp file.  After a change of
+=lisp/ngit-codec-{checksum,inflate,deflate}-source.el= run
+=tools/make-nl-deflate-code.sh=; =test/nl-deflate-random.py NELISP= checks that
+and compares the package with Python's zlib.
 
 - They must not use an =ngit-*= name.  =sh test/packages.sh PROGRAM= runs their
   tests on NeLisp or Emacs with only the package on the load path.  A runtime
