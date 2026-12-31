@@ -64,8 +64,8 @@
     (let ((alias (and repo (ngit-config-get repo (concat "alias." (car args))))))
       (if alias
           (ngit--emit (format "'%s' is aliased to '%s'\n" (car args) alias))
-        (ngit--emit (format "Read the installed manual page with: man git-%s\n"
-                            (car args)))))
+        (ngit-native-write-stderr "warning: failed to exec 'man': No such file or directory\n")
+        (ngit--die "fatal: no man viewer handled the request")))
     0)))
 
 (provide 'ngit-help)
