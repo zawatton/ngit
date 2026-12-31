@@ -300,9 +300,7 @@ GIT_EXEC_PATH="$out/exec" check 'hook sees environment exec path in PATH' -C "$o
 PATH="$out/path:$PATH" check 'shell alias invokes helper under exec-path override' --exec-path="$out/exec" ngit-alias-exec
 PATH="$out/path:$PATH" check 'shell alias sees explicit exec-path first' --exec-path="$out/exec" ngit-path-order
 
-# Git's category selectors other than main are compared exactly. Main is
-# intentionally project-specific for ngit, whose command set differs from the
-# installed Git build; the dedicated assertion checks stable ngit commands.
+# Git's category selectors are compared exactly against the installed Git.
 check 'list aliases from isolated global config' --list-cmds=alias
 check 'list config commands' --list-cmds=config
 check 'list config with plus and minus tokens' -c completion.commands='ngit-config-one +ngit-config-two -ngit-config-one' --list-cmds=config
@@ -327,15 +325,13 @@ check 'list leading empty category' --list-cmds=,alias
 check 'list interior empty category' --list-cmds=alias,,config
 
 check_main_project() {
-  sed -n '/^(defconst ngit--commands$/,/^(defun /p' "$root/lisp/ngit-cli.el" |
-    awk 'match($0, /"[^"]+"/) { print substr($0, RSTART + 1, RLENGTH - 2) }' |
-    LC_ALL=C sort >"$out/main-expected"
+  git --list-cmds=main >"$out/main-expected"
   "$ngit" --list-cmds=main >"$out/no" 2>"$out/ne"; nr=$?
   if [ "$nr" -eq 0 ] && [ ! -s "$out/ne" ] && [ -s "$out/main-expected" ] &&
      cmp -s "$out/main-expected" "$out/no"; then
     pass=$((pass + 1))
   else
-    fail=$((fail + 1)); echo 'FAIL project main command listing: output differs from the ngit dispatch table'
+    fail=$((fail + 1)); echo 'FAIL main command listing: output differs from Git'
     cat "$out/no" "$out/ne"
   fi
 }
