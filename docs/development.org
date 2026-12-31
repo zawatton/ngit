@@ -358,6 +358,26 @@ networking disabled and image pulls disabled.
 - =lisp/ngit-range-diff.el= — cold-loaded for =range-diff=; resolves two-dot,
   three-dot and three-revision forms, compares patch series, and supplies the
   range-diff and interdiff sections used by =format-patch=.
+- =lisp/ngit-difftool.el= is loaded for =difftool=. The ordinary and
+  =--no-index= diff queues supply its file pairs. Configured commands
+  receive tool variables as shell assignments whose values come from
+  argument slots. Directory comparison copies back edits to worktree files
+  and retains both versions if the worktree and the temporary copy changed.
+- =lisp/ngit-mergetool.el= reads the unmerged index stages and materializes
+  the tool files on demand. It uses the existing checkout and staging
+  functions when a conflict is resolved and consults rerere when selecting
+  unresolved paths for an invocation without paths. Both tool commands load
+  =lisp/ngit-tool.el= for configured command discovery and prompt input.
+- =lisp/ngit-filter-branch.el= is loaded for history filtering. It keeps
+  the filter shell alive across commits so setup functions and variables
+  can be reused. Tree and index filters use a temporary worktree and
+  index. The command writes objects and refs through ngit's own plumbing.
+- =lisp/ngit-subtree.el= integrates trees with the existing read-tree,
+  merge and transport commands. Its split walk tracks rewritten parents
+  and checks prior subtree markers in commit messages.
+- =lisp/ngit-instaweb.el= writes server configuration under =gitweb/= in
+  the repository's Git directory. It starts the selected server and
+  uses Gitweb assets supplied by a local installation.
 - =lisp/ngit-line-range.el= — reads the ranges of =-L= for log, show and blame.
 - =lisp/ngit-blame.el=, =lisp/ngit-grep.el=, =lisp/ngit-describe.el= (with
   name-rev, shortlog and rev-list), =lisp/ngit-lines.el= (line scans).
@@ -386,6 +406,10 @@ networking disabled and image pulls disabled.
 - =lisp/ngit-patch.el= (format-patch, apply, am), =lisp/ngit-clean.el=,
   =lisp/ngit-worktree-cmd.el=, =lisp/ngit-config-cmd.el= (config writes)
   and =lisp/ngit-bisect.el=.
+
+Run =test/tools-random.py NGIT --seeds 1000-1199= with Git and its =subtree=
+command in =PATH=. Use =--hand mergetool= for the manual comparisons and
+=--keep= to retain a failing repository.
 
 ** NeLisp performance notes
 

@@ -1141,6 +1141,11 @@ Each object is also verified against its SHA-1 before it is printed."
     ("diff-index" . ngit-cmd-diff-plumbing)
     ("diff-files" . ngit-cmd-diff-plumbing)
     ("diff" . ngit-cmd-diff)
+    ("difftool" . ngit-cmd-difftool)
+    ("filter-branch" . ngit-cmd-filter-branch)
+    ("subtree" . ngit-cmd-subtree)
+    ("instaweb" . ngit-cmd-instaweb)
+    ("mergetool" . ngit-cmd-mergetool)
     ("merge-file" . ngit-cmd-merge-file)
     ("rerere" . ngit-cmd-rerere)
     ("merge-base" . ngit-cmd-merge-base)
@@ -1403,6 +1408,11 @@ before status prints anything."
 (declare-function ngit-worktree-repair--discovery-error "ngit-worktree-repair" ())
 
 (autoload 'ngit-cmd-diff-plumbing "ngit-diff-plumbing")
+(autoload 'ngit-cmd-difftool "ngit-difftool")
+(autoload 'ngit-cmd-filter-branch "ngit-filter-branch")
+(autoload 'ngit-cmd-subtree "ngit-subtree")
+(autoload 'ngit-cmd-instaweb "ngit-instaweb")
+(autoload 'ngit-cmd-mergetool "ngit-mergetool")
 
 (defun ngit-cli--dispatch-command (args)
   "Dispatch command line ARGS after global configuration processing."
@@ -1475,7 +1485,7 @@ before status prints anything."
                               nil
                             (if (member (car cmd)
                                         '("credential" "credential-cache" "credential-store" "ls-remote" "merge-file" "grep" "shortlog"
-                                          "index-pack" "verify-pack" "config" "diff"
+                                          "index-pack" "verify-pack" "config" "diff" "difftool" "mergetool"
                                           "archive" "check-ref-format" "var"
                                           "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "daemon" "mailsplit" "mailinfo" "patch-id" "get-tar-commit-id"
                                           "diagnose" "bugreport"))

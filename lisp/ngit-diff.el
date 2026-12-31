@@ -471,6 +471,10 @@ config changes."
   "Whether text conversions apply.")
 (defvar ngit-diff--queue-total 0
   "File pairs in the queue being shown (GIT_DIFF_PATH_TOTAL).")
+(defvar ngit-diff--difftool nil
+  "Difftool invocation parameters, bound only while `difftool' dispatches diff.")
+(declare-function ngit-difftool--run-changes "ngit-difftool"
+                  (repo changes trust prompt tool dir-diff symlinks extcmd))
 (defvar ngit-diff--helpers-memo nil
   "(ENTRIES . FOUND) of `ngit-diff--helpers-p'.")
 
@@ -1481,7 +1485,7 @@ a path outside the work tree, two paths are compared
 \(`ngit-cmd-diff-no-index')."
   (let* ((ngit-diff-format--line-prefix nil)
          (ngit-diff--ws-error-highlight nil)
-         (options (let ((end (seq-position args t (lambda (a _) (ngit--option-stop-p a)))))
+         (options (let ((end (cl-position-if #'ngit--option-stop-p args)))
                     (if end (seq-take args end) args)))
          (has-output (seq-some (lambda (arg)
                                  (or (equal arg "--output")
@@ -1820,6 +1824,8 @@ a path outside the work tree, two paths are compared
                   ((or (string= a "--cc")
                        (ngit-cli-options--known-option-p "diff" a))
                    (ngit--die "unsupported diff option %s" a))
+                  (ngit-diff--difftool
+                   (setq invalid-zero-option a))
                   ((ngit-diff--cached-argument-p ngit-diff--original-arguments)
                    (ngit--option-error "diff" a nil))
                   (t (ngit--option-error "diff" a "error: invalid option: %s" a)))))
@@ -2111,6 +2117,16 @@ a path outside the work tree, two paths are compared
                        nil)
                    t)) changes)))
       (setq ngit-diff--queue-total (length changes))
+      (when (and ngit-diff--difftool (not quiet) ngit-diff--ext-diff
+                 (or (nth 3 ngit-diff--difftool) (eq out 'patch))
+                 (not ngit-diff--check))
+        (when (and refresh (ngit-config-bool repo "diff.autorefreshindex" t))
+          (ngit-status--write-refresh repo refresh))
+        (when (and (nth 3 ngit-diff--difftool) exit-code changes)
+          (ngit--die-with 1 ""))
+        (let ((status (or (apply #'ngit-difftool--run-changes repo changes ngit-diff--difftool) 0)))
+          (throw 'ngit-difftool-stop
+                 (if (and (= status 0) exit-code changes) 1 status))))
       (ngit-diff--helpers-p repo)
       (let ((separator nil))
         ;; diff_flush_raw precedes numstat/stat/summary and patch output.

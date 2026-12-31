@@ -13,6 +13,7 @@
 (defvar ngit-diff--submodule-format)
 (defvar ngit-submodule-ignore-argument)
 
+(defvar ngit-diff--difftool nil)
 (defvar ngit-diff--check)
 (defvar ngit-diff--check-lines)
 (defvar ngit-diff--check-failed)
@@ -133,6 +134,9 @@ run_diff_files, run_diff_index, and builtin_diff_tree entry points."
 
 (defun ngit-diff-format--capture-output (repo args kind output)
   "Capture the output of a diff invocation, optionally prefixing or writing it."
+  (when (and output ngit-diff--difftool)
+    (require 'ngit-history-output)
+    (ngit-history-output-write-file output ""))
   (let* ((captured
           (let ((ngit--out nil) (status nil))
             (setq status
@@ -301,6 +305,8 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
        (unless value
          (unless args (ngit--option-missing command arg))
          (setq value (pop args)))
+       (when (multibyte-string-p value)
+         (setq value (encode-coding-string value 'utf-8)))
        (if (equal key "--rotate-to")
            (setq ngit-diff--rotate-to value ngit-diff--skip-to nil)
          (setq ngit-diff--skip-to value ngit-diff--rotate-to nil))))
@@ -499,7 +505,8 @@ BLOBS holds the contents for a no-index diff."
     (setq changes (ngit-diff--pickaxe-filter
                    repo changes ngit-diff--pickaxe ngit-diff--pickaxe-regex
                    ngit-diff--pickaxe-all)))
-  (when (or ngit-diff--rotate-to ngit-diff--skip-to)
+  (when (and (or changes (not ngit-diff--difftool))
+             (or ngit-diff--rotate-to ngit-diff--skip-to))
     (let ((target (or ngit-diff--rotate-to ngit-diff--skip-to)))
       (let ((found (seq-some (lambda (c)
                                (or (equal (aref c 0) target)

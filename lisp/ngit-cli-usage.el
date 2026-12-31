@@ -2488,6 +2488,30 @@
      "                show all files diff when -S is used and hit is found.\n"
      "  -a  --text    treat all files as text.\n"
      "\n")
+    ("difftool"
+     "usage: git difftool [<options>] [<commit> [<commit>]] [--] [<path>...]\n\n"
+     "    -g, --[no-]gui        use `diff.guitool` instead of `diff.tool`\n"
+     "    -d, --[no-]dir-diff   perform a full-directory diff\n"
+     "    -y, --no-prompt       do not prompt before launching a diff tool\n"
+     "    --[no-]symlinks       use symlinks in dir-diff mode\n"
+     "    -t, --[no-]tool <tool>\n"
+     "                          use the specified diff tool\n"
+     "    --[no-]tool-help      print a list of diff tools that may be used with `--tool`\n"
+     "    --[no-]trust-exit-code\n"
+     "                          make 'git-difftool' exit when an invoked diff tool returns a non-zero exit code\n"
+     "    -x, --[no-]extcmd <command>\n"
+     "                          specify a custom command for viewing diffs\n"
+     "    --no-index            passed to `diff`\n"
+     "    --index               opposite of --no-index\n"
+     "\n")
+    ("mergetool"
+     "usage: git mergetool [--tool=<tool>] [-y|--no-prompt|--prompt] [-g|--gui|--no-gui] [-O<orderfile>] [<file>...]\n\n"
+     "    -t, --tool <tool>     use the specified merge resolution program\n"
+     "    -y, --no-prompt       do not prompt before launching a merge tool\n"
+     "    -g, --gui             use merge.guitool instead of merge.tool\n"
+     "    --tool-help           print a list of available merge tools\n"
+     "    -O <orderfile>        control the order in which files are processed\n"
+     "\n")
     ("diff --no-index"
      "usage: git diff --no-index [<options>] <path> <path>\n"
      "\n"
@@ -3640,6 +3664,8 @@
     ("show-branch" . stdout)
     ("clean" . stdout)
     ("diff" . stderr)
+    ("difftool" . stdout)
+    ("mergetool" . stdout)
     ("diff --no-index" . stdout)
     ("log" . stdout)
     ("show" . stdout)
