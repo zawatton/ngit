@@ -426,6 +426,12 @@ exit status and a small reproducer. Remove credentials and private data.
 :CUSTOM_ID: compatibility-limits
 :END:
 
+For =--system= configuration, ngit resolves the default =etc/gitconfig= from
+its own installation prefix (one directory above its native runtime directory).
+If that runtime directory is unavailable, it uses =/etc/gitconfig=. Set
+=GIT_CONFIG_SYSTEM= to choose another file. As a result, =--system= diagnostics
+can name ngit's installation tree when ngit and Git use different prefixes.
+
 OpenPGP, X.509 and SSH commit and tag signatures, signature verification,
 signed pushes and receiver-side =GIT_PUSH_CERT*= hook variables work over
 local and smart HTTP transports. Local receive-pack sessions require the
