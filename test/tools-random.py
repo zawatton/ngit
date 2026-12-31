@@ -701,6 +701,75 @@ INSTAWEB_BACKENDS_HAND = (
 )
 
 
+def hand_instaweb_python(git, ngit):
+    import http.client
+
+    root = os.path.abspath("instaweb-python")
+    os.mkdir(root)
+    home = os.path.join(root, "home")
+    tools = os.path.join(root, "bin")
+    repo = os.path.join(root, "repo")
+    template = os.path.join(root, "template")
+    os.mkdir(home)
+    os.mkdir(tools)
+    os.mkdir(template)
+    os.symlink(sys.executable, os.path.join(tools, "python"))
+    env = dict(os.environ, HOME=home, GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file",
+               PATH=tools + os.pathsep + os.environ["PATH"])
+    subprocess.run([git, "init", "-q"], cwd=template, env=env, check=True)
+    paths = ("/", "/?p=missing", "/gitweb.cgi?p=missing",
+             "/cgi-bin/gitweb.cgi", "/missing", "/static/")
+
+    def launch(executable):
+        shutil.copytree(template, repo)
+        with socket.socket() as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+        command = [executable, "instaweb", "--httpd=python", "--local", f"--port={port}"]
+        with open(os.path.join(root, "server.log"), "w+b") as log:
+            def action(flag):
+                return subprocess.run(command + [flag], cwd=repo, env=env,
+                                      stdout=log, stderr=log, timeout=15).returncode
+
+            def request(path):
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                try:
+                    connection.request("GET", path)
+                    response = connection.getresponse()
+                    response.read()
+                    return response.status, response.getheader("Location")
+                finally:
+                    connection.close()
+
+            started = action("--start")
+            try:
+                deadline = time.monotonic() + 5
+                while True:
+                    try:
+                        first = request(paths[0])
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            log.seek(0)
+                            raise RuntimeError(log.read().decode(errors="replace"))
+                        time.sleep(0.05)
+                responses = [first, *(request(path) for path in paths[1:])]
+            finally:
+                stopped = action("--stop")
+                shutil.rmtree(repo)
+            return started, responses, stopped
+
+    expected = launch(git)
+    actual = launch(ngit)
+    differences = sum(a != b for a, b in zip(expected[1], actual[1]))
+    differences += int(expected[0] != actual[0]) + int(expected[2] != actual[2])
+    if differences:
+        print(f"instaweb Python, GET {paths!r}\n  git {expected!r}\n  ngit {actual!r}")
+    print(f"{len(paths) + 2} instaweb Python comparisons, {differences} differences")
+    return int(bool(differences))
+
+
 def hand_instaweb(git, ngit, keep, cases=INSTAWEB_HAND, seed=0):
     import shlex
 
@@ -1003,7 +1072,7 @@ def worker(argv):
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--hand", nargs="?", const="difftool", choices=("difftool", "mergetool", "merge-builtins", "merge-modes", "filter-branch", "subtree", "subtree-signing", "instaweb", "instaweb-backends", "repository"))
+    parser.add_argument("--hand", nargs="?", const="difftool", choices=("difftool", "mergetool", "merge-builtins", "merge-modes", "filter-branch", "subtree", "subtree-signing", "instaweb", "instaweb-backends", "instaweb-python", "repository"))
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args(argv)
     ngit = os.path.abspath(args.ngit)
@@ -1025,6 +1094,8 @@ def worker(argv):
         return hand_subtree_signing(git, ngit, args.keep)
     if args.hand == "instaweb":
         return hand_instaweb(git, ngit, args.keep)
+    if args.hand == "instaweb-python":
+        return hand_instaweb_python(git, ngit)
     if args.hand == "instaweb-backends":
         return hand_instaweb(git, ngit, args.keep, INSTAWEB_BACKENDS_HAND)
     if args.hand == "repository":
