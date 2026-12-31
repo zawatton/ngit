@@ -109,5 +109,18 @@ if [ "$gs" -ne "$ns" ] || ! cmp -s "$root/git.out" "$root/ngit.out" || ! cmp -s 
   exit 1
 fi
 unset GIT_EDITOR
+printf '[demo]\nvalue = first\nvalue = second\n' >"$root/stdin.conf"
+set +e
+cd "$root/repo" || exit 1
+git config --file - --list <"$root/stdin.conf" >"$root/git.out" 2>"$root/git.err"; gs=$?
+cd "$root/ngit-repo" || exit 1
+"$ngit" config --file - --list <"$root/stdin.conf" >"$root/ngit.out" 2>"$root/ngit.err"; ns=$?
+set -e
+if [ "$gs" -ne "$ns" ] || ! cmp -s "$root/git.out" "$root/ngit.out" || ! cmp -s "$root/git.err" "$root/ngit.err"; then
+  printf 'FAIL config --file - (git=%s ngit=%s)\n' "$gs" "$ns" >&2
+  diff -u "$root/git.out" "$root/ngit.out" >&2 || :
+  diff -u "$root/git.err" "$root/ngit.err" >&2 || :
+  exit 1
+fi
 cmp "$root/repo/.git/config" "$root/ngit-repo/.git/config"
-printf 'PASS config value patterns, writes, section edits, editor, typed values, regexp, URL/color, scope, names, and NUL output: 90 cases\n'
+printf 'PASS config value patterns, writes, section edits, editor, stdin files, typed values, regexp, URL/color, scope, names, and NUL output: 91 cases\n'
