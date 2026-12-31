@@ -760,13 +760,20 @@ was set, including an unset miss and a single-value write over duplicates."
       ('get-color
        (unless (memq (length rest) '(1 2))
          (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
-       (let* ((entries (ngit-config-cmd--entries repo file includes explicit-file))
+       (let* ((ngit--config-all-origin-lines t)
+              (ngit--config-origins (make-hash-table :test 'eq))
+              (entries (ngit-config-cmd--entries repo file includes explicit-file))
+              (entry (let ((key (ngit--config-normalize (car rest))) match)
+                       (dolist (item entries)
+                         (when (string= (car item) key) (setq match item)))
+                       match))
               (found (ngit-config-cmd--get entries (car rest)))
               (value (if (car found) (cdr found) (cadr rest))))
          (when (and value (not (eq value t)) (not (string= value ""))
                     (not (string= (string-trim value) "normal")))
-           (require 'ngit-log)
-           (ngit--emit (ngit--format-color value)))
+           (ngit--emit
+            (ngit-config-cmd--typed-value
+             value (car rest) "color" entry (gethash entry ngit--config-origins))))
          0))
       ('get-colorbool
        (unless (memq (length rest) '(1 2))
