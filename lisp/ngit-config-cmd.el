@@ -613,8 +613,9 @@ was set, including an unset miss and a single-value write over duplicates."
                  (cond
                   (name-only (ngit--emit (car entry) (if null-output "\0" "\n")))
                   (null-output
-                   (ngit--emit (car entry) "\n"
-                               (if (eq (cdr entry) t) "true" (cdr entry)) "\0"))
+                   (if (eq (cdr entry) t)
+                       (ngit--emit (car entry) "\0")
+                     (ngit--emit (car entry) "\n" (cdr entry) "\0")))
                   (t (ngit--emit (car entry)
                                  (if (eq (cdr entry) t) "\n"
                                    (concat "=" (cdr entry) "\n"))))))))
