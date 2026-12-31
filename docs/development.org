@@ -366,7 +366,8 @@ networking disabled and image pulls disabled.
 - =lisp/ngit-mergetool.el= reads the unmerged index stages and materializes
   the tool files on demand. It uses the existing checkout and staging
   functions when a conflict is resolved and consults rerere when selecting
-  unresolved paths for an invocation without paths.
+  unresolved paths for an invocation without paths. Both tool commands load
+  =lisp/ngit-tool.el= for configured command discovery and prompt input.
 - =lisp/ngit-filter-branch.el= is loaded for history filtering. It keeps
   the filter shell alive across commits so setup functions and variables
   can be reused. Tree and index filters use a temporary worktree and

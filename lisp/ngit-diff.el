@@ -2117,7 +2117,6 @@ a path outside the work tree, two paths are compared
                        nil)
                    t)) changes)))
       (setq ngit-diff--queue-total (length changes))
-      (ngit-diff--helpers-p repo)
       (when (and ngit-diff--difftool (not quiet) ngit-diff--ext-diff
                  (or (nth 3 ngit-diff--difftool) (eq out 'patch))
                  (not ngit-diff--check))
@@ -2128,6 +2127,7 @@ a path outside the work tree, two paths are compared
         (let ((status (or (apply #'ngit-difftool--run-changes repo changes ngit-diff--difftool) 0)))
           (throw 'ngit-difftool-stop
                  (if (and (= status 0) exit-code changes) 1 status))))
+      (ngit-diff--helpers-p repo)
       (let ((separator nil))
         ;; diff_flush_raw precedes numstat/stat/summary and patch output.
         (when (and (not quiet) (not ngit-diff--check) (memq 'raw formats))

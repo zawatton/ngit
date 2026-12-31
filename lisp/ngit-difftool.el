@@ -6,6 +6,8 @@
 
 ;;; Code:
 
+(require 'ngit-tool)
+
 (defvar ngit-diff-helper--direct-trust nil)
 (defvar ngit-diff-helper--difftool-p nil)
 (defvar ngit-diff-helper--counter 0)
@@ -67,33 +69,10 @@
     ("winmerge" . ("WinMergeU.exe" "%TOOL% -u -e \"$LOCAL\" \"$REMOTE\""))
     ("xxdiff" . ("xxdiff" "%TOOL% -R 'Accel.Search: \"Ctrl+F\"' -R 'Accel.SearchForward: \"Ctrl+G\"' \"$LOCAL\" \"$REMOTE\""))))
 
-(defun ngit-difftool--builtin-command (repo name)
-  "Return the built-in diff command for NAME in REPO, honoring its .path."
-  (let ((entry (assoc name ngit-difftool--builtin-commands)))
-    (when entry
-      (require 'ngit-diff-helper)
-      (let* ((program (or (ngit-config-get repo (concat "difftool." name ".path"))
-                          (cadr entry)))
-             (template (caddr entry)))
-        (replace-regexp-in-string "%TOOL%"
-                                  (ngit-transport--shell-quote program)
-                                  template t t)))))
-
-(defun ngit-difftool--executable-p (program)
-  "Whether PROGRAM names an executable or can be found in PATH."
-  (if (string-search "/" program)
-      (and (file-executable-p program) (not (file-directory-p program)))
-    (seq-some
-     (lambda (directory)
-       (let ((path (expand-file-name program
-                                     (if (equal directory "") "." directory))))
-         (and (file-executable-p path) (not (file-directory-p path)))))
-     (split-string (or (getenv "PATH") "") path-separator))))
-
 (defun ngit-difftool--available-p (name)
   "Whether the built-in program for NAME is present in PATH."
-  (ngit-difftool--executable-p (or (cadr (assoc name ngit-difftool--builtin-commands))
-                                   name)))
+  (ngit-tool--executable-p (or (cadr (assoc name ngit-difftool--builtin-commands))
+                               name)))
 
 (defun ngit-difftool--guess ()
   "Report the default tool search and return its selected tool name."
@@ -111,7 +90,7 @@
                                    ((string-search "vim" editor)
                                     '("vimdiff" "nvimdiff" "emerge"))
                                    (t '("emerge" "vimdiff" "nvimdiff")))))
-         (name (seq-find #'ngit-difftool--executable-p candidates)))
+         (name (seq-find #'ngit-tool--executable-p candidates)))
     (ngit-native-write-stderr
      (concat "\nThis message is displayed because 'diff.tool' is not configured.\n"
              "See 'git difftool --tool-help' or 'git help config' for more details.\n"
@@ -132,8 +111,11 @@
      (t
       (let ((program (or (ngit-config-get repo (concat "difftool." name ".path"))
                          (cadr entry))))
-        (if (ngit-difftool--executable-p program)
-            (ngit-difftool--builtin-command repo name)
+        (if (ngit-tool--executable-p program)
+            (progn
+              (require 'ngit-diff-helper)
+              (replace-regexp-in-string "%TOOL%" (ngit-transport--shell-quote program)
+                                        (caddr entry) t t))
           (ngit-native-write-stderr
            (format "The diff tool %s is not available as '%s'\n" name program))
           nil))))))
@@ -230,22 +212,11 @@
   (require 'ngit-diff-helper)
   (princ (format "\nViewing (%d/%d): '%s'\nLaunch '%s' [Y/n]? "
                  counter total path tool))
-  (let* ((owner (nl-ffi-memory-allocate 1))
-         (addr (nl-ffi-memory-address owner))
-         (first nil)
-         (done nil))
-    (unwind-protect
-        (while (not done)
-          (let* ((n (ngit-native-fd-read 0 addr 1))
-                 (byte (and (> n 0) (aref (ptr-read-bytes addr 1) 0))))
-            (cond
-             ((not byte) (setq done 'eof))
-             ((= byte ?\n) (setq done t))
-             ((not first) (setq first byte)))))
-      (nl-ffi-memory-release owner))
-    (cond ((and (eq done 'eof) (not first)) 'eof)
-          ((memq first '(?n ?N)) 'no)
-          (t 'yes))))
+  (pcase (ngit-tool--read-response)
+    ('eof 'eof)
+    ((or ?n ?N) 'no)
+    (_ 'yes)))
+
 
 (defun ngit-difftool--file-command (repo tool extcmd trust prompt counter total path)
   "Select and, if requested, prompt for a file tool on PATH."
@@ -315,11 +286,7 @@
       (if (ngit-difftool--available-p (car tool))
           (push tool available)
         (push tool missing)))
-    (dolist (entry (ngit-config-entries repo))
-      (when (string-match "\\`\\(?:diff\\|merge\\)tool\\.\\(.+\\.cmd\\)\\'" (car entry))
-        (push (concat (match-string 1 (car entry)) " "
-                      (if (stringp (cdr entry)) (cdr entry) ""))
-              custom)))
+    (setq custom (ngit-tool--configured-commands repo 'diff))
     (princ "'git difftool --tool=<tool>' may be set to one of the following:\n")
     (when available
       (dolist (tool (nreverse available))
@@ -327,7 +294,7 @@
       (princ "\n"))
     (when custom
       (princ "\tuser-defined:\n")
-      (dolist (tool (sort (delete-dups custom) #'string-lessp))
+      (dolist (tool custom)
         (princ (concat "\t\t" tool "\n")))
       (princ "\n"))
     (when missing

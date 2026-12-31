@@ -10,6 +10,7 @@
 (require 'ngit-index)
 (require 'ngit-diff)
 (require 'ngit-write)
+(require 'ngit-tool)
 
 (defconst ngit-mergetool--tools
   '(("araxis" "compare" "Use Araxis Merge (requires a graphical session)")
@@ -89,21 +90,17 @@
   (let ((available nil) (missing nil) (custom nil))
     (dolist (tool ngit-mergetool--tools)
       (if (and (not (member (car tool) '("codecompare" "tortoisemerge")))
-               (ngit-difftool--executable-p (cadr tool)))
+               (ngit-tool--executable-p (cadr tool)))
           (push tool available)
         (push tool missing)))
     (when available
       (dolist (tool (nreverse available))
         (princ (format "\t\t%-16s %s\n" (car tool) (nth 2 tool))))
       (princ "\n"))
-    (dolist (entry (ngit-config-entries repo))
-      (when (string-match "\\`mergetool\\.\\(.+\\.cmd\\)\\'" (car entry))
-        (push (concat (match-string 1 (car entry)) " "
-                      (if (stringp (cdr entry)) (cdr entry) ""))
-              custom)))
+    (setq custom (ngit-tool--configured-commands repo 'merge))
     (when custom
       (princ "\tuser-defined:\n")
-      (dolist (tool (sort (delete-dups custom) #'string-lessp))
+      (dolist (tool custom)
         (princ (concat "\t\t" tool "\n")))
       (princ "\n"))
     (when missing
@@ -114,35 +111,14 @@
   (princ "Some of the tools listed above only work in a windowed\nenvironment. If run in a terminal-only session, they will fail.\n")
   0)
 
-(defun ngit-mergetool--read-line ()
-  "Read one response line from standard input, or return nil at EOF."
-  (let* ((owner (nl-ffi-memory-allocate 1))
-         (address (nl-ffi-memory-address owner))
-         (bytes nil)
-         (done nil))
-    (unwind-protect
-        (while (not done)
-          (let ((count (ngit-native-fd-read 0 address 1)))
-            (cond
-             ((= count -4))
-             ((<= count 0) (setq done 'eof))
-             (t
-              (let ((byte (aref (ptr-read-bytes address 1) 0)))
-                (if (= byte ?\n) (setq done t)
-                  (push byte bytes)))))))
-      (nl-ffi-memory-release owner))
-    (unless (and (eq done 'eof) (null bytes))
-      (apply #'unibyte-string (nreverse bytes)))))
-
 (defun ngit-mergetool--ask (question choices)
   "Ask QUESTION until the first letter of a response is in CHOICES."
   (let ((answer nil))
     (while (not answer)
       (princ question)
-      (let ((line (ngit-mergetool--read-line)))
-        (cond ((not line) (setq answer 'abort))
-              ((and (> (length line) 0) (memq (downcase (aref line 0)) choices))
-               (setq answer (downcase (aref line 0)))))))
+      (let ((first (ngit-tool--read-response)))
+        (cond ((eq first 'eof) (setq answer 'abort))
+              ((memq (downcase first) choices) (setq answer (downcase first))))))
     answer))
 
 (defun ngit-mergetool--config-tool (repo gui)
@@ -171,7 +147,7 @@
                  (cond ((string-search "nvim" editor) '("nvimdiff" "vimdiff" "emerge"))
                        ((string-search "vim" editor) '("vimdiff" "nvimdiff" "emerge"))
                        (t '("emerge" "vimdiff" "nvimdiff")))))
-         (choice (seq-find #'ngit-difftool--executable-p tools)))
+         (choice (seq-find #'ngit-tool--executable-p tools)))
     (ngit-native-write-stderr
      (concat "\nThis message is displayed because 'merge.tool' is not configured.\n"
              "See 'git mergetool --tool-help' or 'git help config' for more details.\n"
@@ -206,7 +182,7 @@
       (cond
        ((and (stringp custom) (not (equal custom "")))
         (cons custom (ngit-config-bool repo (concat key "trustexitcode") nil)))
-       ((and entry (ngit-difftool--executable-p program))
+       ((and entry (ngit-tool--executable-p program))
         (require 'ngit-diff-helper)
         (let* ((quoted (ngit-transport--shell-quote program))
                (command (if (equal name "meld") (ngit-mergetool--meld repo quoted)
@@ -290,18 +266,33 @@
       (require 'ngit-add)
       (ngit-cmd-add repo (list "--" pathspec)))))
 
+(defun ngit-mergetool--stage-gitlink (repo name entry)
+  "Resolve NAME to the submodule commit in ENTRY."
+  (require 'ngit-update-index)
+  (let* ((root (file-name-as-directory (ngit-repo-toplevel repo)))
+         (default-directory root)
+         (ngit--invocation-directory root))
+    (ngit-update-index-command
+     repo (list "--add" "--cacheinfo" "160000" (ngit-hex (aref entry 1)) name))))
+
 (defun ngit-mergetool--resolve-choice (repo name local remote choice)
   "Use the stage selected by CHOICE for NAME in REPO."
   (pcase choice
-    (?m (ngit-mergetool--stage repo name) t)
+    (?m
+     (let ((entry (or local remote)))
+       (if (= (aref entry 2) #o160000) (ngit-mergetool--stage-gitlink repo name entry)
+         (ngit-mergetool--stage repo name)))
+     t)
     (?d (ngit-mergetool--stage repo name t) t)
     ((or ?l ?r)
      (let ((entry (if (= choice ?l) local remote)))
-       (if (not entry)
-           (ngit-mergetool--stage repo name t)
+       (cond
+        ((not entry) (ngit-mergetool--stage repo name t))
+        ((= (aref entry 2) #o160000) (ngit-mergetool--stage-gitlink repo name entry))
+        (t
          (require 'ngit-checkout)
          (ngit-checkout-entry repo entry)
-         (ngit-mergetool--stage repo name))
+         (ngit-mergetool--stage repo name)))
        t))
     (_ nil)))
 
@@ -367,7 +358,7 @@
         (merged (expand-file-name name (ngit-repo-toplevel repo))))
     (when prompt
       (princ (format "Hit return to start merge resolution tool (%s): " tool)))
-    (if (and prompt (not (ngit-mergetool--read-line)))
+    (if (and prompt (eq (ngit-tool--read-response) 'eof))
         'abort
       (let* ((before (and (file-exists-p merged)
                           (file-attribute-modification-time (file-attributes merged))))
@@ -457,7 +448,6 @@
   (when (equal (car args) "-h")
     (princ (concat ngit-mergetool--usage-text "\n"))
     (ngit--die-with 0 ""))
-  (require 'ngit-difftool)
   (let ((tool nil) (gui 'default) (prompt 'default) (paths nil) (order nil))
     (while args
       (let ((arg (pop args)))

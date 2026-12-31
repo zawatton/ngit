@@ -13,6 +13,7 @@
 (defvar ngit-diff--submodule-format)
 (defvar ngit-submodule-ignore-argument)
 
+(defvar ngit-diff--difftool nil)
 (defvar ngit-diff--check)
 (defvar ngit-diff--check-lines)
 (defvar ngit-diff--check-failed)
