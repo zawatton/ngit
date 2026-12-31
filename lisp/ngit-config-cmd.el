@@ -532,7 +532,9 @@ was set, including an unset miss and a single-value write over duplicates."
     (when (and (consp file) (eq (car file) 'blob) fixed-value
                (null set-value-pattern))
       (ngit--die "fatal: --fixed-value only applies with 'value-pattern'"))
-    (when (and (eq action 'replace-all) name-only (not system-selection))
+    (when (and (not system-selection)
+               (or (and (eq action 'replace-all) name-only)
+                   (and (eq action 'unset) fixed-value)))
       (ngit--config-startup repo)
       (dolist (entry (ngit--config-command-parameters repo))
         (ngit--config-validate-entry entry nil "config")))
@@ -584,14 +586,14 @@ was set, including an unset miss and a single-value write over duplicates."
                (= (length rest) 2)
                (not (string-match-p "^[A-Za-z0-9.-]+$" (cadr rest))))
       (ngit--die-with 255 "error: invalid section name: %s" (cadr rest)))
-    (when (and system-selection
-               (memq action '(set add unset unset-all replace-all rename-section remove-section edit)))
-      (ngit-config-cmd--preflight-lock file))
     (when (and value-type
                (not (equal value-type "expiry-date"))
                (memq action '(set add replace-all))
                (memq (length rest) '(2 3)))
       (ngit-config-cmd--typed-value (cadr rest) (car rest) value-type))
+    (when (and system-selection
+               (memq action '(set add unset unset-all replace-all rename-section remove-section edit)))
+      (ngit-config-cmd--preflight-lock file))
     (ngit--config-startup repo)
     (unless (or (and explicit-file (eq action 'get))
                 (eq action 'get-colorbool))
