@@ -712,7 +712,7 @@ was set, including an unset miss and a single-value write over duplicates."
               (ngit--die-with 129 "error: wrong number of arguments"))
             (ngit-config-cmd--require-section-key (car rest))
             (ngit-config-cmd--set-file
-             file (car rest) (if value-type
+             file (car rest) (if (and value-type (not (equal value-type "expiry-date")))
                                  (ngit-config-cmd--typed-value (cadr rest) (car rest) value-type)
                                (cadr rest)) t comment)
             0)
