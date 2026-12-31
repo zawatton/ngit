@@ -54,6 +54,10 @@ def one_seed(seed, ngit, base, keep, cases):
             args.append("--show-names")
         if action == "--get-regexp" and rng.random() < 0.2:
             args.append("--name-only")
+        if action in ("--get", "--get-all", "--get-regexp", "--list") and rng.random() < 0.2:
+            args.append("-z")
+        if action == "--list" and rng.random() < 0.15:
+            args.append("--name-only")
         if action in ("--get", "--get-all", "--get-regexp") and rng.random() < 0.5:
             args.append("--fixed-value")
         if action == "--get-urlmatch":

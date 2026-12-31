@@ -159,13 +159,16 @@ was set, including an unset miss and a single-value write over duplicates."
   "Read selected FILE or all sources, with the requested INCLUDES policy."
   (ngit--config-load repo includes file (and explicit-file file) required))
 
+(defvar ngit-config-cmd--nul-separator nil)
+
 (defun ngit-config-cmd--origin (entry origins)
   "Emit the origin of ENTRY when ORIGINS was requested."
   (when origins
     ;; Git's show_config_origin() always C-quotes origin paths, independent
     ;; of core.quotePath.
     (let ((ngit--quote-high-bytes t))
-      (ngit--emit (ngit-quote-path (gethash entry origins)) "\t"))))
+      (ngit--emit (ngit-quote-path (gethash entry origins))
+                  (if ngit-config-cmd--nul-separator "\0" "\t")))))
 
 (defun ngit-config-cmd--scope (entry origins repo explicit-file)
   "Emit ENTRY's Git config scope from ORIGINS and REPO."
@@ -191,7 +194,7 @@ was set, including an unset miss and a single-value write over duplicates."
                       ((and path (equal path local)) "local")
                       ((and path (equal path worktree)) "worktree")
                       (t "unknown"))))
-    (ngit--emit scope "\t")))
+    (ngit--emit scope (if ngit-config-cmd--nul-separator "\0" "\t"))))
 
 (defun ngit-config-cmd--get (entries key)
   (let ((key (ngit--config-normalize key)) (value nil) (seen nil))
@@ -225,7 +228,7 @@ was set, including an unset miss and a single-value write over duplicates."
   (let ((file (getenv "GIT_CONFIG")) (selection (and (getenv "GIT_CONFIG") t))
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
         (action nil) (rest nil) (show-origin nil) (show-scope nil)
-        (show-names nil) (name-only nil) (fixed-value nil))
+        (show-names nil) (name-only nil) (null-output nil) (fixed-value nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
     (when (member (car args) '("get" "list" "set" "add" "unset"))
@@ -237,7 +240,7 @@ was set, including an unset miss and a single-value write over duplicates."
       ;; a three-argument set, which ngit does not implement; long options
       ;; keep their old meaning here.)
       (unless rest
-        (setq args (ngit--short-options args "config" "l" "f" nil)))
+        (setq args (ngit--short-options args "config" "lz" "f" nil)))
       (let ((arg (pop args)))
         (cond ((and rest (not (string-prefix-p "--" arg))) (push arg rest))
               ((string= arg "--global")
@@ -259,6 +262,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--show-scope") (setq show-scope t))
               ((string= arg "--show-names") (setq show-names t))
               ((string= arg "--name-only") (setq name-only t))
+              ((member arg '("-z" "--null")) (setq null-output t))
               ((string= arg "--fixed-value") (setq fixed-value t))
               ((string= arg "--get-all") (setq action 'get all t))
               ((string= arg "--all") (setq all t))
@@ -278,6 +282,7 @@ was set, including an unset miss and a single-value write over duplicates."
               (t (push arg rest)))))
     (setq rest (nreverse rest))
     (when (eq includes 'default) (setq includes (or (not selection) (equal file "-"))))
+    (setq ngit-config-cmd--nul-separator null-output)
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
     (unless action
@@ -297,8 +302,14 @@ was set, including an unset miss and a single-value write over duplicates."
                    (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
                  (when show-origin
                    (ngit-config-cmd--origin entry ngit--config-origins))
-                 (ngit--emit (car entry)
-                             (if (eq (cdr entry) t) "\n" (concat "=" (cdr entry) "\n"))))))
+                 (cond
+                  (name-only (ngit--emit (car entry) (if null-output "\0" "\n")))
+                  (null-output
+                   (ngit--emit (car entry) "\n"
+                               (if (eq (cdr entry) t) "true" (cdr entry)) "\0"))
+                  (t (ngit--emit (car entry)
+                                 (if (eq (cdr entry) t) "\n"
+                                   (concat "=" (cdr entry) "\n"))))))))
          (ngit-config-cmd--entries repo file includes explicit-file t))
        0)
       ('get
@@ -332,17 +343,21 @@ was set, including an unset miss and a single-value write over duplicates."
                    (when show-origin
                      (ngit-config-cmd--origin entry ngit--config-origins))
                    (if show-names
-                       (ngit--emit (car entry) " "
-                                   (if (eq (cdr entry) t) "" (cdr entry)) "\n")
-                     (ngit--emit (if (eq (cdr entry) t) "" (cdr entry)) "\n"))))
+                       (ngit--emit (car entry) (if null-output "\n" " ")
+                                   (if (eq (cdr entry) t) "" (cdr entry))
+                                   (if null-output "\0" "\n"))
+                     (ngit--emit (if (eq (cdr entry) t) "" (cdr entry))
+                                 (if null-output "\0" "\n")))))
              (when show-scope
                (ngit-config-cmd--scope matched-entry ngit--config-origins repo explicit-file))
              (when show-origin
                (ngit-config-cmd--origin matched-entry ngit--config-origins))
              (if show-names
-                 (ngit--emit (car matched-entry) " "
-                             (if (eq (cdr matched-entry) t) "" (cdr matched-entry)) "\n")
-               (ngit--emit (if (eq (cdr matched-entry) t) "" (cdr matched-entry)) "\n")))
+                 (ngit--emit (car matched-entry) (if null-output "\n" " ")
+                             (if (eq (cdr matched-entry) t) "" (cdr matched-entry))
+                             (if null-output "\0" "\n"))
+               (ngit--emit (if (eq (cdr matched-entry) t) "" (cdr matched-entry))
+                           (if null-output "\0" "\n"))))
            0))))
       ('get-regexp
        (unless (memq (length rest) '(1 2))
@@ -377,9 +392,10 @@ was set, including an unset miss and a single-value write over duplicates."
                  (when show-origin
                    (ngit-config-cmd--origin entry ngit--config-origins))
                  (if name-only
-                     (ngit--emit (car entry) "\n")
+                 (ngit--emit (car entry) (if null-output "\0" "\n"))
                    (ngit--emit (car entry)
-                               (if (eq (cdr entry) t) "\n" (concat " " value "\n"))))))))
+                           (if null-output "\n" " ") value
+                           (if null-output "\0" "\n")))))))
          (if matched 0 1)))
       ('get-urlmatch
        (unless (= (length rest) 2)
