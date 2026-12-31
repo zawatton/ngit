@@ -20,15 +20,46 @@
 (declare-function ngit-config-get "ngit-config" (repo key))
 
 (defun ngit-help-overview ()
-  "Print how to call ngit and the names of its commands."
-  (require 'ngit-branch)
+  "Print Git\x27s common command overview."
   (ngit--emit
-   "usage: ngit [-v | --version] [-h | --help] [-C <path>] [-c <name>=<value>]\n"
-   "            [-p | --paginate | -P | --no-pager] [--git-dir=<path>]\n"
-   "            [--work-tree=<path>] <command> [<args>]\n\n"
-   "The commands are:\n\n")
-  (ngit--print-columns (sort (mapcar #'car ngit--commands) #'string<) '(nil t) 2 "   ")
-  (ngit--emit "\n'ngit <command> -h' lists the options of a command.\n")
+   "usage: git [-v | --version] [-h | --help] [-C <path>] [-c <name>=<value>]\n"
+   "           [--exec-path[=<path>]] [--html-path] [--man-path] [--info-path]\n"
+   "           [-p | --paginate | -P | --no-pager] [--no-replace-objects] [--no-lazy-fetch]\n"
+   "           [--no-optional-locks] [--no-advice] [--bare] [--git-dir=<path>]\n"
+   "           [--work-tree=<path>] [--namespace=<name>] [--config-env=<name>=<envvar>]\n"
+   "           <command> [<args>]\n\n"
+   "These are common Git commands used in various situations:\n\n"
+   "start a working area (see also: git help tutorial)\n"
+   "   clone     Clone a repository into a new directory\n"
+   "   init      Create an empty Git repository or reinitialize an existing one\n\n"
+   "work on the current change (see also: git help everyday)\n"
+   "   add       Add file contents to the index\n"
+   "   mv        Move or rename a file, a directory, or a symlink\n"
+   "   restore   Restore working tree files\n"
+   "   rm        Remove files from the working tree and from the index\n\n"
+   "examine the history and state (see also: git help revisions)\n"
+   "   bisect    Use binary search to find the commit that introduced a bug\n"
+   "   diff      Show changes between commits, commit and working tree, etc\n"
+   "   grep      Print lines matching a pattern\n"
+   "   log       Show commit logs\n"
+   "   show      Show various types of objects\n"
+   "   status    Show the working tree status\n\n"
+   "grow, mark and tweak your common history\n"
+   "   branch    List, create, or delete branches\n"
+   "   commit    Record changes to the repository\n"
+   "   merge     Join two or more development histories together\n"
+   "   rebase    Reapply commits on top of another base tip\n"
+   "   reset     Reset current HEAD to the specified state\n"
+   "   switch    Switch branches\n"
+   "   tag       Create, list, delete or verify a tag object signed with GPG\n\n"
+   "collaborate (see also: git help workflows)\n"
+   "   fetch     Download objects and refs from another repository\n"
+   "   pull      Fetch from and integrate with another repository or a local branch\n"
+   "   push      Update remote refs along with associated objects\n\n"
+   "\x27git help -a\x27 and \x27git help -g\x27 list available subcommands and some\n"
+   "concept guides. See \x27git help <command>\x27 or \x27git help <concept>\x27\n"
+   "to read about a specific subcommand or concept.\n"
+   "See \x27git help git\x27 for an overview of the system.\n")
   (ngit--flush))
 
 (defun ngit-cmd-help (repo args)
