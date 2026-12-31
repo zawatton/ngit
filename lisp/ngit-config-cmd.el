@@ -403,6 +403,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--get-colorbool") (setq action 'get-colorbool))
               ((member arg '("--list" "-l")) (setq action 'list))
               ((string= arg "--unset") (setq action 'unset))
+              ((string= arg "--unset-all") (setq action 'unset-all))
               ((string= arg "--add") (setq action 'add))
               ((string= arg "--replace-all") (setq action 'replace-all))
               ((ngit--option-stop-p arg) (setq rest (append (reverse args) rest) args nil))
@@ -662,7 +663,13 @@ was set, including an unset miss and a single-value write over duplicates."
                      (ngit-native-write-stderr
                       (format "warning: %s has multiple values\n" (ngit--config-normalize (car rest))))
                      5)
-                    (t (ngit-config-cmd--set-file file (car rest) nil) 0))))))))))
+                    (t (ngit-config-cmd--set-file file (car rest) nil) 0))))
+           ('unset-all
+            (unless (memq (length rest) '(1 2))
+              (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
+            (if (ngit-config-cmd--set-file file (car rest) nil nil nil
+                                           (cadr rest) fixed-value)
+                0 5))))))))
 
 (provide 'ngit-config-cmd)
 

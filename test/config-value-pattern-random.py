@@ -46,7 +46,7 @@ def one_seed(seed, ngit, base, keep, cases):
         args = ["config"]
         action = rng.choice(["--get", "--get-all", "--get-regexp", "get-url", "--get-urlmatch",
                              "--get-color", "--get-colorbool", "--list", "set-value",
-                             "replace-all", "add-comment"])
+                             "replace-all", "add-comment", "unset-all"])
         if action in ("--get", "--get-all", "--get-regexp", "--list") and rng.random() < 0.25:
             args.append("--show-scope")
             if rng.random() < 0.5:
@@ -74,6 +74,8 @@ def one_seed(seed, ngit, base, keep, cases):
         elif action == "add-comment":
             args += ["--comment", rng.choice(["random comment", "#tag"]), "--add", key,
                      rng.choice(["replacement", "new-value", "x"])]
+        elif action == "unset-all":
+            args += ["--unset-all", key, rng.choice(options)]
         elif action == "get-url":
             args += ["get", "--url", rng.choice(["https://example.com/a/b", "https://example.com/x",
                                                   "http://example.com/a"]), key]
