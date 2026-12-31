@@ -190,6 +190,8 @@
               (let ((byte (aref (ptr-read-bytes addr 1) 0)))
                 (cond ((memq byte '(?m ?M)) (setq choice 'modified))
                       ((memq byte '(?d ?D)) (setq choice 'deleted))
+                      ((memq byte '(?l ?L)) (setq choice 'local))
+                      ((memq byte '(?r ?R)) (setq choice 'remote))
                       ((memq byte '(?a ?A)) (setq choice 'abort)))))))
       (nl-ffi-memory-release owner))
     choice))
@@ -212,6 +214,31 @@
          (ngit-cmd-rm repo (list "--force" "--" local-name)))
         (_ (ngit-native-write-stderr (format "merge of %s failed\n" local-name))
            1)))))
+
+(defun ngit-mergetool--symbolic-conflict (repo path stages)
+  "Resolve a two-sided symbolic link conflict at PATH; return status or nil."
+  (let ((local (aref stages 2)) (remote (aref stages 3)))
+    (when (and local remote (= (aref local 2) #o120000)
+               (= (aref remote 2) #o120000))
+      (let* ((local-target (decode-coding-string
+                            (ngit--diff-blob repo (aref local 2) (aref local 1)) 'utf-8))
+             (remote-target (decode-coding-string
+                             (ngit--diff-blob repo (aref remote 2) (aref remote 1)) 'utf-8))
+             (name (decode-coding-string path 'utf-8))
+             (top (file-name-as-directory (expand-file-name (ngit-repo-toplevel repo))))
+             (destination (expand-file-name name top)))
+        (princ (format "\nSymbolic link merge conflict for '%s':\n  {local}: a symbolic link -> '%s'\n  {remote}: a symbolic link -> '%s'\nUse (l)ocal or (r)emote, or (a)bort? "
+                       name local-target remote-target))
+        (let ((choice (ngit-mergetool--read-conflict-choice)))
+         (pcase choice
+          ((or 'local 'remote)
+           (let ((target (if (eq choice 'local) local-target remote-target)))
+             (when (or (file-exists-p destination) (file-symlink-p destination))
+               (delete-file destination))
+             (make-symbolic-link target destination t)
+             (require 'ngit-add)
+             (ngit-cmd-add repo (list "--" name))))
+          (_ (ngit-native-write-stderr (format "merge of %s failed\n" name)) 1)))))))
 
 (defun ngit-mergetool--run-one (repo path stages command name keep-backup keep-temporaries)
   "Run COMMAND for PATH with conflict STAGES; return command status."
@@ -311,8 +338,10 @@
             (princ (format "%s\n" (decode-coding-string (car conflict) 'utf-8))))))
       (dolist (conflict conflicts)
         (when (or (null paths) (member (decode-coding-string (car conflict) 'utf-8) paths))
-          (let ((handled (ngit-mergetool--deleted-conflict
-                          repo (car conflict) (cdr conflict))))
+          (let ((handled (or (ngit-mergetool--symbolic-conflict
+                              repo (car conflict) (cdr conflict))
+                             (ngit-mergetool--deleted-conflict
+                              repo (car conflict) (cdr conflict)))))
             (when (and handled (numberp handled) (/= handled 0))
               (setq status handled))
             (unless handled

@@ -170,5 +170,48 @@ check_deleted_conflict() {
 }
 check_deleted_conflict remote m
 check_deleted_conflict local d
+check_symlink_conflict() {
+  answer=$1
+  seed="$PWD/symlink-$answer"
+  mkdir "$seed"
+  (cd "$seed" || exit 1
+   python3 /tmp/reap.py "$GIT" init -q -b main
+   python3 /tmp/reap.py "$GIT" config user.name Test
+   python3 /tmp/reap.py "$GIT" config user.email test@example.invalid
+   ln -s base f
+   python3 /tmp/reap.py "$GIT" add f
+   python3 /tmp/reap.py "$GIT" commit -qm base
+   python3 /tmp/reap.py "$GIT" checkout -qb side
+   rm f; ln -s side f
+   python3 /tmp/reap.py "$GIT" add f
+   python3 /tmp/reap.py "$GIT" commit -qm side
+   python3 /tmp/reap.py "$GIT" checkout -q main
+   rm f; ln -s main f
+   python3 /tmp/reap.py "$GIT" add f
+   python3 /tmp/reap.py "$GIT" commit -qm main
+   python3 /tmp/reap.py "$GIT" merge side >/dev/null 2>&1 || :)
+  for directory in ngit git; do
+    mkdir "$seed/$directory"
+    cp -R "$seed/.git" "$seed/$directory/.git"
+    cp -P "$seed/f" "$seed/$directory/f"
+    (cd "$seed/$directory" || exit 1
+     python3 /tmp/reap.py "$GIT" config merge.tool probe
+     python3 /tmp/reap.py "$GIT" config mergetool.probe.cmd true
+     python3 /tmp/reap.py "$GIT" config mergetool.probe.trustExitCode true)
+  done
+  (cd "$seed/ngit" && printf '%s\n' "$answer" | "$NGIT" mergetool -y --tool=probe >"$seed/ngit.out" 2>"$seed/ngit.err")
+  nstatus=$?
+  (cd "$seed/git" && printf '%s\n' "$answer" | "$GIT" mergetool -y --tool=probe >"$seed/git.out" 2>"$seed/git.err")
+  gstatus=$?
+  cmp "$seed/ngit.out" "$seed/git.out" || exit 1
+  cmp "$seed/ngit.err" "$seed/git.err" || exit 1
+  test "$nstatus" -eq "$gstatus" || exit 1
+  test "$(readlink "$seed/ngit/f")" = "$(readlink "$seed/git/f")" || exit 1
+  python3 /tmp/reap.py "$GIT" -C "$seed/ngit" ls-files -s >"$seed/ngit.index"
+  python3 /tmp/reap.py "$GIT" -C "$seed/git" ls-files -s >"$seed/git.index"
+  cmp "$seed/ngit.index" "$seed/git.index" || exit 1
+}
+check_symlink_conflict l
+check_symlink_conflict r
 printf 'mergetool basic: status=%s stdout=%s bytes stderr=%s bytes\n' \
   "$ngit_status" "$(wc -c <ngit.out)" "$(wc -c <ngit.err)"
