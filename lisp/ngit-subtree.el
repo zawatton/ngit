@@ -20,12 +20,15 @@
 (defun ngit-subtree--resolve (repo name)
   (ngit-peel repo (ngit-rev-parse repo name) 'commit))
 
-(defun ngit-subtree--tree (repo oid prefix)
-  (condition-case nil
-      (let ((tree (if prefix (ngit-rev-parse repo (concat oid ":" prefix))
-                    (ngit-peel repo oid 'tree t))))
-        (and tree (eq (car (ngit-read-object repo (ngit-unhex tree))) 'tree) tree))
-    (error nil)))
+(defun ngit-subtree--tree (repo oid prefix &optional require-tree)
+  (let* ((tree (condition-case nil
+                   (if prefix (ngit-rev-parse repo (concat oid ":" prefix))
+                     (ngit-peel repo oid 'tree t))
+                 (error nil)))
+         (type (and tree (car (ngit-read-object repo (ngit-unhex tree))))))
+    (cond ((eq type 'tree) tree)
+          ((and type require-tree)
+           (ngit--die-with 1 "fatal: tree entry is of type %s, expected tree or commit" type)))))
 
 (defun ngit-subtree--commit (repo tree parents message sign)
   (require 'ngit-commit-tree)
@@ -61,7 +64,7 @@
                      (ngit-subtree--commit
                       repo source-tree nil
                       (concat "Squashed '" prefix "/' content from commit "
-                              (substring target 0 7) "\n\n"
+                              (ngit-abbrev repo target) "\n\n"
                               (ngit-subtree--markers prefix nil target))
                       sign)
                    target)))
@@ -74,7 +77,8 @@
                   (concat (or message (format "Add '%s/' from commit '%s'" prefix target))
                           "\n\n" (ngit-subtree--markers prefix head target))))
            (new (ngit-subtree--commit repo joined (delq nil (list head import)) log sign)))
-      (when head (ngit--write-ref repo "ORIG_HEAD" head nil nil))
+      (when head
+        (ngit--write-ref repo "ORIG_HEAD" head (ngit-resolve-ref repo "ORIG_HEAD") nil))
       (ngit--write-ref repo (or (car (ngit-rev-parse--full-ref repo "HEAD")) "HEAD")
                        new head "subtree: add")
       (unless quiet (ngit-native-write-stderr (format "Added dir '%s'\n" prefix)))
@@ -111,8 +115,10 @@
       (require 'ngit-sign)
       (let ((process-environment (copy-sequence process-environment)))
         (when (string-match "\\`committer \\(.*\\) <\\([^>]*\\)> " committer)
-          (setenv "GIT_COMMITTER_NAME" (match-string 1 committer))
-          (setenv "GIT_COMMITTER_EMAIL" (match-string 2 committer)))
+          (let ((name (match-string 1 committer))
+                (email (match-string 2 committer)))
+            (setenv "GIT_COMMITTER_NAME" name)
+            (setenv "GIT_COMMITTER_EMAIL" email)))
         (setq data (ngit-sign--commit-data repo data (substring sign 2) 'commit-tree))))
     (ngit-hex (ngit-write-object repo "commit" data))))
 
@@ -190,7 +196,7 @@
              (original-parents (cdr parts))
              (mapped-parents (delq nil (mapcar (lambda (oid) (gethash oid mapped)) original-parents)))
              (parents (delete-dups (copy-sequence mapped-parents)))
-             (tree (unless prior (ngit-subtree--tree repo original prefix)))
+             (tree (unless prior (ngit-subtree--tree repo original prefix t)))
              (same (and tree (ngit-subtree--same-parent repo parents tree)))
              (new (or prior same
                       (and tree (ngit-subtree--split-copy repo original tree parents annotate sign)))))
@@ -229,15 +235,48 @@
           (ngit-native-write-stderr (format "Created branch '%s'\n" branch)))))
     (when rejoin
       (require 'ngit-merge)
-      (ngit-cmd-merge
-       repo (append (list "--no-ff" "--allow-unrelated-histories" (concat "-Xsubtree=" prefix) "-m"
-                          (or message
-                              (concat (format "Split '%s/' into commit '%s'\n\n" prefix last)
-                                      (ngit-subtree--markers prefix input last)))
-                          last)
-                    (and squash (list "--squash")) (and sign (list sign))
-                    (and quiet (list "-q")))))
+      (let* ((ngit--out nil)
+             (status
+              (ngit-cmd-merge
+               repo (append (list "--no-ff" "--allow-unrelated-histories" (concat "-Xsubtree=" prefix) "-m"
+                                  (or message
+                                      (concat (format "Split '%s/' into commit '%s'\n\n" prefix last)
+                                              (ngit-subtree--markers prefix input last)))
+                                  last)
+                            (and squash (list "--squash")) (and sign (list sign))
+                            (and quiet (list "-q"))))))
+        (ngit-native-write-stderr (apply #'concat (nreverse ngit--out)))
+        (when (and (integerp status) (/= status 0))
+          (ngit--die-with status ""))))
     last))
+
+(defun ngit-subtree--squash-log (repo tip boundary label)
+  (let ((ngit--commit-table (make-hash-table :test 'equal))
+        (seen (make-hash-table :test 'equal))
+        (pending nil)
+        (lines nil))
+    (ngit-subtree--mark-ancestry repo (list boundary) seen)
+    (setq pending (list (ngit-parse-commit-object repo (ngit-commit tip))))
+    (while pending
+      (let* ((commit (pop pending))
+             (oid (ngit--c-hex commit)))
+        (unless (gethash oid seen)
+          (puthash oid oid seen)
+          (push (format "%s%s %s\n" label (ngit-abbrev repo oid)
+                        (ngit--subject (ngit--c-message commit)))
+                lines)
+          (dolist (parent (ngit--c-parents commit))
+            (unless (gethash (ngit--c-hex parent) seen)
+              (setq pending (ngit--insert-by-date (ngit-parse-commit-object repo parent)
+                                                   pending)))))))
+    (apply #'concat (nreverse lines))))
+
+(defun ngit-subtree--squash-message (repo prefix old new)
+  (concat (format "Squashed '%s/' changes from %s..%s\n\n"
+                  prefix (ngit-abbrev repo old) (ngit-abbrev repo new))
+          (ngit-subtree--squash-log repo new old "")
+          (ngit-subtree--squash-log repo old new "REVERT: ")
+          "\n" (ngit-subtree--markers prefix nil new)))
 
 (defun ngit-subtree--merge (repo prefix revision squash message sign quiet)
   (require 'ngit-merge)
@@ -245,7 +284,8 @@
     (when squash
       (let* ((rows (split-string (ngit-subtree--capture #'ngit-cmd-rev-list repo '("HEAD")) "\n" t))
              (previous (seq-find (lambda (oid) (ngit-subtree--split-marker repo oid prefix)) rows))
-             (old (and previous (ngit-subtree--split-marker repo previous prefix))))
+             (record (and previous (ngit-subtree--record repo previous prefix)))
+             (old (cdr record)))
         (unless previous
           (ngit--die-with 1 "fatal: can't squash-merge: '%s' was never added." prefix))
         (if (equal old revision)
@@ -253,10 +293,8 @@
                    (setq target nil))
           (setq target
                 (ngit-subtree--commit
-                 repo (ngit-peel repo revision 'tree) (list previous)
-                 (concat "Squashed '" prefix "/' changes from " (substring old 0 7)
-                         ".." (substring revision 0 7) "\n\n"
-                         (ngit-subtree--markers prefix nil revision))
+                 repo (ngit-peel repo revision 'tree) (list (if (car record) old previous))
+                 (ngit-subtree--squash-message repo prefix old revision)
                  sign)))))
     (if target
         (ngit-cmd-merge repo (append (list "--no-ff" (concat "-Xsubtree=" prefix))
@@ -293,10 +331,33 @@
     (princ ngit-subtree--usage-text))
   (ngit--die-with 129 ""))
 
+(defconst ngit-subtree--options
+  '("--help" "--quiet" "--debug" "--prefix" "--no-prefix" "--annotate" "--no-annotate"
+    "--branch" "--ignore-joins" "--no-ignore-joins" "--onto" "--no-onto"
+    "--gpg-sign" "--no-gpg-sign" "--rejoin" "--no-rejoin" "--squash" "--no-squash" "--message"))
+
+(defun ngit-subtree--option (word key)
+  (let ((matches (and (> (length key) 2)
+                      (string-prefix-p "--" key)
+                      (seq-filter (lambda (name) (string-prefix-p key name))
+                                  ngit-subtree--options))))
+    (cond ((member key matches) key)
+          ((cdr matches)
+           (let ((last-name (car (last matches))))
+             (ngit-native-write-stderr
+              (format "error: ambiguous option: %s (could be %s or %s)\n"
+                      (substring word 2)
+                      (if (equal word "--no-") last-name (car (last matches 2)))
+                      last-name)))
+           (ngit-native-write-stderr ngit-subtree--usage-text)
+           (ngit--die-with 129 ""))
+          ((car matches))
+          (t key))))
+
 (defun ngit-cmd-subtree (repo args)
   "Run a subtree operation in REPO with ARGS."
   (unless (ngit-repo-toplevel repo)
-    (ngit--die "fatal: %s cannot be used without a working tree."
+    (ngit--die-with 1 "fatal: %s cannot be used without a working tree."
                (or (executable-find "git-subtree") "git-subtree")))
   (let ((prefix nil) (quiet nil) (debug nil) (squash nil) (annotate nil)
         (rejoin nil) (ignore-joins nil) (branch nil) (onto nil) (message nil)
@@ -304,7 +365,8 @@
     (while args
       (let* ((word (pop args))
              (equal-pos (and (string-prefix-p "--" word) (string-search "=" word)))
-             (key (if equal-pos (substring word 0 equal-pos) word))
+             (raw-key (if equal-pos (substring word 0 equal-pos) word))
+             (key (if done raw-key (ngit-subtree--option word raw-key)))
              (value (and equal-pos (substring word (1+ equal-pos)))))
         (when (and (not done)
                    (member key '("--annotate" "--no-annotate" "--no-ignore-joins"
@@ -336,6 +398,7 @@
          ((member key '("--message" "-m")) (setq message (or value (pop args))))
          ((equal key "--gpg-sign") (setq sign (if value (concat "-S" value) "-S")))
          ((equal key "--no-gpg-sign") (setq sign nil))
+         ((string-prefix-p "-S" key) (setq sign key))
          ((string-prefix-p "-" key) (ngit-subtree--usage key))
          (t (push word words)))))
     (when (and (ngit-repo-toplevel repo) (not (equal (ngit-paths-prefix repo) "")))
@@ -390,7 +453,6 @@
          (ngit-subtree--merge repo prefix (ngit-subtree--fetch repo (car words) (cadr words))
                               squash message sign quiet))
         ("split"
-         (when (> n 1) (ngit--die-with 1 "fatal: you must provide exactly one commit"))
          (ngit--emit (ngit-subtree--split repo prefix (or (car words) "HEAD")
                                           annotate branch onto ignore-joins rejoin
                                           squash message sign quiet debug) "\n")
