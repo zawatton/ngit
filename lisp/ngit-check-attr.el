@@ -74,6 +74,8 @@
                (if (= (length tree) ngit-hash-hex) (ngit-unhex tree) tree)))))
       (dolist (p paths)
         (when (and top
+                   (or (file-name-absolute-p p)
+                       (ngit-repo-invocation-inside-worktree-p repo))
                    (not (file-in-directory-p (expand-file-name p) top)))
           (ngit--die "fatal: '%s' is outside repository at '%s'" p (directory-file-name top)))
         (let* ((bp (encode-coding-string p 'utf-8))

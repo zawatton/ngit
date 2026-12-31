@@ -74,6 +74,9 @@ NO_SELECTOR = {
     'merge-one-file': 'one literal indexed filename',
     'fmt-merge-msg': 'one input file or stdin',
     'replay': 'revisions and refs, no paths',
+    'filter-branch': 'revision arguments; --subdirectory-filter names one directory',
+    'subtree': '--prefix names one directory, not a pathspec',
+    'instaweb': 'web server options, no paths',
     **dict.fromkeys(('merge-ours', 'merge-resolve', 'merge-recursive',
                      'merge-recursive-ours', 'merge-recursive-theirs', 'merge-octopus',
                      'merge-subtree'), 'strategy arguments name revisions, not paths'),
@@ -105,6 +108,8 @@ SOURCE_POLICY['literal_or_no_selector'] = NO_SELECTOR
 SOURCE_POLICY['unimplemented_path_form'] = {
     'commit': 'Git accepts attr through builtin/commit.c; ngit implements whole-index commits only',
     'submodule': 'paths use the shared matcher; attr magic is not compared here',
+    'difftool': 'arguments go to diff and its shared matcher; attr magic is not compared here',
+    'mergetool': 'arguments go to diff and its shared matcher; attr magic is not compared here',
 }
 cli = (ROOT / 'lisp/ngit-cli.el').read_text().split('(defconst ngit--commands', 1)[1].split('(defun ', 1)[0]
 IMPLEMENTED_COMMANDS = re.findall(r'\("([^"\n]+)" \.', cli)

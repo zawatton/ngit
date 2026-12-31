@@ -73,8 +73,11 @@
                (file (if (or (file-name-absolute-p file) (null repo)
                              (string= prefix "")) file
                        (concat (file-name-as-directory prefix) file)))
-               (full (expand-file-name file (or (and repo (ngit-repo-toplevel repo))
-                                                default-directory)))
+               (full (expand-file-name
+                      file (or (and repo (ngit-repo-toplevel repo)
+                                    (ngit-repo-invocation-inside-worktree-p repo)
+                                    (ngit-repo-toplevel repo))
+                               default-directory)))
                (data (condition-case err
                          (if (file-directory-p full)
                              (ngit--die "fatal: Unable to hash %s" file)

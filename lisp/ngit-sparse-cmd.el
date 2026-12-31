@@ -265,7 +265,7 @@ untracked file, with a warning."
 
 (defun ngit-sparse--check (repo cone args)
   "Die or warn about questionable ARGS, as git's sanity checks do."
-  (when cone
+  (when (and cone (not (string= (ngit-paths-prefix repo) "")))
     (let ((top (ngit-repo-toplevel repo)))
       (dolist (arg args)
         (when (and (string-prefix-p "/" arg)

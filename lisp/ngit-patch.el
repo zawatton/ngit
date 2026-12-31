@@ -1430,8 +1430,11 @@ APPLIED tells whether the patches were applied."
                      (path (if (and repo (not (file-name-absolute-p f))
                                    (not (string= prefix "")))
                                (concat (file-name-as-directory prefix) f) f))
-                     (full (expand-file-name path (or (and repo (ngit-repo-toplevel repo))
-                                                      default-directory))))
+                     (full (expand-file-name
+                            path (or (and repo (ngit-repo-toplevel repo)
+                                          (ngit-repo-invocation-inside-worktree-p repo)
+                                          (ngit-repo-toplevel repo))
+                                     default-directory))))
                 (when (file-directory-p full)
                   (ngit--die "error: failed to read patch: Is a directory"))
                 (condition-case nil (ngit--read-file full)

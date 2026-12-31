@@ -412,8 +412,8 @@ PATH names another file than the repository's configuration."
                 (setq copystr (concat copystr output)))
               (push output out))))
         (when copystr (push copystr out))
-        (when (> count 0)
-          (ngit--config-write repo (apply #'concat (nreverse out)) path))))
+        ;; Git takes the lock and rewrites the file even without a match.
+        (ngit--config-write repo (apply #'concat (nreverse out)) path)))
     count))
 
 ;;;; Errors and messages
