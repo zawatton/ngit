@@ -249,13 +249,16 @@
 
 (defun ngit-mergetool--order (repo conflicts file)
   "Reorder CONFLICTS by the diff order patterns in FILE."
-  (if (not file) conflicts
+  (if (or (not file) (not conflicts)) conflicts
     (require 'ngit-diff-plumbing)
-    (let* ((path (expand-file-name file (ngit-repo-toplevel repo)))
+    (let* ((prefix (ngit-paths-prefix repo))
+           (display (if (or (file-name-absolute-p file) (equal prefix ""))
+                        file (concat (file-name-as-directory prefix) file)))
+           (path (expand-file-name display (ngit-repo-toplevel repo)))
            (data (and (file-regular-p path) (ngit--read-file path))))
       (if (not data)
           (progn (ngit-native-write-stderr
-                  (format "fatal: failed to read orderfile '%s': No such file or directory\n" file))
+                  (format "fatal: failed to read orderfile '%s': No such file or directory\n" display))
                  nil)
         (let* ((patterns (seq-remove (lambda (line) (string-prefix-p "#" line))
                                      (split-string data "\n" t)))
