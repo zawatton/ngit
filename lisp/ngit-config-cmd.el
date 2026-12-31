@@ -512,6 +512,12 @@ was set, including an unset miss and a single-value write over duplicates."
                                         "unset" "unset-all" "replace-all" "rename-section"
                                         "remove-section")))) 'set)
                    (t (ngit--die-with 129 "error: no action specified")))))
+    (when (and fixed-value
+               (not set-value-pattern)
+               (not (and (memq action '(set add replace-all))
+                         (= (length rest) 3))))
+      (ngit--die-with 129
+        "error: --fixed-value only applies with 'value-pattern'"))
     (pcase action
       ('list
        (when rest (ngit--die-with 129 "error: wrong number of arguments"))
@@ -705,7 +711,13 @@ was set, including an unset miss and a single-value write over duplicates."
            (if enabled 0 1))))
       (_
        (let ((file (or file (ngit-config-cmd--local-file repo))))
-         (pcase action
+         (when (and fixed-value
+               (not set-value-pattern)
+               (not (and (memq action '(set add replace-all))
+                         (= (length rest) 3))))
+      (ngit--die-with 129
+        "error: --fixed-value only applies with 'value-pattern'"))
+    (pcase action
            ('set
             (unless (memq (length rest) '(2 3))
               (ngit--die-with 129 "error: wrong number of arguments"))
