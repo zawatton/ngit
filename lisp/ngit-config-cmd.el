@@ -584,7 +584,7 @@ was set, including an unset miss and a single-value write over duplicates."
       ('get
        (unless (memq (length rest) '(1 2))
          (ngit--die-with 129 "error: wrong number of arguments"))
-       (when (and fixed-value (null (cadr rest)))
+       (when (and fixed-value (null (or (cadr rest) set-value-pattern)))
          (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
        (let ((value-pattern (or (cadr rest) set-value-pattern)))
        (when all (let ((ngit--config-early t)) (ngit--config-load repo t)))
