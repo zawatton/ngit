@@ -53,7 +53,9 @@ def one_seed(seed, ngit, base, keep, cases):
         if action in ("--get", "--get-all") and rng.random() < 0.2:
             args.append("--show-names")
         if action in ("--get", "--get-all", "--get-regexp") and rng.random() < 0.2:
-            args.append(rng.choice(["--bool", "--type=bool", "--int", "--type=int"]))
+            args.append(rng.choice(["--bool", "--type=bool", "--int", "--type=int",
+                                    "--bool-or-int", "--type=bool-or-int",
+                                    "--bool-or-str", "--type=bool-or-str"]))
         if action == "--get-regexp" and rng.random() < 0.2:
             args.append("--name-only")
         if action in ("--get", "--get-all", "--get-regexp", "--list") and rng.random() < 0.2:

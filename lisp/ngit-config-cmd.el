@@ -216,15 +216,36 @@ was set, including an unset miss and a single-value write over duplicates."
   "Return VALUE converted to TYPE for KEY."
   (cond ((equal type "bool")
          (if (ngit--config-boolean-value value key) "true" "false"))
-        ((equal type "int")
+        ((equal type "bool-or-str")
+         (if (or (eq value t)
+                 (member (downcase (if (stringp value) value ""))
+                         '("" "true" "yes" "on" "false" "no" "off"))
+                 (null (cdr (ngit--config-parse-integer value))))
+             (if (ngit--config-boolean-value value key) "true" "false")
+           (if (eq value t) "" value)))
+        ((member type '("int" "bool-or-int"))
          (if entry
-             (number-to-string
-             (ngit--config-entry-int entry origin))
+             (let* ((raw (cdr entry))
+                    (parsed (if (eq raw t) (cons nil 'invalid)
+                              (ngit--config-parse-integer raw))))
+               (cond ((null (cdr parsed)) (number-to-string (car parsed)))
+                     ((and (equal type "bool-or-int")
+                           (or (eq raw t)
+                               (member (downcase (if (stringp raw) raw ""))
+                                       '("" "true" "yes" "on" "false" "no" "off"))))
+                      (if (ngit--config-boolean-value raw key) "true" "false"))
+                     (t (number-to-string
+                         (ngit--config-entry-int
+                          (cons (car entry) (if (eq raw t) "" raw)) origin)))))
            (let ((parsed (ngit--config-parse-integer value)))
-             (if (null (cdr parsed)) (number-to-string (car parsed))
+             (cond ((null (cdr parsed)) (number-to-string (car parsed)))
+                   ((and (equal type "bool-or-int")
+                         (member (downcase value) '("" "true" "yes" "on" "false" "no" "off")))
+                    (if (ngit--config-boolean-value value key) "true" "false"))
+                   (t
                (ngit--die "fatal: bad numeric config value '%s' for '%s': %s"
                           value key
-                          (if (eq (cdr parsed) 'range) "out of range" "invalid unit"))))))
+                          (if (eq (cdr parsed) 'range) "out of range" "invalid unit")))))))
         (t (if (eq value t) "" value))))
 
 (defun ngit-config-cmd--file-match-count (file key)
@@ -280,6 +301,8 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--name-only") (setq name-only t))
               ((string= arg "--bool") (setq value-type "bool"))
               ((string= arg "--int") (setq value-type "int"))
+              ((string= arg "--bool-or-int") (setq value-type "bool-or-int"))
+              ((string= arg "--bool-or-str") (setq value-type "bool-or-str"))
               ((string= arg "--type")
                (unless args (ngit--option-missing "config" arg))
                (setq value-type (pop args)))
@@ -313,7 +336,7 @@ was set, including an unset miss and a single-value write over duplicates."
     (setq ngit-config-cmd--nul-separator null-output)
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
-    (when (and value-type (not (member value-type '("bool" "int"))))
+    (when (and value-type (not (member value-type '("bool" "int" "bool-or-int" "bool-or-str"))))
       (ngit--die "fatal: unrecognized --type argument, %s" value-type))
     (when (and default-set (or (not (eq action 'get)) all))
       (ngit--die-with 129 "error: --default is only applicable to --get"))
