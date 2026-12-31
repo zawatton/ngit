@@ -149,7 +149,14 @@ The magic is only valid at REPO's work tree root, where Git runs them."
   (unless (string= (let ((default-directory (or ngit--invocation-directory default-directory)))
                      (ngit--pathspec-item repo "."))
                    "")
-    (ngit--die "fatal: 'prefix' magic is supposed to be used at worktree's root: '%s'" original))
+    ;; Git 2.47 hits BUG() here, so preserve its stderr and SIGABRT status.
+    (ngit-native-write-stderr
+     "BUG: pathspec.c:477: 'prefix' magic is supposed to be used at worktree's root\n")
+    (unless (ngit-windows-p)
+      (let ((pid (syscall-direct 39 0 0 0 0 0 0)))
+        (syscall-direct 157 4 0 0 0 0 0)
+        (syscall-direct 62 pid 6 0 0 0 0)))
+    (ngit--die-with 134 ""))
   (string-to-number value))
 
 (defun ngit-pathspec-magic-delimiter (text start delimiters)
