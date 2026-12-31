@@ -39,8 +39,6 @@
 (defun ngit-pack-server-repo (path &optional root exact check-path)
   "Open PATH within ROOT. With EXACT, use the supplied repository directory.
 Call CHECK-PATH with the lexical entry path when supplied."
-  (when (and (getenv "GIT_NAMESPACE") (not (equal (getenv "GIT_NAMESPACE") "")))
-    (error "fatal: pack services do not support GIT_NAMESPACE"))
   (let* ((process-environment (copy-sequence process-environment))
          (name (replace-regexp-in-string "/+\\'" "" path))
          (name (if (string-empty-p name) "/" name)))
@@ -86,8 +84,20 @@ Call CHECK-PATH with the lexical entry path when supplied."
 (defun ngit-upload--refs (repo)
   (let* ((raw (ngit-read-ref repo "HEAD"))
          (target (and raw (string-prefix-p "ref: " raw) (substring raw 5)))
-         (refs (cons (list "HEAD" (ngit-resolve-ref repo "HEAD") target)
-                     (ngit-list-refs repo)))
+         (namespace-head
+          (when (and ngit-ref-namespace (not (string= ngit-ref-namespace "")))
+            (let* ((name (concat "refs/namespaces/" ngit-ref-namespace "/HEAD"))
+                   (physical (let ((ngit-ref-namespace nil)) (ngit-read-ref repo name)))
+                   (physical-target
+                    (and physical (string-prefix-p "ref: " physical)
+                         (substring physical 5)))
+                   (oid (let ((ngit-ref-namespace nil))
+                          (if physical-target (ngit-resolve-ref repo physical-target)
+                            (and physical (ngit-hex-p physical ngit-hash-hex) physical)))))
+              (and oid (list "HEAD" oid physical-target)))))
+         (refs (append (list (list "HEAD" (ngit-resolve-ref repo "HEAD") target))
+                       (and namespace-head (list namespace-head))
+                       (ngit-list-refs repo)))
          rules)
     (dolist (entry (ngit-config-entries repo))
       (when (member (car entry) '("transfer.hiderefs" "uploadpack.hiderefs"))

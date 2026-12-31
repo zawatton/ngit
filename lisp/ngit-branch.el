@@ -224,15 +224,16 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                                (list (list head-old-value nil "HEAD")))))
          (packed-updates (list (list nil nil ref)))
          (packed (ngit--packed-ref repo ref))
+         (directory-ref (file-directory-p file))
          lock head-lock packed-lock packed-input input)
     (ngit-repo-make-directory repo (file-name-directory file))
-    (setq lock (or held-lock (ngit-repo-lock repo file)))
+    (setq lock (or held-lock (unless directory-ref (ngit-repo-lock repo file))))
     (unwind-protect
         (progn
           (when head-old-value
             (setq head-lock (ngit-repo-lock repo (ngit--ref-file repo "HEAD"))))
           (setq packed-lock (ngit-repo-lock repo (expand-file-name "packed-refs" common)))
-          (let* ((outer-locks (append (list lock)
+          (let* ((outer-locks (append (and lock (list lock))
                                       (and head-lock (list head-lock))))
                  (all-locks (append outer-locks (list packed-lock))))
             (when packed
@@ -245,7 +246,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                                           (and packed (list packed-lock)))))
           (ngit--rewrite-packed-refs repo (list ref) packed-lock)
           (ngit-ref-finish repo packed-input)
-          (when (file-exists-p file) (ngit-delete-file file))
+          (when (file-regular-p file) (ngit-delete-file file))
           (cond
            ((file-directory-p log)
             (ngit-native-write-stderr
@@ -253,13 +254,14 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
            ((file-exists-p log)
             (ngit-delete-file log)
             (ngit--remove-empty-dirs (file-name-directory log) (expand-file-name "logs/refs" common))))
-          (ngit-unlock lock)
+          (when lock (ngit-unlock lock))
           (when head-lock (ngit-unlock head-lock))
           (ngit-unlock packed-lock)
-          (ngit--remove-empty-dirs (file-name-directory file) (expand-file-name "refs" common))
+          (unless directory-ref
+            (ngit--remove-empty-dirs (file-name-directory file) (expand-file-name "refs" common)))
           (aset repo 4 nil)
           (ngit-ref-finish repo input))
-      (ngit-unlock lock)
+      (when lock (ngit-unlock lock))
       (when head-lock (ngit-unlock head-lock))
       (when packed-lock (ngit-unlock packed-lock)))))
 

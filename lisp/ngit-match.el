@@ -565,9 +565,21 @@ apply to them.  This also spares them reading the index.")
                   (append (aref parent 4) (list (aref own 3)))
                 (aref parent 4))))))
 
+(defun ngit--attr-source-tree-from-env (repo)
+  "Resolve GIT_ATTR_SOURCE to a tree, or fail as Git does."
+  (let ((source (getenv "GIT_ATTR_SOURCE")))
+    (when (and source (not (string= source "")))
+      (let* ((hex (condition-case nil (ngit-rev-parse repo source) (error nil)))
+             (tree (and hex (condition-case nil
+                                (ngit-rev-lookup-tree repo hex) (error nil)))))
+        (unless tree (ngit--die "fatal: bad --attr-source or GIT_ATTR_SOURCE"))
+        (if (= (length tree) ngit-hash-hex) (ngit-unhex tree) tree)))))
+
 (defun ngit-attr-stack (repo dir)
   "Return the attribute stack for DIR, cached per directory."
-  (let ((cache (or ngit--attr-worktree-overlay-cache
+  (let ((ngit--attr-source-tree
+         (or ngit--attr-source-tree (ngit--attr-source-tree-from-env repo)))
+        (cache (or ngit--attr-worktree-overlay-cache
                    (aref repo 7) (aset repo 7 (make-hash-table :test 'equal))))
         (key (cond (ngit--attr-index-only (cons 'index-only dir))
                    (ngit--attr-skip-index (cons 'skip-index dir))

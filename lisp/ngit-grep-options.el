@@ -320,7 +320,7 @@ enters it when its literal start agrees with PATH."
                      (or arg-value
                          (and (ngit--config-pager-tty-p 1)
                               (or (getenv "GIT_PAGER") (ngit-config-get repo "core.pager")
-                                  (getenv "PAGER") "less"))))))
+                                  (getenv "PAGER") (ngit-config-default-pager)))))))
         (cons (plist-put opts :pager pager) args)))
      ((equal name "--index") (cons (plist-put opts :no-index nil) args))
      (t nil))))

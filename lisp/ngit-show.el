@@ -59,7 +59,12 @@
          (aset ngit--log-show-state 0 t)
          (ngit--show-object repo (ngit-header parsed "object") name opts paths tag-format date-mode)))
       ('commit
-       (let ((ngit--log-source-label name))
+       (let* ((ngit--log-source-label name)
+              (ngit-diff--relative-prefix
+               (if (ngit-config-bool repo "diff.relative" nil)
+                   (let ((prefix (ngit-paths-prefix repo)))
+                     (if (string= prefix "") "" (concat prefix "/")))
+                 "")))
          (ngit-cmd-log repo (append opts (list hex) paths)))))))
 
 (defun ngit--show-diff-format-option-p (arg)

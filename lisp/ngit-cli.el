@@ -959,10 +959,12 @@ Each object is also verified against its SHA-1 before it is printed."
 (declare-function ngit-upload-pack "ngit-upload-pack" (args))
 (declare-function ngit-cmd-upload-archive "ngit-upload-archive" (_repo args))
 (declare-function ngit-receive-pack "ngit-receive-pack" (args))
+(defvar ngit-ref-namespace)
 
 (defun ngit-cli-upload-pack (_repo args)
   (require 'ngit-upload-pack)
-  (ngit-upload-pack args))
+  (let ((ngit-ref-namespace (getenv "GIT_NAMESPACE")))
+    (ngit-upload-pack args)))
 
 (defun ngit-cli-upload-archive (repo args)
   (require 'ngit-upload-archive)
@@ -970,7 +972,8 @@ Each object is also verified against its SHA-1 before it is printed."
 
 (defun ngit-cli-receive-pack (_repo args)
   (require 'ngit-receive-pack)
-  (ngit-receive-pack args))
+  (let ((ngit-ref-namespace (getenv "GIT_NAMESPACE")))
+    (ngit-receive-pack args)))
 
 (defun ngit-cli-column (_repo args)
   (require 'ngit-column)
@@ -1378,6 +1381,8 @@ before status prints anything."
                                 (nreverse seen) "")))
         (push name seen)
         (unless (stringp alias) (setq alias ""))
+        (when (equal (cadr args) "-h")
+          (ngit-native-write-stderr (format "'%s' is aliased to '%s'\n" name alias)))
         (if (string-prefix-p "!" alias)
             (setq result
                   (if (and ngit-cli--alias-paginate
@@ -1446,8 +1451,17 @@ before status prints anything."
                         (require 'ngit-external-command)
                         (ngit-cli--run-external-command args))
                     (progn
+                      (require 'ngit-command-list)
                       (ngit-native-write-stderr
-                       (format "ngit: unsupported command: %s\n" (car args)))
+                       (format "git: '%s' is not a git command. See 'git --help'.\n"
+                               (car args)))
+                      (let ((similar (ngit-command-list--similar (car args))))
+                        (when similar
+                          (ngit-native-write-stderr
+                           (concat "\nThe most similar command"
+                                   (if (cdr similar) "s are\n" " is\n")
+                                   (mapconcat (lambda (name) (concat "\t" name))
+                                              similar "\n") "\n"))))
                       1)))
                 (if (and (member (cdr args) '(("-h") ("--git-completion-helper")))
                          (member (car cmd)
@@ -1485,7 +1499,7 @@ before status prints anything."
                               nil
                             (if (member (car cmd)
                                         '("credential" "credential-cache" "credential-store" "ls-remote" "merge-file" "grep" "shortlog"
-                                          "index-pack" "verify-pack" "config" "diff" "difftool" "mergetool"
+                                          "index-pack" "verify-pack" "config" "diff" "difftool" "mergetool" "help"
                                           "archive" "check-ref-format" "var"
                                           "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "daemon" "mailsplit" "mailinfo" "patch-id" "get-tar-commit-id"
                                           "diagnose" "bugreport"))

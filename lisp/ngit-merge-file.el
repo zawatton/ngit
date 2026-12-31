@@ -385,9 +385,14 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
     (ptr-write-u8 addr (length bytes) 0)
     addr))
 
-(defun ngit-merge-file--read (path &optional display-name)
+(defun ngit-merge-file--read (path &optional display-name repo)
   "Read PATH as read_mmfile does, with its Git error messages."
-  (let ((addr (ngit-merge-file--path path)) (shown (or display-name path)) size mode)
+  (let* ((path (if (and (string= path "") repo (ngit-repo-toplevel repo)
+                     (not (equal (file-name-as-directory (expand-file-name default-directory))
+                                 (file-name-as-directory
+                                  (expand-file-name (ngit-repo-toplevel repo))))))
+                default-directory path))
+         (addr (ngit-merge-file--path path)) (shown (or display-name path)) size mode)
     (ngit-native--with-memory (statbuf 144)
       (let* ((stat (nl-ffi-memory-address statbuf))
              (rc (if (ngit-windows-p)
@@ -398,7 +403,7 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
                           shown (ngit-merge-file--errno (- rc))))
         (setq size (ptr-read-u64 stat 48) mode (ptr-read-u32 stat 24))))
     (when (= (logand mode #o170000) #o040000)
-      (ngit--die-with 255 "error: Could not open %s: Is a directory" path))
+      (ngit--die-with 255 "error: Could not open %s: Is a directory" shown))
     (unless (ngit-native-try-open (ngit-merge-file--filename path))
       (ngit--die-with 255 "error: Could not open %s: Permission denied" path))
     (when (> size (* 1024 1024 1023))
@@ -415,8 +420,16 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
 (defun ngit-merge-file--display-path (repo path)
   "Return PATH as a top-relative diagnostic name in REPO."
   (if (and repo (ngit-repo-toplevel repo) (not (file-name-absolute-p path)))
-      (file-relative-name (expand-file-name path)
-                          (file-name-as-directory (ngit-repo-toplevel repo)))
+      (let* ((top (file-name-as-directory (expand-file-name (ngit-repo-toplevel repo))))
+             (invocation (file-name-as-directory
+                          (expand-file-name (or ngit--invocation-directory default-directory))))
+             (prefix (file-relative-name invocation top))
+             (prefix (if (member prefix '("." "./")) ""
+                       (if (string-suffix-p "/" prefix) prefix (concat prefix "/"))))
+             (display (concat prefix path)))
+        (if (and (string= path "") (not (string-suffix-p "/" display)))
+            (concat display "/")
+          display))
     path))
 
 (defun ngit-merge-file--read-object (repo name)
@@ -562,13 +575,13 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
         (let* ((ngit-xdiff-algorithm algorithm)
                (ours (if object-id (ngit-merge-file--read-object repo (nth 0 paths))
                        (ngit-merge-file--read (nth 0 paths)
-                                              (ngit-merge-file--display-path repo (nth 0 paths)))))
+                                              (ngit-merge-file--display-path repo (nth 0 paths)) repo)))
                (base (if object-id (ngit-merge-file--read-object repo (nth 1 paths))
                        (ngit-merge-file--read (nth 1 paths)
-                                              (ngit-merge-file--display-path repo (nth 1 paths)))))
+                                              (ngit-merge-file--display-path repo (nth 1 paths)) repo)))
                (theirs (if object-id (ngit-merge-file--read-object repo (nth 2 paths))
                          (ngit-merge-file--read (nth 2 paths)
-                                                (ngit-merge-file--display-path repo (nth 2 paths)))))
+                                                (ngit-merge-file--display-path repo (nth 2 paths)) repo)))
                (result (ngit-merge-file
                         base ours theirs
                         :labels (list (or (nth 1 labels) (nth 1 paths))

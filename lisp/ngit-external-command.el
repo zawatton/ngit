@@ -13,12 +13,15 @@
 (defun ngit-cli--run-external-command (args)
   "Run external command ARGS with inherited standard streams and argv bytes."
   (ngit-exec-path-setup)
-  (let* ((program (ngit-cli--external-command-path (car args)))
-         (argv (cons program (cdr args)))
-         (environment process-environment)
-         (cwd default-directory))
+  (let ((program (ngit-cli--external-command-path (car args))))
     (unless program
       (ngit--die "ngit: unsupported command: %s" (car args)))
+    (ngit-cli--spawn-inherited (cons program (cdr args)))))
+
+(defun ngit-cli--spawn-inherited (argv)
+  "Run ARGV with inherited standard streams and return its exit status."
+  (let ((environment process-environment)
+        (cwd default-directory))
     (if (and (fboundp 'ngit-windows-p) (ngit-windows-p))
         (progn
           (require 'ngit-windows-process)

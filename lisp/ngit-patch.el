@@ -1423,8 +1423,24 @@ APPLIED tells whether the patches were applied."
                         (make-string scaled-add ?+) (make-string scaled-del ?-) "\n"))))))
     (ngit--emit (ngit--stat-summary-line files adds dels))))
 
-(defun ngit-patch--read-inputs (args)
-  (if args (mapconcat (lambda (f) (ngit--read-file (expand-file-name f))) args "\n")
+(defun ngit-patch--read-inputs (args &optional repo)
+  (if args (mapconcat
+            (lambda (f)
+              (let* ((prefix (and repo (ngit-paths-prefix repo)))
+                     (path (if (and repo (not (file-name-absolute-p f))
+                                   (not (string= prefix "")))
+                               (concat (file-name-as-directory prefix) f) f))
+                     (full (expand-file-name path (or (and repo (ngit-repo-toplevel repo))
+                                                      default-directory))))
+                (when (file-directory-p full)
+                  (ngit--die "error: failed to read patch: Is a directory"))
+                (condition-case nil (ngit--read-file full)
+                  (file-error
+                   (if (file-directory-p full)
+                       (ngit--die "error: failed to read patch: Is a directory")
+                     (ngit--die "error: can't open patch '%s': No such file or directory"
+                                path))))))
+            args "\n")
     (let* ((owner (ngit-native--buffer 0 65536))
            (addr (nl-ffi-memory-address owner)) parts done)
       (while (not done)
@@ -1654,7 +1670,7 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
            (ngit-patch--whitespace-tabwidth (cdr parsed-ws)))
     (when (or ngit-patch--context-min ngit-patch--recount)
       (require 'ngit-patch-options))
-    (let* ((data (or input (ngit-patch--read-inputs files)))
+    (let* ((data (or input (ngit-patch--read-inputs files repo)))
            ;; apply uses the directory left by setup, even outside the worktree.
            (repo (if (and repo (ngit-repo-toplevel repo)
                           (not (ngit-repo-invocation-inside-worktree-p repo)))

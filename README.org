@@ -511,10 +511,8 @@ write ngit's own report text. The hand matrix also records that reference
 Git 2.47.3 crashes for =diagnose --mode=all --no-suffix=; ngit does not copy
 that crash.
 
-Global options other than -c, -C, --config-env, -P/--no-pager/-p/--paginate,
---git-dir, --work-tree and --bare (the last three only set GIT_DIR and
-GIT_WORK_TREE; status and rev-parse under them can differ from Git), and git
-config value patterns and --replace-all/--unset-all on multi-valued variables.
+Under --git-dir, --work-tree and --bare, status and rev-parse can still
+differ from Git.
 
 Reftable, split
 indexes (refused), writing sparse indexes, index.version for new indexes,

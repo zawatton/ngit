@@ -223,7 +223,7 @@
       (ngit-upload--send conn (concat (car entry) "=" (or (cdr entry) "")))))
   (ngit-transport-write conn "0000"))
 
-(defvar ngit-upload--agent "ngit/2.47.3" "Agent that this server names.")
+(defvar ngit-upload--agent "git/2.47.3" "Agent that this server names.")
 
 (defun ngit-upload--agent-capability ()
   "Return the protocol agent with any configured override sanitized."

@@ -33,7 +33,7 @@
                                (ngit-var--editor repo)))
     ("GIT_PAGER"
      (let* ((configured (ngit-config-get repo "core.pager"))
-            (pager (or (getenv name) (and (stringp configured) configured) (getenv "PAGER") "pager")))
+            (pager (or (getenv name) (and (stringp configured) configured) (getenv "PAGER") (ngit-config-default-pager))))
        (if (equal pager "") "cat" pager)))
     ("GIT_DEFAULT_BRANCH"
      (require 'ngit-init)

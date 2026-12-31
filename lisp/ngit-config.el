@@ -17,6 +17,8 @@
 (defvar ngit--config-origins nil "Optional entry-identity to origin table.")
 (defvar ngit--config-abbrev-origin-lines nil
   "Non-nil when cached core.abbrev origins should retain source line numbers.")
+(defvar ngit--config-all-origin-lines nil
+  "Non-nil when config origin entries should retain source line numbers.")
 (defvar ngit--config-sources nil "Files selected for the current complete read.")
 (defvar ngit--config-parameters nil "Command-scope entries for the current read.")
 (defvar ngit--config-remote-urls 'unread)
@@ -33,10 +35,12 @@
   "Non-nil when the current command was invoked with --no-advice.")
 
 (defun ngit--config-bad-line ()
-  (if (eq ngit--config-source-kind 'stdin)
-      (ngit--die "fatal: bad config line %d in standard input" ngit--config-line)
-    (ngit--die "fatal: bad config line %d in file %s"
-               ngit--config-line ngit--config-source)))
+  (cond ((eq ngit--config-source-kind 'stdin)
+         (ngit--die "fatal: bad config line %d in standard input" ngit--config-line))
+        ((eq ngit--config-source-kind 'blob)
+         (ngit--die "fatal: bad config line %d in blob %s" ngit--config-line ngit--config-source))
+        (t (ngit--die "fatal: bad config line %d in file %s"
+                      ngit--config-line ngit--config-source))))
 
 (defun ngit--config-parse-integer (value)
   "Parse Git's base-zero signed int VALUE with an optional K/M/G suffix.
@@ -79,6 +83,17 @@ Return (NUMBER . nil) or (nil . invalid/range).  Git uses symmetric bounds."
                (ngit--die "fatal: bad boolean %s value '%s' for '%s'"
                           (if environment "environment" "config") value key))))))
 
+(defun ngit--config-system-file ()
+  "The system config file: the one git installed in /usr reads."
+  (let ((override (getenv "GIT_CONFIG_SYSTEM")))
+    (if (and override (not (string= override "")))
+        (expand-file-name override)
+      "/etc/gitconfig")))
+
+(defun ngit-config-default-pager ()
+  "The pager when none is configured: Debian's `pager' if there is one."
+  (if (executable-find "pager") "pager" "less"))
+
 (defun ngit--config-files (repo)
   "Return the config files of REPO, lowest precedence first."
   (let ((home (getenv "HOME"))
@@ -86,7 +101,7 @@ Return (NUMBER . nil) or (nil . invalid/range).  Git uses symmetric bounds."
         (global (getenv "GIT_CONFIG_GLOBAL"))
         (files nil))
     (unless (ngit--config-boolean-value (getenv "GIT_CONFIG_NOSYSTEM") "GIT_CONFIG_NOSYSTEM" t)
-      (push (or (getenv "GIT_CONFIG_SYSTEM") "/etc/gitconfig") files))
+      (push (ngit--config-system-file) files))
     (if global
         (push global files)
       (push (expand-file-name "git/config"
@@ -455,19 +470,19 @@ Git's repository setup reads the local primary config without following includes
 
 (defun ngit--config-read (file repo includes &optional depth display)
   "Read FILE, expanding INCLUDES in place, to Git's maximum DEPTH of ten."
-  (unless (eq file 'stdin)
+  (unless (memq file '(stdin blob))
     (setq display (or display (ngit--config-display-file file repo))
           file (expand-file-name file)))
-  (when (or (eq file 'stdin)
+  (when (or (memq file '(stdin blob))
             (ngit--config-readable file (or display (ngit--config-display-file file repo)) nil (null depth)))
-    (let* ((stdin (eq file 'stdin))
+    (let* ((stdin (eq file 'stdin)) (blob (eq file 'blob))
            (display (if stdin "standard input" (or display (ngit--config-display-file file repo))))
-           (ngit--config-source-kind (if stdin 'stdin 'file))
+           (ngit--config-source-kind (if stdin 'stdin (if blob 'blob 'file)))
            (ngit--config-source display) (ngit--config-line 0)
            (ngit--config-locations nil)
            (depth (or depth 0)) (out nil))
       (ngit--config-parse
-       (if stdin (ngit-config-input--lines ngit--config-input-lines)
+       (if (or stdin blob) (ngit-config-input--lines ngit--config-input-lines)
          (ngit--config-file-text file))
        (lambda (entry)
         (when (and ngit--config-forbid-remote
@@ -476,7 +491,8 @@ Git's repository setup reads the local primary config without following includes
                              "included by includeIf.hasconfig:remote.*.url")))
         (when ngit--config-origins
           (puthash entry
-                   (if (and ngit--config-abbrev-origin-lines
+                   (if (or ngit--config-all-origin-lines
+                           (and ngit--config-abbrev-origin-lines
                             (or (member (car entry) '("core.abbrev" "diff.algorithm" "diff.colormoved"
                                                       "diff.colormovedws" "diff.context"
                                                       "diff.interhunkcontext" "push.default"
@@ -486,10 +502,11 @@ Git's repository setup reads the local primary config without following includes
                                 (string-prefix-p "color.d" (car entry))
                                 (string-prefix-p "diff.color." (car entry))
                                 ;; A userdiff string without a value is fatal.
-                                (and (eq (cdr entry) t) (string-prefix-p "diff." (car entry)))))
+                                (and (eq (cdr entry) t) (string-prefix-p "diff." (car entry))))))
                        (cons (if stdin "standard input:" (concat "file:" display))
                              ngit--config-line)
-                     (if stdin "standard input:" (concat "file:" display)))
+                     (cond (stdin "standard input:") (blob (concat "blob:" display))
+                           (t (concat "file:" display))))
                    ngit--config-origins))
         (push entry out)
         (when ngit--config-entry-callback (funcall ngit--config-entry-callback entry))
@@ -498,7 +515,7 @@ Git's repository setup reads the local primary config without following includes
                                (string-match "\\.[^.]*\\'" key)
                                (substring key 10 (match-beginning 0))))
                (matches (and includes condition (ngit--config-condition condition (unless stdin file) repo))))
-          (when (and includes
+          (when (and includes (not blob)
                      (or (string= key "include.path")
                          (and matches (string-suffix-p ".path" key))))
             (unless (stringp (cdr entry))
@@ -561,6 +578,18 @@ Git's repository setup reads the local primary config without following includes
 
 (defun ngit--config-load (repo includes &optional file display required)
   "Read one selected FILE or the complete config, including a lazy URL scan."
+  (when (and (consp file) (eq (car file) 'blob))
+    (let* ((spec (cdr file))
+           (hex (let ((ngit-rev-quietly t))
+                  (condition-case nil (ngit-rev-parse repo spec) (error nil))))
+           (obj (and hex (ngit-read-object repo (ngit-unhex hex)))))
+      (unless obj (ngit--die "fatal: unable to read config blob '%s'" spec))
+      (unless (eq (car obj) 'blob)
+        (ngit--die "error: object %s is not a blob" spec))
+      (setq ngit--config-input-lines
+            (progn (require 'ngit-config-input)
+                   (ngit--config-logical-lines (cdr obj))))
+      (setq file 'blob display hex)))
   (when (equal file "-") (setq file 'stdin))
   (let ((top (and repo (ngit-repo-toplevel repo))))
     (when (and display (stringp file) (not (file-name-absolute-p file)))
@@ -574,10 +603,11 @@ Git's repository setup reads the local primary config without following includes
         (ngit--config-sources (if file (list file) (ngit--config-files repo)))
         (ngit--config-parameters (unless file (ngit--config-env-parameters)))
         (ngit--config-input-lines
-         (when (eq file 'stdin)
-           (require 'ngit-config-input)
-           (ngit--config-logical-lines (ngit-config-input--read)))))
-    (when (and required file (not (eq file 'stdin)))
+         (if (eq file 'stdin)
+             (progn (require 'ngit-config-input)
+                    (ngit--config-logical-lines (ngit-config-input--read)))
+           ngit--config-input-lines)))
+    (when (and required file (not (memq file '(stdin blob))))
       (ngit--config-readable (expand-file-name file) (or display file) t t))
     (if file (ngit--config-read file repo includes nil display)
       (ngit--config-sequence repo includes)))))
@@ -643,7 +673,7 @@ Git's repository setup reads the local primary config without following includes
             (unless (stringp (cdr entry))
               (ngit--die "fatal: missing value for 'core.pager'"))
             (setq pager (cdr entry)))))
-      (setq pager (or pager (getenv "PAGER") "less")))
+      (setq pager (or pager (getenv "PAGER") (ngit-config-default-pager))))
     (if (member pager '("" "cat")) (funcall original args)
       (require 'ngit-transport-process)
       (require 'ngit-exec-path)
@@ -862,11 +892,6 @@ Git's repository setup reads the local primary config without following includes
                    ((string= name "--attr-source") "no attribute source given for --attr-source")
                    (t (format "no directory given for '%s' option" name)))))
           (cond
-           ;; ngit's ref and attribute code honors neither a namespace nor
-           ;; an alternate attribute tree, so accepting these would silently
-           ;; give non-namespaced refs or worktree attributes.
-           ((string= name "--namespace")
-            (ngit--die "ngit: unsupported option %s" name))
            ((string= name "--exec-path")
             (setq ngit--exec-path-option value)
             (ngit-hook-setenv "GIT_EXEC_PATH" value))
@@ -884,9 +909,10 @@ Git's repository setup reads the local primary config without following includes
                 (ngit-config-parameters--push-env value)))))
          ((string= option "--bare")
           (setq ngit--bare-option t)
-          (unless (getenv "GIT_DIR")
-            (ngit-hook-setenv "GIT_DIR" (directory-file-name default-directory)))
-          (ngit-hook-setenv "GIT_IMPLICIT_WORK_TREE" "0"))
+          (unless (member "help" args)
+            (unless (getenv "GIT_DIR")
+              (ngit-hook-setenv "GIT_DIR" (directory-file-name default-directory)))
+            (ngit-hook-setenv "GIT_IMPLICIT_WORK_TREE" "0")))
          ;; These setup.c flags affect behavior through environment consumed
          ;; by repository and pathspec code.  Keep their order with other
          ;; globals, as Git's handle_options does.
@@ -1054,7 +1080,8 @@ in NeLisp, and commands look up the same few keys many times.")
 (defun ngit--config-validate-entry (entry origin command)
   "Validate one callback ENTRY in source order, retaining ORIGIN."
   (let ((key (car entry)))
-    (cond ((member key '("core.compression" "core.loosecompression" "pack.compression"))
+    (cond ((and (not (equal command "config"))
+                (member key '("core.compression" "core.loosecompression" "pack.compression")))
            (ngit--config-compression-level (ngit--config-entry-int entry origin) key))
           ((string= key "core.abbrev") (ngit--config-abbrev-value entry origin))
           ((string= key "core.safecrlf")

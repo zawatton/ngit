@@ -69,13 +69,21 @@
                 (ngit--die "fatal: line is badly quoted"))
               (push (decode-coding-string (if quoted (car quoted) line) 'utf-8) files)))))
       (dolist (file (nreverse files))
-        (let ((data (condition-case err
-                        (ngit--read-file (expand-file-name file))
-                      (file-error
-                       (if (file-exists-p (expand-file-name file))
-                           (signal (car err) (cdr err))
-                         (ngit--die "fatal: could not open '%s' for reading: No such file or directory"
-                                    file))))))
+        (let* ((prefix (and repo (ngit-paths-prefix repo)))
+               (file (if (or (file-name-absolute-p file) (null repo)
+                             (string= prefix "")) file
+                       (concat (file-name-as-directory prefix) file)))
+               (full (expand-file-name file (or (and repo (ngit-repo-toplevel repo))
+                                                default-directory)))
+               (data (condition-case err
+                         (if (file-directory-p full)
+                             (ngit--die "fatal: Unable to hash %s" file)
+                           (ngit--read-file full))
+                       (file-error
+                        (if (file-exists-p full)
+                            (signal (car err) (cdr err))
+                          (ngit--die "fatal: could not open '%s' for reading: No such file or directory"
+                                     file))))))
           (ngit-hash-object--write repo type data (and filters (or path file)) write))))
     0))
 

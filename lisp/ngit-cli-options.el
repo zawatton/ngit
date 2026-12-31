@@ -393,6 +393,11 @@ malformed known flags signal Git's parse-options diagnostic and status."
            (t (apply #'format format args))))
          (usage (and message (not malformed) (require 'ngit-cli-usage nil t)
                      (ngit-cli--option-error-usage command))))
+    ;; -h among other options asks for the usage, as alone.
+    (when (and usage (or (equal arg "-h") (eql cluster-letter ?h)))
+      (ngit--emit usage)
+      (ngit--flush)
+      (ngit--die-with 129 ""))
     ;; parse_long_opt in parse-options.c accepts unique long-option prefixes. Retry only from
     ;; its unknown-option path, before this function emits diagnostics or the
     ;; caller can perform work based on a rejected argument.

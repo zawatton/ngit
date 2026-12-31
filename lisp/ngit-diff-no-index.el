@@ -211,7 +211,9 @@ streams."
       (buffer-string)))))
 
 (defun ngit-diff-no-index--join (dir name)
-  (if (string-suffix-p "/" dir) (concat dir name) (concat dir "/" name)))
+  (cond ((string= dir "") name)
+        ((string-suffix-p "/" dir) (concat dir name))
+        (t (concat dir "/" name))))
 
 (defun ngit-diff-no-index--entries (file)
   (sort (seq-remove (lambda (n) (member n '("." "..")))
