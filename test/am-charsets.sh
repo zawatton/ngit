@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check the charset conversions of ngit-charset.el against the C library's iconv.
+# Check the charset conversions of nl-charset.el against the C library's iconv.
 # NGIT_CHARSET_RANDOM sets how many random texts per charset; NGIT_CHARSET_FULL=1
 # tries every code.
 set -u

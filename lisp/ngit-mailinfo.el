@@ -5,7 +5,7 @@
 ;; Port of mailinfo.c and builtin/mailsplit.c: headers with folding and
 ;; encoded words, headers in the message body, nested multipart bodies,
 ;; base64 and quoted-printable, format=flowed, scissors and the split
-;; between message and patch.  ngit-charset.el converts the charsets.
+;; between message and patch.  nl-charset.el converts the charsets.
 
 ;;; Code:
 
@@ -14,7 +14,7 @@
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 (declare-function ngit--byte-pos "ngit-core" (string byte &optional start))
 (declare-function ngit-native-write-stderr "ngit-native" (text))
-(declare-function ngit-charset-to-utf8 "ngit-charset" (text name))
+(declare-function nl-charset-to-utf8 "nl-charset" (text name))
 (declare-function ngit-patch--bytes "ngit-patch-common" (s))
 (declare-function ngit-show-date "ngit-log" (stamp tz &optional mode))
 

@@ -53,7 +53,7 @@ networking disabled and image pulls disabled.
   with OFS_DELTA/REF_DELTA, delta application, commit/tree parsing.
 - =lisp/ngit-rev.el= — loose/packed/symbolic refs and gitrevisions subset.
 - =lisp/ngit-rev-oneline.el= — =:/TEXT= and =REV^{/TEXT}= revisions
-  (object-name.c get_oid_oneline), with the POSIX matcher of =ngit-ere=.
+  (object-name.c get_oid_oneline), with the POSIX matcher of =nl-ere=.
 - =lisp/ngit-cli.el= — commands and git-compatible formatting (C-style path
   quoting, default date format, automatic abbreviation length).
 - =lisp/ngit-check-attr.el= — attribute lookup, including =--source= tree
@@ -923,6 +923,21 @@ snapshot. =python3 test/status-session-config.py benchmark= compares immediate
 different-size and same-size tracked edits with Git, including clean/dirty
 transitions; its samples and correctness assertions are separate from warm
 cache-hit measurements. See =docs/status-config-cache.org=.
+
+* Reusable packages
+
+Parts that know nothing of ngit are =nl-*= packages that nelix can install:
+=nl-ere= (POSIX regular expressions), =nl-charset= (text to UTF-8) and =nl-tar=
+(tar output).  Their sources are =lisp/nl-*.el=, so ngit needs no nelix;
+=packages/NAME= holds the manifest, README, tests and links to the sources.
+
+- They must not use an =ngit-*= name.  =sh test/packages.sh PROGRAM= runs their
+  tests on NeLisp or Emacs with only the package on the load path.  A runtime
+  without ERT needs =NELISP_COMPAT= (=standalone-compat= of NeLisp).
+- =sh tools/register-packages.sh ~/.local/share/nelix/registry= puts them into
+  the local nelix registry; it uses =nelix-pack= of nelisp-office.
+- Raise =:version= in =manifest.el= with every change of a package: nelix keys
+  its store on name and version.
 
 * Pack management compatibility
 

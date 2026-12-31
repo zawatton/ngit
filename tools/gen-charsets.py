@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write lisp/ngit-charset-*.el, the tables behind lisp/ngit-charset.el.
+"""Write lisp/nl-charset-*.el, the tables behind lisp/nl-charset.el.
 
 Every byte sequence of each charset is decoded with the C library's iconv,
 which is what git uses, so run this on a glibc system.  With --check the
@@ -158,23 +158,23 @@ def multi(name, parent, cache):
 
 def emit(part, what, tables):
     body = '\n'.join(' (%s . %s)' % (lisp(name), text) for name, text in tables)
-    return f''';;; ngit-charset-{part}.el --- {what} -*- coding: utf-8; lexical-binding: t; -*-
+    return f''';;; nl-charset-{part}.el --- {what} -*- coding: utf-8; lexical-binding: t; -*-
 
 ;;; Commentary:
 
-;; Written by tools/gen-charsets.py; do not edit.  See ngit-charset.el.
+;; Written by tools/gen-charsets.py; do not edit.  See nl-charset.el.
 
 ;;; Code:
 
-(defconst ngit-charset-{part}-tables
+(defconst nl-charset-{part}-tables
  '(
 {body}
  )
  "{what}, by name.")
 
-(provide 'ngit-charset-{part})
+(provide 'nl-charset-{part})
 
-;;; ngit-charset-{part}.el ends here
+;;; nl-charset-{part}.el ends here
 '''
 
 
@@ -194,27 +194,27 @@ def main():
     for name in sorted(part_of):
         others = [a for a, target in sorted(alias.items()) if target == name]
         lines.append(' (%s %s)' % (part_of[name], ' '.join(lisp(x) for x in [name] + others)))
-    files['names'] = f''';;; ngit-charset-names.el --- Charset names -*- lexical-binding: t; -*-
+    files['names'] = f''';;; nl-charset-names.el --- Charset names -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 
-;; Written by tools/gen-charsets.py; do not edit.  See ngit-charset.el.
+;; Written by tools/gen-charsets.py; do not edit.  See nl-charset.el.
 
 ;;; Code:
 
-(defconst ngit-charset-names
+(defconst nl-charset-names
  '(
 {chr(10).join(lines)}
  )
  "Lists (PART NAME ALIAS...) of upper case charset names.")
 
-(provide 'ngit-charset-names)
+(provide 'nl-charset-names)
 
-;;; ngit-charset-names.el ends here
+;;; nl-charset-names.el ends here
 '''
     status = 0
     for part, text in files.items():
-        file = os.path.join(top, f'ngit-charset-{part}.el')
+        file = os.path.join(top, f'nl-charset-{part}.el')
         if '--check' in sys.argv:
             if not os.path.exists(file) or open(file, encoding='utf-8').read() != text:
                 print('differs:', file)

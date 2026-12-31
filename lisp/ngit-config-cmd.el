@@ -9,7 +9,7 @@
 ;;; Code:
 
 (require 'ngit-config-edit)
-(require 'ngit-ere)
+(require 'nl-ere)
 ;; The core modules are preloaded at run time; the compiler needs their
 ;; special variables and functions (it used to get them through ngit-branch).
 (eval-when-compile (require 'ngit-log))
@@ -250,17 +250,17 @@ A regexp after `!' matches the values it does not find."
                (pattern (if negate (substring pattern 1) pattern)))
           (condition-case nil
               (eq negate
-                  (null (ngit-ere-search
-                         (ngit-ere-compile pattern t)
+                  (null (nl-ere-search
+                         (nl-ere-compile pattern t)
                          (encode-coding-string value 'utf-8))))
-            (ngit-ere-error (ngit--die-with 6 "error: invalid pattern: %s" pattern)))))))
+            (nl-ere-error (ngit--die-with 6 "error: invalid pattern: %s" pattern)))))))
 
 (defun ngit-config-cmd--validate-value-pattern (pattern)
   "Validate a config value regex before any file operation."
   (let ((regexp (string-remove-prefix "!" pattern)))
     (condition-case nil
-        (ngit-ere-compile regexp t)
-      (ngit-ere-error
+        (nl-ere-compile regexp t)
+      (nl-ere-error
        (ngit--die-with 6 "error: invalid pattern: %s" regexp))))
   pattern)
 
@@ -739,22 +739,22 @@ A regexp after `!' matches the values it does not find."
        (let ((key-pattern (car rest)) (value-pattern (or (cadr rest) set-value-pattern))
              (key-re nil) (matched nil))
          (setq key-re
-               (condition-case nil (ngit-ere-compile key-pattern t t)
-                 (ngit-ere-error
+               (condition-case nil (nl-ere-compile key-pattern t t)
+                 (nl-ere-error
                   (ngit--die-with 6 "error: invalid key pattern: %s" key-pattern))))
          (let* ((ngit--config-origins (make-hash-table :test 'eq))
                 (entries (ngit-config-cmd--entries repo file includes explicit-file)))
            (when (and value-type (not name-only))
              (dolist (entry entries)
                (let ((value (if (eq (cdr entry) t) "" (cdr entry))))
-                 (when (and (ngit-ere-search key-re
+                 (when (and (nl-ere-search key-re
                                              (encode-coding-string (car entry) 'utf-8))
                             (ngit-config-cmd--value-matches-p value value-pattern fixed-value))
                    (ngit-config-cmd--typed-value (cdr entry) (car entry) value-type entry
                                                  (gethash entry ngit--config-origins))))))
            (dolist (entry entries)
              (let ((value (if (eq (cdr entry) t) "" (cdr entry))))
-               (when (and (ngit-ere-search key-re
+               (when (and (nl-ere-search key-re
                                            (encode-coding-string (car entry) 'utf-8))
                           (ngit-config-cmd--value-matches-p value value-pattern fixed-value))
                  (setq matched entry)

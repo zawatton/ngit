@@ -1,0 +1,13 @@
+#+title: nl-ere
+
+POSIX basic and extended regular expressions with leftmost-longest matching, as glibc's =regcomp= and =regexec= do it.
+Runs on NeLisp and GNU Emacs.
+
+- =(nl-ere-compile PATTERN ERE &optional ICASE NEWLINE)= compiles; =ERE= nil means a basic expression.
+  A bad pattern signals =nl-ere-error= with glibc's message.
+- =(nl-ere-search RE STRING &optional START)= returns the start of the match or nil and sets the match data
+  in byte offsets.  =STRING= is unibyte.
+- For many searches in one text: =nl-ere-prepare= once, then =nl-ere-search-in=.
+- =nl-ere-parse=, =nl-ere-tree-has-p= and =nl-ere-regexp= give the parse tree and the equivalent Emacs regexp.
+
+Text is matched as UTF-8 when =LC_ALL=, =LC_CTYPE= or =LANG= names UTF-8, else as bytes.  The locale is read once.

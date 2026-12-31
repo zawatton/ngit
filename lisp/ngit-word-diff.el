@@ -9,7 +9,7 @@
 ;;; Code:
 
 (require 'ngit-xdiff)
-(require 'ngit-ere)
+(require 'nl-ere)
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 (declare-function ngit--flush "ngit-cli" ())
 
@@ -36,7 +36,7 @@
       ;; An undecodable byte is an eight-bit character of one byte.
       (setq b (+ b (cond ((< (aref subject i) #x80) 1) ((< (aref subject i) #x800) 2)
                          ((< (aref subject i) #x10000) 3)
-                         ((>= (aref subject i) ngit-ere--eight-bit-min) 1)
+                         ((>= (aref subject i) nl-ere-eight-bit-min) 1)
                          (t 4)))
             i (1+ i)))
     (aset v n b)
@@ -44,13 +44,13 @@
 
 (defun ngit-word-diff--regex-tokens (text regex)
   "Matches of the ERE REGEX in TEXT as (START END TEXT) records in bytes."
-  (let* ((re (condition-case nil (ngit-ere-compile regex t nil t)
-              (ngit-ere-error
+  (let* ((re (condition-case nil (nl-ere-compile regex t nil t)
+              (nl-ere-error
                ;; git has printed the files before this one by now.
                (ngit--flush)
                (ngit--die "fatal: invalid regular expression: %s" regex))))
-         (anchored (ngit-ere--tree-has-p (aref re 0) '(anchor)))
-         (subject (ngit-ere-prepare text))
+         (anchored (nl-ere-tree-has-p (aref re 0) '(anchor)))
+         (subject (nl-ere-prepare text))
          (wide (not (eq subject text)))
          (offsets (and wide (ngit-word-diff--char-offsets subject)))
          (pos 0) (n (length subject)) out)
@@ -58,7 +58,7 @@
       ;; An anchor sees the rest of the buffer as the whole subject.
       (let* ((rest (if anchored (substring subject pos) subject))
              (base (if anchored pos 0))
-             (found (ngit-ere-search-in re rest (if anchored 0 pos))))
+             (found (nl-ere-search-in re rest (if anchored 0 pos))))
         (if (not found) (setq pos n)
           (let* ((start (+ base (match-beginning 0))) (end (+ base (match-end 0)))
                  (nl (string-search "\n" subject start))

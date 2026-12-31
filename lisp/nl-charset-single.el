@@ -1,12 +1,12 @@
-;;; ngit-charset-single.el --- Single byte charsets -*- coding: utf-8; lexical-binding: t; -*-
+;;; nl-charset-single.el --- Single byte charsets -*- coding: utf-8; lexical-binding: t; -*-
 
 ;;; Commentary:
 
-;; Written by tools/gen-charsets.py; do not edit.  See ngit-charset.el.
+;; Written by tools/gen-charsets.py; do not edit.  See nl-charset.el.
 
 ;;; Code:
 
-(defconst ngit-charset-single-tables
+(defconst nl-charset-single-tables
  '(
  ("ARMSCII-8" . [nil " �և։)(»«—.՝,-֊…՜՛՞ԱաԲբԳգԴդԵեԶզԷէԸըԹթԺժԻիԼլԽխԾծԿկՀհՁձՂղՃճՄմՅյՆնՇշՈոՉչՊպՋջՌռՍսՎվՏտՐրՑցՒւՓփՔքՕօՖֆ՚" nil 0 nil nil nil])
  ("CP10007" . [nil "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ†°¢£§•¶І®©™Ђђ≠Ѓѓ∞±≤≥іµґЈЄєЇїЉљЊњјЅ¬√ƒ≈∆«»… ЋћЌќѕ–—“”‘’÷„ЎўЏџ№Ёёяабвгдежзийклмнопрстуфхцчшщъыьэю¤" nil 0 nil nil nil])
@@ -115,6 +115,6 @@
  )
  "Single byte charsets, by name.")
 
-(provide 'ngit-charset-single)
+(provide 'nl-charset-single)
 
-;;; ngit-charset-single.el ends here
+;;; nl-charset-single.el ends here

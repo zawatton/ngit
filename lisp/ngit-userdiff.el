@@ -12,7 +12,7 @@
 
 ;;; Code:
 
-(require 'ngit-ere)
+(require 'nl-ere)
 (require 'ngit-xdiff)
 
 (declare-function ngit-config-entries "ngit-config" (repo))
@@ -123,7 +123,7 @@
 (defun ngit-userdiff--builtin (row)
   "Driver vector for built-in table ROW."
   (vector (nth 0 row) 'auto (nth 2 row) t (nth 1 row)
-          (concat (nth 3 row) (if (ngit-ere-utf8-p)
+          (concat (nth 3 row) (if (nl-ere-utf8-p)
                                   ngit-userdiff--word-suffix-multibyte
                                 ngit-userdiff--word-suffix))
           nil nil nil nil nil))
@@ -190,7 +190,7 @@ As parse_config_key: NAME may itself contain dots."
               ;; userdiff_find_by_name replaces the word regex of a built-in
               ;; driver by its multibyte form after the config is read, in a
               ;; locale whose regexec takes whole characters.
-              (unless (and (ngit-ere-utf8-p) (assoc name ngit-userdiff--builtin-table))
+              (unless (and (nl-ere-utf8-p) (assoc name ngit-userdiff--builtin-table))
                 (aset drv 5 word)))))))))
 
 (defun ngit-userdiff--drivers (repo)
@@ -240,7 +240,7 @@ As parse_config_key: NAME may itself contain dots."
   "Function name of LINE by the compiled EXPRS (NEGATED . REGEXP), or nil."
   (let ((hit nil) (negated nil))
     (while (and exprs (not hit) (not negated))
-      (when (ngit-ere-search (cdar exprs) line)
+      (when (nl-ere-search (cdar exprs) line)
         (if (caar exprs) (setq negated t)
           (setq hit (cdar exprs))))
       (setq exprs (cdr exprs)))
@@ -259,8 +259,8 @@ As parse_config_key: NAME may itself contain dots."
           (ngit--die "fatal: Last expression must not be negated: %s" line))
         (push (cons negated
                     (condition-case nil
-                        (ngit-ere-compile expr (aref driver 3) (aref driver 4) nil)
-                      (ngit-ere-error
+                        (nl-ere-compile expr (aref driver 3) (aref driver 4) nil)
+                      (nl-ere-error
                        (ngit--die "fatal: Invalid regexp to look for hunk header: %s"
                                   expr))))
               exprs))

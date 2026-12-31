@@ -13,7 +13,7 @@
 ;;; Code:
 
 (require 'ngit-log)
-(require 'ngit-ere)
+(require 'nl-ere)
 
 (defconst ngit-rev-oneline--seen (ash 1 20) "git's ONELINE_SEEN flag.")
 
@@ -34,8 +34,8 @@ PATTERN is invalid, as get_oid_oneline returns -1."
       (cond ((string-prefix-p "-" pattern)
              (setq pattern (substring pattern 1) negative t))
             ((not (string-prefix-p "!" pattern)) (setq valid nil))))
-    (setq re (and valid (condition-case nil (ngit-ere-compile pattern t)
-                          (ngit-ere-error nil))))
+    (setq re (and valid (condition-case nil (nl-ere-compile pattern t)
+                          (nl-ere-error nil))))
     (when re
       (let ((copy nil) (marked nil) (found nil))
         (dolist (c starts)
@@ -53,8 +53,8 @@ PATTERN is invalid, as get_oid_oneline returns -1."
                 (setq copy (ngit--insert-by-date p copy))))
             (let ((message (ngit-rev-oneline--message repo c)))
               (when (if negative
-                        (not (and message (ngit-ere-search re message)))
-                      (and message (ngit-ere-search re message)))
+                        (not (and message (nl-ere-search re message)))
+                      (and message (nl-ere-search re message)))
                 (setq found (ngit--c-hex c))))))
         (dolist (c marked) (ngit--clear c ngit-rev-oneline--seen))
         found))))

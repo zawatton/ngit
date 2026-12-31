@@ -1,12 +1,12 @@
-;;; ngit-charset-cn.el --- Simplified Chinese charsets -*- coding: utf-8; lexical-binding: t; -*-
+;;; nl-charset-cn.el --- Simplified Chinese charsets -*- coding: utf-8; lexical-binding: t; -*-
 
 ;;; Commentary:
 
-;; Written by tools/gen-charsets.py; do not edit.  See ngit-charset.el.
+;; Written by tools/gen-charsets.py; do not edit.  See nl-charset.el.
 
 ;;; Code:
 
-(defconst ngit-charset-cn-tables
+(defconst nl-charset-cn-tables
  '(
  ("EUC-CN" . [nil "" nil 161
   ((161 . "　、。・ˉˇ¨〃々―～‖…‘’“”〔〕〈〉《》「」『』〖〗【】±×÷∶∧∨∑∏∪∩∈∷√⊥∥∠⌒⊙∫∮≡≌≈∽∝≠≮≯≤≥∞∵∴♂♀°′″℃＄¤￠￡‰§№☆★○●◎◇◆□■△▲※→←↑↓〓")
@@ -250,6 +250,6 @@
  )
  "Simplified Chinese charsets, by name.")
 
-(provide 'ngit-charset-cn)
+(provide 'nl-charset-cn)
 
-;;; ngit-charset-cn.el ends here
+;;; nl-charset-cn.el ends here

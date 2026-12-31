@@ -9,7 +9,7 @@
 ;;; Code:
 
 (require 'ngit-store)
-(require 'ngit-charset)
+(require 'nl-charset)
 
 (declare-function ngit-commit--verify-utf8 "ngit-commit" (text))
 
@@ -48,9 +48,9 @@
   "Convert bytes TEXT from charset FROM to TO, or nil when impossible."
   (cond
    ((ngit-i18n-same-p from to) text)
-   ((ngit-i18n-utf8-p to) (ngit-charset-to-utf8 text from))
+   ((ngit-i18n-utf8-p to) (nl-charset-to-utf8 text from))
    (t (let ((utf8 (if (ngit-i18n-utf8-p from) text
-                    (ngit-charset-to-utf8 text from))))
+                    (nl-charset-to-utf8 text from))))
         (cond
          ((null utf8) nil)
          ((member (upcase to) '("ISO-2022-JP" "ISO2022JP" "CSISO2022JP"))

@@ -1,12 +1,12 @@
-;;; ngit-charset-jp.el --- Japanese charsets -*- coding: utf-8; lexical-binding: t; -*-
+;;; nl-charset-jp.el --- Japanese charsets -*- coding: utf-8; lexical-binding: t; -*-
 
 ;;; Commentary:
 
-;; Written by tools/gen-charsets.py; do not edit.  See ngit-charset.el.
+;; Written by tools/gen-charsets.py; do not edit.  See nl-charset.el.
 
 ;;; Code:
 
-(defconst ngit-charset-jp-tables
+(defconst nl-charset-jp-tables
  '(
  ("EUC-JP" . [nil "��" nil 161
   ((142 . "｡｢｣､･ｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝﾞﾟ")
@@ -249,6 +249,6 @@
  )
  "Japanese charsets, by name.")
 
-(provide 'ngit-charset-jp)
+(provide 'nl-charset-jp)
 
-;;; ngit-charset-jp.el ends here
+;;; nl-charset-jp.el ends here

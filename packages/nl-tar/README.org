@@ -1,0 +1,13 @@
+#+title: nl-tar
+
+Write tar archives (ustar with pax headers) byte for byte as =git archive= does.  Runs on NeLisp and GNU Emacs.
+
+=(nl-tar-write WRITE STAMP COMMIT MASK ENTRIES)=:
+- =WRITE= is called with each piece of output (unibyte).
+- =STAMP= is the time of every member; =COMMIT= is a comment for the global header, or nil; =MASK= is the umask.
+- =ENTRIES= is a function called with one callback, which it calls as =(PATH MODE ID DATA)= for each member.
+  =MODE= is a git mode: #o100644, #o100755, #o120000 (link, =DATA= is its target) or #o40000.
+  =DATA= is a string or =(SIZE . FUNCTION)=, where =FUNCTION= gets a writer.
+  =ID= names the pax header of a long path.
+
+It does not read archives.

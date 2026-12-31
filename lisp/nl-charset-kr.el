@@ -1,12 +1,12 @@
-;;; ngit-charset-kr.el --- Korean charsets -*- coding: utf-8; lexical-binding: t; -*-
+;;; nl-charset-kr.el --- Korean charsets -*- coding: utf-8; lexical-binding: t; -*-
 
 ;;; Commentary:
 
-;; Written by tools/gen-charsets.py; do not edit.  See ngit-charset.el.
+;; Written by tools/gen-charsets.py; do not edit.  See nl-charset.el.
 
 ;;; Code:
 
-(defconst ngit-charset-kr-tables
+(defconst nl-charset-kr-tables
  '(
  ("EUC-KR" . [nil "" nil 161
   ((161 . "　、。·‥…¨〃­―∥＼∼‘’“”〔〕〈〉《》「」『』【】±×÷≠≤≥∞∴°′″℃Å￠￡￥♂♀∠⊥⌒∂∇≡≒§※☆★○●◎◇◆□■△▲▽▼→←↑↓↔〓≪≫√∽∝∵∫∬∈∋⊆⊇⊂⊃∪∩∧∨￢")
@@ -230,6 +230,6 @@
  )
  "Korean charsets, by name.")
 
-(provide 'ngit-charset-kr)
+(provide 'nl-charset-kr)
 
-;;; ngit-charset-kr.el ends here
+;;; nl-charset-kr.el ends here

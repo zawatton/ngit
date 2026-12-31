@@ -1,12 +1,12 @@
-;;; ngit-archive-tar.el --- Git-compatible ustar and pax output -*- lexical-binding: t; -*-
+;;; nl-tar.el --- Git-compatible ustar and pax output -*- lexical-binding: t; -*-
 
 ;;; Code:
 (require 'cl-lib)
 (require 'subr-x)
 
-(defconst ngit-archive-tar--max-octal #o77777777777)
+(defconst nl-tar--max-octal #o77777777777)
 
-(defun ngit-archive-tar--header (name prefix mode size stamp type link)
+(defun nl-tar--header (name prefix mode size stamp type link)
   "Build one 512-byte ustar header."
   (let ((header (make-string 512 0)))
     (dolist (field
@@ -26,7 +26,7 @@
       (store-substring header 148 (concat (format "%07o" checksum) "\0")))
     header))
 
-(defun ngit-archive-tar--pax (key value)
+(defun nl-tar--pax (key value)
   (let* ((text (concat " " key "=" value "\n"))
          (length-with-end (1+ (length text)))
          (total length-with-end))
@@ -34,7 +34,7 @@
       (setq total (+ (length text) (length (number-to-string total)))))
     (concat (number-to-string total) text)))
 
-(defun ngit-archive-tar--split (path)
+(defun nl-tar--split (path)
   "Split a long PATH into ustar prefix and name, when possible."
   (let ((at (min 154 (- (length path) 2)))
         (earliest (max 1 (- (length path) 101))))
@@ -43,11 +43,11 @@
     (when (>= at earliest)
       (cons (substring path 0 at) (substring path (1+ at))))))
 
-(defun ngit-archive-tar (write stamp commit mask entries)
+(defun nl-tar-write (write stamp commit mask entries)
   "Emit a tar archive to WRITE.  ENTRIES calls a callback for each member."
   (let ((total 0)
-        (time (if (<= 0 stamp ngit-archive-tar--max-octal)
-                  stamp ngit-archive-tar--max-octal)))
+        (time (if (<= 0 stamp nl-tar--max-octal)
+                  stamp nl-tar--max-octal)))
     (cl-labels ((put (bytes)
                   (funcall write bytes)
                   (setq total (+ total (length bytes))))
@@ -57,13 +57,13 @@
                     (let ((pad (mod (- size) 512)))
                       (unless (zerop pad) (put (make-string pad 0))))))
                 (extended (name type data)
-                  (put (ngit-archive-tar--header name nil #o666 (length data)
+                  (put (nl-tar--header name nil #o666 (length data)
                                                  time type nil))
                   (body data (length data))))
       (let ((global (concat
-                     (and commit (ngit-archive-tar--pax "comment" commit))
+                     (and commit (nl-tar--pax "comment" commit))
                      (and (/= stamp time)
-                          (ngit-archive-tar--pax "mtime" (number-to-string stamp))))))
+                          (nl-tar--pax "mtime" (number-to-string stamp))))))
         (unless (string-empty-p global)
           (extended "pax_global_header" ?g global)))
       (funcall
@@ -75,7 +75,7 @@
                             ((consp data) (car data))
                             (t (length data))))
                 (header-size size)
-                (split (and (> (length path) 100) (ngit-archive-tar--split path)))
+                (split (and (> (length path) 100) (nl-tar--split path)))
                 (name (or (cdr split) path))
                 (pax-name (concat oid ".paxheader"))
                 (link (and symlink data))
@@ -85,20 +85,20 @@
                                    (t (logand #o666 (lognot mask)))))
                 pax)
            (when (> (length name) 100)
-             (setq pax (ngit-archive-tar--pax "path" path)
+             (setq pax (nl-tar--pax "path" path)
                    name (concat oid ".data")))
            (when (and link (> (length link) 100))
-             (setq pax (concat pax (ngit-archive-tar--pax "linkpath" link))
+             (setq pax (concat pax (nl-tar--pax "linkpath" link))
                    link (concat "see " pax-name)))
-           (when (> size ngit-archive-tar--max-octal)
-             (setq pax (concat pax (ngit-archive-tar--pax "size" (number-to-string size)))
+           (when (> size nl-tar--max-octal)
+             (setq pax (concat pax (nl-tar--pax "size" (number-to-string size)))
                    header-size 0))
            (when pax (extended pax-name ?x pax))
-           (put (ngit-archive-tar--header
+           (put (nl-tar--header
                  name (car split) permissions header-size time
                  (cond (directory ?5) (symlink ?2) (t ?0)) link))
            (unless (or symlink directory) (body data size)))))
       (put (make-string (+ 1024 (mod (- (+ total 1024)) 10240)) 0)))))
 
-(provide 'ngit-archive-tar)
-;;; ngit-archive-tar.el ends here
+(provide 'nl-tar)
+;;; nl-tar.el ends here

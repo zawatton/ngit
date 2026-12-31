@@ -2,7 +2,7 @@
 
 ;;; Code:
 
-(require 'ngit-charset)
+(require 'nl-charset)
 (require 'ngit-worktree)
 
 (defconst ngit-convert-encoding--unicode
@@ -89,7 +89,7 @@
 
 (defun ngit-convert-encoding--canonical-name (name)
   (let ((name (upcase name)))
-    (or (cadr (seq-find (lambda (entry) (member name (cdr entry))) ngit-charset-names))
+    (or (cadr (seq-find (lambda (entry) (member name (cdr entry))) nl-charset-names))
         name)))
 
 (defun ngit-convert-encoding--index-row (map row first &optional ibm-extension)
@@ -131,9 +131,9 @@
     index))
 
 (defun ngit-convert-encoding--table-encode (data chars name)
-  (let ((decoder (ngit-charset--decoder name)))
+  (let ((decoder (nl-charset-decoder name)))
     (cond
-     ((eq decoder 'ascii) (ngit-charset-to-utf8 data name))
+     ((eq decoder 'ascii) (nl-charset-to-utf8 data name))
      ((vectorp decoder)
       (let ((map (ngit-convert-encoding--inverse decoder name))
             (ranges (aref decoder 5)) (extra (aref decoder 6))
@@ -174,7 +174,7 @@
 
 (defun ngit-convert-encoding--decode (data name unicode path write)
   (if (null unicode)
-      (unless (consp (ngit-charset--decoder name)) (ngit-charset-to-utf8 data name))
+      (unless (consp (nl-charset-decoder name)) (nl-charset-to-utf8 data name))
     (let* ((width (nth 1 unicode)) (little (nth 2 unicode)) (mode (nth 3 unicode))
            (be (string-prefix-p (ngit-convert-encoding--bytes #xfeff width nil) data))
            (le (string-prefix-p (ngit-convert-encoding--bytes #xfeff width t) data)))

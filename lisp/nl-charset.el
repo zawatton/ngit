@@ -1,8 +1,8 @@
-;;; ngit-charset.el --- Convert mail charsets to UTF-8 -*- lexical-binding: t; -*-
+;;; nl-charset.el --- Convert mail charsets to UTF-8 -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 
-;; The runtime has no tables for charsets other than UTF-8, so ngit brings
+;; The runtime has no tables for charsets other than UTF-8, so this package brings
 ;; its own.  tools/gen-charsets.py reads them out of the C library's iconv,
 ;; the converter git uses: what iconv maps to another character than one may
 ;; expect (Shift_JIS 5C is a yen sign) or refuses is the same here.
@@ -10,30 +10,30 @@
 
 ;;; Code:
 
-(require 'ngit-charset-names)
+(require 'nl-charset-names)
 
-(defvar ngit-charset--cache nil "Charsets looked up before, as (NAME . DECODER).")
+(defvar nl-charset--cache nil "Charsets looked up before, as (NAME . DECODER).")
 
-(defconst ngit-charset--ascii
+(defconst nl-charset--ascii
   '("US-ASCII" "ASCII" "ANSI_X3.4-1968" "ANSI_X3.4-1986" "ISO646-US" "ISO_646.IRV:1991"
     "ISO-IR-6" "US" "IBM367" "CP367" "CSASCII" "ANSI_X3.4")
   "Names of ASCII.")
 
-(defun ngit-charset--table (part name)
+(defun nl-charset--table (part name)
   "The generated table NAME of the file for PART."
-  (let ((feature (intern (format "ngit-charset-%s" part))))
+  (let ((feature (intern (format "nl-charset-%s" part))))
     (require feature)
-    (cdr (assoc name (symbol-value (intern (format "ngit-charset-%s-tables" part)))))))
+    (cdr (assoc name (symbol-value (intern (format "nl-charset-%s-tables" part)))))))
 
-(defun ngit-charset--rows (part table slot)
+(defun nl-charset--rows (part table slot)
   "The rows in SLOT of TABLE and the tables it shares, a vector by lead byte."
   (let ((rows (if (aref table 2)
-                  (ngit-charset--rows part (ngit-charset--table part (aref table 2)) slot)
+                  (nl-charset--rows part (nl-charset--table part (aref table 2)) slot)
                 (make-vector 128 nil))))
     (dolist (row (aref table slot)) (aset rows (- (car row) 128) (cdr row)))
     rows))
 
-(defun ngit-charset--decoder (name)
+(defun nl-charset-decoder (name)
   "The decoder of charset NAME, or nil when it is unknown.
 It is `ascii', (stateful . NAME) or a vector
 \[LOW HIGH LEAST ROWS ROWS3 RANGES EXTRA]: the characters of bytes below
@@ -42,30 +42,30 @@ second byte of ROWS, the rows after a byte 8F, the four byte ranges of
 GB18030 and the codes that stand for two characters."
   (setq name (upcase name))
   (when (string= name "LATIN-1") (setq name "ISO-8859-1"))
-  (let ((known (assoc name ngit-charset--cache)))
+  (let ((known (assoc name nl-charset--cache)))
     (unless known
-      (let* ((entry (seq-find (lambda (one) (member name (cdr one))) ngit-charset-names))
+      (let* ((entry (seq-find (lambda (one) (member name (cdr one))) nl-charset-names))
              (part (car entry)) (real (cadr entry)))
         (setq known
               (cons name
                     (cond
-                     ((member name ngit-charset--ascii) 'ascii)
+                     ((member name nl-charset--ascii) 'ascii)
                      ((null entry) nil)
                      ((eq part 'stateful) (cons 'stateful real))
-                     (t (let ((table (ngit-charset--table part real)) (four (string= real "GB18030")))
+                     (t (let ((table (nl-charset--table part real)) (four (string= real "GB18030")))
                           (vector (aref table 0) (aref table 1) (aref table 3)
-                                  (and (not (eq part 'single)) (ngit-charset--rows part table 4))
-                                  (and (or (aref table 5) (aref table 2)) (ngit-charset--rows part table 5))
+                                  (and (not (eq part 'single)) (nl-charset--rows part table 4))
+                                  (and (or (aref table 5) (aref table 2)) (nl-charset--rows part table 5))
                                   (and four (aref table 6)) (and (not four) (aref table 6))))))))
-        (push known ngit-charset--cache)))
+        (push known nl-charset--cache)))
     (cdr known)))
 
-(defun ngit-charset--in-row (row index)
+(defun nl-charset--in-row (row index)
   "The character at INDEX of ROW, or nil."
   (and row (>= index 0) (< index (length row))
        (let ((char (aref row index))) (and (/= char #xfffd) char))))
 
-(defun ngit-charset--four (text at ranges)
+(defun nl-charset--four (text at ranges)
   "The GB18030 character of the four bytes of TEXT from AT, by RANGES."
   (when (<= (+ at 4) (length text))
     (let ((a (- (aref text at) #x81)) (b (- (aref text (+ at 1)) #x30))
@@ -77,7 +77,7 @@ GB18030 and the codes that stand for two characters."
             (while (and ranges (<= (car (car ranges)) index)) (setq range (pop ranges)))
             (and (cdr range) (+ (cdr range) (- index (car range))))))))))
 
-(defun ngit-charset--decode (text decoder)
+(defun nl-charset--decode (text decoder)
   "The characters of bytes TEXT by DECODER, or nil when TEXT is malformed."
   (let ((low (aref decoder 0)) (high (aref decoder 1)) (least (aref decoder 2))
         (rows (aref decoder 3)) (rows3 (aref decoder 4)) (ranges (aref decoder 5))
@@ -86,15 +86,15 @@ GB18030 and the codes that stand for two characters."
       (let* ((c (aref text i)) (next (if (< (1+ i) n) (aref text (1+ i)) -1)) (char nil) (size 1))
         (cond
          ((< c 128) (setq char (if low (let ((other (assq c low))) (if other (cdr other) c)) c)))
-         ((setq char (ngit-charset--in-row high (- c 128))))
+         ((setq char (nl-charset--in-row high (- c 128))))
          ((and (= c #x8f) rows3 (>= next 128) (aref rows3 (- next 128)))
           (setq size 3
                 char (and (< (+ i 2) n)
-                          (ngit-charset--in-row (aref rows3 (- next 128)) (- (aref text (+ i 2)) least)))))
+                          (nl-charset--in-row (aref rows3 (- next 128)) (- (aref text (+ i 2)) least)))))
          ((and ranges (<= #x30 next #x39))
-          (setq size 4 char (ngit-charset--four text i ranges)))
+          (setq size 4 char (nl-charset--four text i ranges)))
          (rows
-          (setq size 2 char (and (>= next 0) (ngit-charset--in-row (aref rows (- c 128)) (- next least))))
+          (setq size 2 char (and (>= next 0) (nl-charset--in-row (aref rows (- c 128)) (- next least))))
           (unless char
             (let ((pair (assq (+ (* 256 c) next) extra)))
               (when pair
@@ -105,7 +105,7 @@ GB18030 and the codes that stand for two characters."
           (setq i (+ i size)))))
     (and good (or (nreverse out) t))))
 
-(defun ngit-charset--decode-2022 (text name)
+(defun nl-charset--decode-2022 (text name)
   "The characters of TEXT in the ISO 2022 charset NAME, or nil when malformed."
   (let* ((korean (string= name "ISO-2022-KR")) (two (string= name "ISO-2022-JP-2"))
          (i 0) (n (length text)) (out nil) (good t) (set nil) (g2 nil)
@@ -115,8 +115,8 @@ GB18030 and the codes that stand for two characters."
                    (when two '(("(I" . kana) ("$A" . "EUC-CN") ("$(C" . "EUC-KR") ("$(D" . jisx0212)))
                    (when korean '(("$)C" . same)))))
          (double (lambda (name three)
-                   (let ((decoder (ngit-charset--decoder name)))
-                     (ngit-charset--in-row
+                   (let ((decoder (nl-charset-decoder name)))
+                     (nl-charset--in-row
                       (aref (aref decoder (if three 4 3)) (aref text i))
                       (- (logior 128 (aref text (1+ i))) (aref decoder 2)))))))
     (while (and good (< i n))
@@ -136,7 +136,7 @@ GB18030 and the codes that stand for two characters."
                 char (let ((byte (aref text (+ i 2))))
                        ;; Latin 1 takes any byte here, Greek only printable ones.
                        (and g2 (or (< 31 byte 128) (string= g2 "ISO-8859-1"))
-                            (ngit-charset--in-row (aref (ngit-charset--decoder g2) 1) (logand byte 127))))))
+                            (nl-charset--in-row (aref (nl-charset-decoder g2) 1) (logand byte 127))))))
          ;; The C library waits for the rest of a possible escape sequence.
          ((and (= c 27) (if korean (string-prefix-p (substring text i) "\e$)C")
                           (or (>= (+ i 2) n)
@@ -158,10 +158,10 @@ GB18030 and the codes that stand for two characters."
         (setq i (+ i size))))
     (and good (or (nreverse out) t))))
 
-(defun ngit-charset-to-utf8 (text name)
+(defun nl-charset-to-utf8 (text name)
   "Convert bytes TEXT from charset NAME to UTF-8 bytes.
 Return nil when the charset is unknown or TEXT is not valid in it."
-  (let ((decoder (ngit-charset--decoder name)) chars)
+  (let ((decoder (nl-charset-decoder name)) chars)
     (cond
      ((null decoder) nil)
      ((eq decoder 'ascii) (and (not (string-match-p "[^\000-\177]" text)) text))
@@ -169,12 +169,12 @@ Return nil when the charset is unknown or TEXT is not valid in it."
            (not (string-match-p "[^\000-\177]" text)))
       text)
      (t
-      (setq chars (if (consp decoder) (ngit-charset--decode-2022 text (cdr decoder))
-                    (ngit-charset--decode text decoder)))
+      (setq chars (if (consp decoder) (nl-charset--decode-2022 text (cdr decoder))
+                    (nl-charset--decode text decoder)))
       (cond ((null chars) nil)
             ((eq chars t) "")
             (t (encode-coding-string (concat chars) 'utf-8 t)))))))
 
-(provide 'ngit-charset)
+(provide 'nl-charset)
 
-;;; ngit-charset.el ends here
+;;; nl-charset.el ends here

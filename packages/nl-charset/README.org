@@ -1,0 +1,11 @@
+#+title: nl-charset
+
+Convert text from about 100 charsets to UTF-8 without =iconv=, with the results of glibc's =iconv=.
+Runs on NeLisp and GNU Emacs.
+
+- =(nl-charset-to-utf8 BYTES NAME)= returns UTF-8 bytes, or nil when =NAME= is unknown or =BYTES= is not valid in it.
+- Names: ISO-8859, Windows and KOI8 pages, Shift_JIS, EUC-JP, ISO-2022-JP, GB18030, Big5, EUC-KR and others
+  (=nl-charset-names=).
+- =(nl-charset-decoder NAME)= is the table itself, for a caller that builds the reverse conversion.
+
+Only the tables of the charset in question are loaded.  =tools/gen-charsets.py= of ngit writes them.

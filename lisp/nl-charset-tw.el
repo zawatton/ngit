@@ -1,12 +1,12 @@
-;;; ngit-charset-tw.el --- Traditional Chinese charsets -*- coding: utf-8; lexical-binding: t; -*-
+;;; nl-charset-tw.el --- Traditional Chinese charsets -*- coding: utf-8; lexical-binding: t; -*-
 
 ;;; Commentary:
 
-;; Written by tools/gen-charsets.py; do not edit.  See ngit-charset.el.
+;; Written by tools/gen-charsets.py; do not edit.  See nl-charset.el.
 
 ;;; Code:
 
-(defconst ngit-charset-tw-tables
+(defconst nl-charset-tw-tables
  '(
  ("BIG5" . [nil "" nil 64
   ((161 . "　，、。．‧；：？！︰…‥﹐﹑﹒·﹔﹕﹖﹗｜–︱—︳╴︴﹏（）︵︶｛｝︷︸〔〕︹︺【】︻︼《》︽︾〈〉︿﹀「」﹁﹂『』﹃﹄﹙﹚����������������������������������﹛﹜﹝﹞‘’“”〝〞‵′＃＆＊※§〃○●△▲◎☆★◇◆□■▽▼㊣℅¯￣＿ˍ﹉﹊﹍﹎﹋﹌﹟﹠﹡＋－×÷±√＜＞＝≦≧≠∞≒≡﹢﹣﹤﹥﹦～∩∪⊥∠∟⊿㏒㏑∫∮∵∴♀♂⊕⊙↑↓←→↖↗↙↘∥∣／")
@@ -144,6 +144,6 @@
  )
  "Traditional Chinese charsets, by name.")
 
-(provide 'ngit-charset-tw)
+(provide 'nl-charset-tw)
 
-;;; ngit-charset-tw.el ends here
+;;; nl-charset-tw.el ends here

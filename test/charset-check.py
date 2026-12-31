@@ -4,7 +4,7 @@ import os, random, re, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
 gen = __import__('gen-charsets')
 count, rnd, full = int(sys.argv[1]), random.Random(int(sys.argv[2])), 'full' in sys.argv
-top = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lisp', 'ngit-charset-names.el')
+top = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lisp', 'nl-charset-names.el')
 def case(shown, decode, data):
     text = decode(data)
     print(shown, data.hex() or '-', '!' if text is None else text.encode().hex() or '-')

@@ -1,12 +1,12 @@
-;;; ngit-charset-names.el --- Charset names -*- lexical-binding: t; -*-
+;;; nl-charset-names.el --- Charset names -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 
-;; Written by tools/gen-charsets.py; do not edit.  See ngit-charset.el.
+;; Written by tools/gen-charsets.py; do not edit.  See nl-charset.el.
 
 ;;; Code:
 
-(defconst ngit-charset-names
+(defconst nl-charset-names
  '(
  (single "ARMSCII-8" "ARMSCII8")
  (tw "BIG5" "BIG-5" "BIG-FIVE" "BIGFIVE" "CN-BIG5" "CP950")
@@ -129,6 +129,6 @@
  )
  "Lists (PART NAME ALIAS...) of upper case charset names.")
 
-(provide 'ngit-charset-names)
+(provide 'nl-charset-names)
 
-;;; ngit-charset-names.el ends here
+;;; nl-charset-names.el ends here
