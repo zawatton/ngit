@@ -377,9 +377,6 @@ was set, including an unset miss and a single-value write over duplicates."
 (defun ngit-cmd-config-write (repo args)
   "Implement config get/list/set/add/unset and --global."
   (when (equal args '("-h")) (ngit--option-help "config"))
-  (ngit--config-startup repo)
-  (dolist (entry (ngit--config-command-parameters repo))
-    (ngit--config-validate-entry entry nil "config"))
   (let ((file (getenv "GIT_CONFIG")) (selection (and (getenv "GIT_CONFIG") t))
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
         (action nil) (rest nil) (system-selection nil) (show-origin nil) (show-scope nil)
@@ -558,6 +555,9 @@ was set, including an unset miss and a single-value write over duplicates."
       (ngit--die "fatal: --url= cannot be used with --all, --regexp or --value"))
     (when (and value-type (memq action '(get-color get-colorbool)))
       (ngit--die-with 129 "error: --get-color and variable type are incoherent"))
+    (ngit--config-startup repo)
+    (dolist (entry (ngit--config-command-parameters repo))
+      (ngit--config-validate-entry entry nil "config"))
     (pcase action
       ('list
        (when rest (ngit--die-with 129 "error: wrong number of arguments"))
