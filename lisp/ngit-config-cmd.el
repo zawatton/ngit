@@ -171,53 +171,6 @@ was set, including an unset miss and a single-value write over duplicates."
             (ngit-config-cmd--write-file file (apply #'concat (nreverse out)))
             t)))))))
 
-(defun ngit-config-cmd--replace-all-file (file key value comment pattern fixed)
-  "Replace values matching PATTERN for KEY, placing VALUE at section end."
-  (if (not (equal pattern ""))
-      (ngit-config-cmd--set-file file key value nil comment pattern fixed t)
-    (let* ((split (ngit--cfg-split-key key))
-           (base (car split))
-           (marker "__ngit_internal_replace_value_5f8b7d__"))
-      ;; Git appends the replacement for an empty pattern at section end.
-      (ngit-config-cmd--set-file file key marker nil nil pattern fixed t)
-      (let* ((text (and (file-exists-p file)
-                        (decode-coding-string (ngit--read-file file) 'utf-8)))
-             (marker-line (ngit-config-cmd--pair-with-comment (cdr split) marker nil))
-             (marker-pos (and text (string-search marker-line text)))
-             (text (if marker-pos
-                       (concat (substring text 0 marker-pos)
-                               (substring text (+ marker-pos (length marker-line))))
-                     text))
-             (events (and text (ngit--cfg-events text)))
-             (last-section nil) (next-section nil))
-        (when events
-          (dotimes (i (length events))
-            (let ((e (aref events i)))
-              (when (and (eq (aref e 0) 'section) (string= (aref e 3) base))
-                (setq last-section i))))
-          (when last-section
-            (let ((i (1+ last-section)))
-              (while (and (< i (length events)) (not next-section))
-                (when (eq (aref (aref events i) 0) 'section)
-                  (setq next-section i))
-                (setq i (1+ i)))))
-          (when last-section
-            (let* ((pos (if next-section
-                            (aref (aref events next-section) 1)
-                          (length text)))
-                   (pair (ngit-config-cmd--pair-with-comment
-                          (cdr split) value comment)))
-              (ngit-config-cmd--write-file
-               file (concat (substring text 0 pos) pair (substring text pos))))))
-        (unless last-section
-          (ngit-config-cmd--write-file
-           file (concat (or text "")
-                        (if (and text (> (length text) 0)
-                                 (/= (aref text (1- (length text))) ?\n)) "\n" "")
-                        (ngit--cfg-section-header base)
-                        (ngit-config-cmd--pair-with-comment (cdr split) value comment))))
-        t))))
-
 (defun ngit-config-cmd--entries (repo file includes &optional explicit-file required)
   "Read selected FILE or all sources, with the requested INCLUDES policy."
   (ngit--config-load repo includes file (and explicit-file file) required))
@@ -704,8 +657,8 @@ was set, including an unset miss and a single-value write over duplicates."
            ('replace-all
             (unless (memq (length rest) '(2 3))
               (ngit--die-with 129 "error: wrong number of arguments, should be from 2 to 3"))
-            (ngit-config-cmd--replace-all-file
-             file (car rest) (cadr rest) comment (or (caddr rest) set-value-pattern) fixed-value)
+            (ngit-config-cmd--set-file file (car rest) (cadr rest) nil comment
+                                       (or (caddr rest) set-value-pattern) fixed-value t)
             0)
            ('unset
             (unless (memq (length rest) '(1 2))
