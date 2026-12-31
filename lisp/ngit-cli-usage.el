@@ -2509,6 +2509,7 @@
      "    -t, --tool <tool>     use the specified merge resolution program\n"
      "    -y, --no-prompt       do not prompt before launching a merge tool\n"
      "    -g, --gui             use merge.guitool instead of merge.tool\n"
+     "    --tool-help           print a list of available merge tools\n"
      "    -O <orderfile>        control the order in which files are processed\n"
      "\n")
     ("diff --no-index"

@@ -9,6 +9,23 @@ printf '%s\n' "$#"
 printf resolved >"$4"
 EOF
 chmod +x standin
+mkdir tool-bin
+for program in araxis bcompare CodeCompare.exe DeltaWalker diffmerge diffuse ecmerge emacs ExamDiff.com guiffy gvim kdiff3 meld nvim opendiff p4merge smerge tkdiff TortoiseMerge.exe vim code WinMergeU.exe xxdiff; do
+  cat >"tool-bin/$program" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+  chmod +x "tool-bin/$program"
+done
+PATH="$PWD/tool-bin:$PATH"
+export PATH
+"$NGIT" mergetool --tool-help >ngit-help.out 2>ngit-help.err
+ngit_status=$?
+"$GIT" mergetool --tool-help >git-help.out 2>git-help.err
+git_status=$?
+cmp ngit-help.out git-help.out || exit 1
+cmp ngit-help.err git-help.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
 python3 /tmp/reap.py "$GIT" init -q
 python3 /tmp/reap.py "$GIT" config user.name Test
 python3 /tmp/reap.py "$GIT" config user.email test@example.invalid

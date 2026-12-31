@@ -12,11 +12,71 @@
 (require 'ngit-write)
 
 (defconst ngit-mergetool--tools
-  '("araxis" "bc" "bc3" "bc4" "codecompare" "deltawalker" "diffmerge"
-    "diffuse" "ecmerge" "emerge" "examdiff" "guiffy" "gvimdiff" "gvimdiff1"
-    "gvimdiff2" "gvimdiff3" "kdiff3" "meld" "nvimdiff" "nvimdiff1" "nvimdiff2"
-    "nvimdiff3" "opendiff" "p4merge" "smerge" "tkdiff" "tortoisemerge"
-    "vimdiff" "vimdiff1" "vimdiff2" "vimdiff3" "vscode"))
+  '(("araxis" "araxis" "Use Araxis Merge (requires a graphical session)")
+    ("bc" "bcompare" "Use Beyond Compare (requires a graphical session)")
+    ("bc3" "bcompare" "Use Beyond Compare (requires a graphical session)")
+    ("bc4" "bcompare" "Use Beyond Compare (requires a graphical session)")
+    ("codecompare" "CodeCompare.exe" "Use Code Compare (requires a graphical session)")
+    ("deltawalker" "DeltaWalker" "Use DeltaWalker (requires a graphical session)")
+    ("diffmerge" "diffmerge" "Use DiffMerge (requires a graphical session)")
+    ("diffuse" "diffuse" "Use Diffuse (requires a graphical session)")
+    ("ecmerge" "ecmerge" "Use ECMerge (requires a graphical session)")
+    ("emerge" "emacs" "Use Emacs' Emerge")
+    ("examdiff" "ExamDiff.com" "Use ExamDiff Pro (requires a graphical session)")
+    ("guiffy" "guiffy" "Use Guiffy's Diff Tool (requires a graphical session)")
+    ("gvimdiff" "gvim" "Use gVim (requires a graphical session) with a custom layout (see `git help mergetool`'s `BACKEND SPECIFIC HINTS` section)")
+    ("gvimdiff1" "gvim" "Use gVim (requires a graphical session) with a 2 panes layout (LOCAL and REMOTE)")
+    ("gvimdiff2" "gvim" "Use gVim (requires a graphical session) with a 3 panes layout (LOCAL, MERGED and REMOTE)")
+    ("gvimdiff3" "gvim" "Use gVim (requires a graphical session) where only the MERGED file is shown")
+    ("kdiff3" "kdiff3" "Use KDiff3 (requires a graphical session)")
+    ("meld" "meld" "Use Meld (requires a graphical session) with optional `auto merge` (see `git help mergetool`'s `CONFIGURATION` section)")
+    ("nvimdiff" "nvim" "Use Neovim with a custom layout (see `git help mergetool`'s `BACKEND SPECIFIC HINTS` section)")
+    ("nvimdiff1" "nvim" "Use Neovim with a 2 panes layout (LOCAL and REMOTE)")
+    ("nvimdiff2" "nvim" "Use Neovim with a 3 panes layout (LOCAL, MERGED and REMOTE)")
+    ("nvimdiff3" "nvim" "Use Neovim where only the MERGED file is shown")
+    ("opendiff" "opendiff" "Use FileMerge (requires a graphical session)")
+    ("p4merge" "p4merge" "Use HelixCore P4Merge (requires a graphical session)")
+    ("smerge" "smerge" "Use Sublime Merge (requires a graphical session)")
+    ("tkdiff" "tkdiff" "Use TkDiff (requires a graphical session)")
+    ("tortoisemerge" "TortoiseMerge.exe" "Use TortoiseMerge (requires a graphical session)")
+    ("vimdiff" "vim" "Use Vim with a custom layout (see `git help mergetool`'s `BACKEND SPECIFIC HINTS` section)")
+    ("vimdiff1" "vim" "Use Vim with a 2 panes layout (LOCAL and REMOTE)")
+    ("vimdiff2" "vim" "Use Vim with a 3 panes layout (LOCAL, MERGED and REMOTE)")
+    ("vimdiff3" "vim" "Use Vim where only the MERGED file is shown")
+    ("vscode" "code" "Use Visual Studio Code (requires a graphical session)")
+    ("winmerge" "WinMergeU.exe" "Use WinMerge (requires a graphical session)")
+    ("xxdiff" "xxdiff" "Use xxdiff (requires a graphical session)")))
+
+(defun ngit-mergetool--available-p (program)
+  "Whether PROGRAM is executable somewhere in PATH."
+  (let ((path (getenv "PATH")) (found nil))
+    (dolist (directory (split-string (or path "") path-separator))
+      (when (and (not found)
+                 (file-executable-p
+                  (expand-file-name program (if (equal directory "") "." directory))))
+        (setq found t)))
+    found))
+
+(defun ngit-mergetool--tool-help ()
+  "Print the mergetool list and return zero."
+  (princ "'git mergetool --tool=<tool>' may be set to one of the following:\n")
+  (let ((available nil) (missing nil))
+    (dolist (tool ngit-mergetool--tools)
+      (if (and (not (member (car tool) '("codecompare" "tortoisemerge")))
+               (ngit-mergetool--available-p (cadr tool)))
+          (push tool available)
+        (push tool missing)))
+    (when available
+      (dolist (tool (nreverse available))
+        (princ (format "\t\t%-16s %s\n" (car tool) (nth 2 tool))))
+      (princ "\n"))
+    (when missing
+      (princ "The following tools are valid, but not currently available:\n")
+      (dolist (tool (nreverse missing))
+        (princ (format "\t\t%-16s %s\n" (car tool) (nth 2 tool))))
+      (princ "\n")))
+  (princ "Some of the tools listed above only work in a windowed\nenvironment. If run in a terminal-only session, they will fail.\n")
+  0)
 
 (defun ngit-mergetool--unmerged (repo)
   "Return (PATH . STAGES) for every unmerged index group in REPO."
@@ -74,8 +134,10 @@
 (defun ngit-cmd-mergetool (repo args)
   "Handle the configured mergetool command for unmerged paths in ARGS."
   (when (member "-h" args) (ngit--option-help "mergetool"))
-  (let ((tool nil) (gui nil) (no-prompt nil) (paths nil) (order-file nil)
-        (rest args))
+  (if (member "--tool-help" args)
+      (ngit-mergetool--tool-help)
+    (let ((tool nil) (gui nil) (no-prompt nil) (paths nil) (order-file nil)
+          (rest args))
     (while rest
       (let ((arg (pop rest)))
         (cond
@@ -129,7 +191,7 @@
                 (ngit-native-write-stderr
                  (format "merge of %s failed\n" (decode-coding-string (car conflict) 'utf-8)))
                 (setq status (or result 1)))))))
-      status)))
+      status))))
 
 (provide 'ngit-mergetool)
 
