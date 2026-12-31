@@ -134,6 +134,20 @@
         (setq position (car group))))
     (nreverse result)))
 
+(defun ngit-mergetool--order (conflicts file)
+  "Order CONFLICTS using FILE's diff order patterns."
+  (if (not file)
+      conflicts
+    (require 'ngit-diff-plumbing)
+    (let* ((path (expand-file-name file
+                                   (or ngit--invocation-directory default-directory)))
+           (patterns (seq-remove (lambda (line) (string-prefix-p "#" line))
+                                 (split-string (ngit--read-file path) "\n" t)))
+           (ranked (mapcar (lambda (conflict)
+                             (cons (ngit-dp--order-rank (car conflict) patterns) conflict))
+                           conflicts)))
+      (mapcar #'cdr (cl-stable-sort ranked (lambda (a b) (< (car a) (car b))))))))
+
 (defun ngit-mergetool--stage-file (repo path suffix entry files)
   "Materialize ENTRY at PATH with SUFFIX; return the file and updated FILES."
   (if (not entry)
@@ -248,7 +262,9 @@
            (keep-backup (ngit-config-bool repo "mergetool.keepbackup" t))
            (keep-temporaries (ngit-config-bool repo "mergetool.keeptemporaries" nil))
            (prompt (ngit-config-bool repo "mergetool.prompt" t))
-           (conflicts (ngit-mergetool--unmerged repo)) (status 0))
+           (conflicts (ngit-mergetool--order
+                       (ngit-mergetool--unmerged repo) order-file))
+           (status 0))
       (unless (ngit-repo-toplevel repo)
         (ngit--die "fatal: this operation must be run in a work tree"))
       (unless command
