@@ -59,11 +59,15 @@
 (defun ngit-command-list--similar (name)
   "Return Git-like close builtin command suggestions for NAME."
   (let ((best nil) (distance nil))
-    (dolist (command ngit-cli--git-2473-builtins)
+    (dolist (command (sort (cons "p4" (copy-sequence ngit-cli--git-2473-builtins)) (function string<)))
       (let ((d (ngit-command-list--distance name command)))
         (when (or (null distance) (< d distance))
-          (setq best (list command) distance d))))
-    (and (<= distance (max 1 (/ (length name) 2))) best)))
+          (setq best (list command) distance d))
+        (when (and (= d distance) (not (member command best)) (< (length best) 5))
+          (setq best (append best (list command))))))
+    (setq best (sort best (function string<)))
+    (and (<= distance (max 2 (/ (length name) 2)))
+         (if (> (length name) 1) (list (car best)) best))))
 
 (defconst ngit-cli--git-2473-command-categories
   '(("ancillaryinterrogators" . ("annotate" "blame" "bugreport" "count-objects" "diagnose" "difftool" "fsck" "help" "instaweb" "merge-tree" "rerere" "show-branch" "verify-commit" "verify-tag" "version" "whatchanged" "gitweb"))
