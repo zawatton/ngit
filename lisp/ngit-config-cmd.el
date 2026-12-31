@@ -514,6 +514,10 @@ was set, including an unset miss and a single-value write over duplicates."
                                         "unset" "unset-all" "replace-all" "rename-section"
                                         "remove-section")))) 'set)
                    (t (ngit--die-with 129 "error: no action specified")))))
+    (when (and fixed-value (eq action 'list))
+      (ngit--option-error "config list" "--fixed-value"
+                          (concat "error: unknown option " (string 96) "%s" (string 39))
+                          "fixed-value"))
     (when (and fixed-value
                (not set-value-pattern)
                (not (and (memq action '(set add replace-all))
@@ -724,7 +728,11 @@ was set, including an unset miss and a single-value write over duplicates."
            (if enabled 0 1))))
       (_
        (let ((file (or file (ngit-config-cmd--local-file repo))))
-         (when (and fixed-value
+         (when (and fixed-value (eq action 'list))
+      (ngit--option-error "config list" "--fixed-value"
+                          (concat "error: unknown option " (string 96) "%s" (string 39))
+                          "fixed-value"))
+    (when (and fixed-value
                (not set-value-pattern)
                (not (and (memq action '(set add replace-all))
                          (= (length rest) 3))))
