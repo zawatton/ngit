@@ -88,10 +88,16 @@
               (if (string-prefix-p "#" comment) " " " # ")
               (replace-regexp-in-string "\n" "\\n" comment t t) "\n"))))
 
+(defun ngit-config-cmd--preflight-lock (file)
+  "Check the target config path is lockable before filtering its entries."
+  (let ((lock (ngit-config-cmd--lock file)))
+    (ngit-unlock lock)))
+
 (defun ngit-config-cmd--set-file (file key value &optional add comment value-pattern fixed-value replace-all)
   "Set KEY to VALUE in FILE, or unset it when VALUE is nil.
 With ADD, append a value.  Return nil when Git would report that nothing
 was set, including an unset miss and a single-value write over duplicates."
+  (ngit-config-cmd--preflight-lock file)
   (let* ((text (and (file-exists-p file)
                     (decode-coding-string (ngit--read-file file) 'utf-8)))
          (split (ngit--cfg-split-key key))
@@ -229,6 +235,14 @@ was set, including an unset miss and a single-value write over duplicates."
                              (encode-coding-string value 'utf-8))
           (ngit-ere-error (ngit--die-with 6 "error: invalid pattern: %s" pattern))))))
 
+(defun ngit-config-cmd--validate-value-pattern (pattern)
+  "Validate a config value regex before any file operation."
+  (condition-case nil
+      (ngit-ere-compile pattern t)
+    (ngit-ere-error
+     (ngit--die-with 6 "error: invalid pattern: %s" pattern)))
+  pattern)
+
 (defun ngit-config-cmd--valid-color-p (value)
   "Return non-nil when VALUE is a valid config color value."
   (let ((valid t)
@@ -333,9 +347,11 @@ was set, including an unset miss and a single-value write over duplicates."
     count))
 
 (defun ngit-config-cmd--require-section-key (key)
-  "Reject KEY when it does not have the section separator Git requires."
+  "Reject malformed config keys before reading or writing a config file."
   (unless (string-search "." key)
-    (ngit--die-with 2 "error: key does not contain a section: %s" key)))
+    (ngit--die-with 2 "error: key does not contain a section: %s" key))
+  (unless (ngit-config-cmd--key-valid-p key)
+    (ngit--die-with 1 "error: invalid key: %s" key)))
 
 (defun ngit-config-cmd--key-valid-p (key)
   "Whether KEY has a nonempty section and variable without whitespace."
@@ -344,7 +360,7 @@ was set, including an unset miss and a single-value write over duplicates."
       (when (= (aref key i) ?.) (setq dot i))
       (setq i (1- i)))
     (and dot (> dot 0) (< dot (1- (length key)))
-         (not (string-match-p "[[:space:]]" (substring key (1+ dot)))))))
+         (string-match-p "^[A-Za-z0-9-]+$" (substring key (1+ dot))))))
 
 (defun ngit-config-cmd--file-value-match-count (file key pattern fixed)
   (let ((count 0) (key (ngit--config-normalize key)))
@@ -518,10 +534,17 @@ was set, including an unset miss and a single-value write over duplicates."
       (ngit--option-error "config list" "--fixed-value"
                           (concat "error: unknown option " (string 96) "%s" (string 39))
                           "fixed-value"))
+    (when (and (not fixed-value)
+               (or set-value-pattern
+                   (and (memq action '(set add replace-all)) (caddr rest))))
+      (ngit-config-cmd--validate-value-pattern
+       (or set-value-pattern (caddr rest))))
     (when (and fixed-value
                (not set-value-pattern)
-               (not (and (memq action '(set add replace-all))
-                         (= (length rest) 3))))
+               (not (or (and (memq action '(set add replace-all))
+                             (= (length rest) 3))
+                        (and (memq action '(get unset unset-all get-regexp))
+                             (= (length rest) 2)))))
       (ngit--die-with 129
         "error: --fixed-value only applies with 'value-pattern'"))
     (when (and explicit-file
@@ -563,7 +586,7 @@ was set, including an unset miss and a single-value write over duplicates."
          (ngit--die-with 129 "error: wrong number of arguments"))
        (when (and fixed-value (null (cadr rest)))
          (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
-       (let ((value-pattern (cadr rest)))
+       (let ((value-pattern (or (cadr rest) set-value-pattern)))
        (when all (let ((ngit--config-early t)) (ngit--config-load repo t)))
        (let* ((ngit--config-origins (make-hash-table :test 'eq))
               (entries (ngit-config-cmd--entries repo file includes explicit-file))
@@ -732,10 +755,17 @@ was set, including an unset miss and a single-value write over duplicates."
       (ngit--option-error "config list" "--fixed-value"
                           (concat "error: unknown option " (string 96) "%s" (string 39))
                           "fixed-value"))
+    (when (and (not fixed-value)
+               (or set-value-pattern
+                   (and (memq action '(set add replace-all)) (caddr rest))))
+      (ngit-config-cmd--validate-value-pattern
+       (or set-value-pattern (caddr rest))))
     (when (and fixed-value
                (not set-value-pattern)
-               (not (and (memq action '(set add replace-all))
-                         (= (length rest) 3))))
+               (not (or (and (memq action '(set add replace-all))
+                             (= (length rest) 3))
+                        (and (memq action '(get unset unset-all get-regexp))
+                             (= (length rest) 2)))))
       (ngit--die-with 129
         "error: --fixed-value only applies with 'value-pattern'"))
     (when (and explicit-file
@@ -822,12 +852,20 @@ was set, including an unset miss and a single-value write over duplicates."
            ('rename-section
             (unless (= (length rest) 2)
               (ngit--die-with 129 "error: wrong number of arguments"))
+            (when (and (eq action 'rename-section)
+                       (not (string-match-p "^[A-Za-z0-9.-]+$" (cadr rest))))
+              (ngit--die-with 255 "error: invalid section name: %s" (cadr rest)))
+            (ngit-config-cmd--preflight-lock (or file (ngit-config-cmd--local-file repo)))
             (unless (> (ngit-config-rename-section repo (car rest) (cadr rest) nil file) 0)
               (ngit--die "fatal: no such section: %s" (car rest)))
             0)
            ('remove-section
             (unless (= (length rest) 1)
               (ngit--die-with 129 "error: wrong number of arguments"))
+            (when (and (eq action 'rename-section)
+                       (not (string-match-p "^[A-Za-z0-9.-]+$" (cadr rest))))
+              (ngit--die-with 255 "error: invalid section name: %s" (cadr rest)))
+            (ngit-config-cmd--preflight-lock (or file (ngit-config-cmd--local-file repo)))
             (unless (> (ngit-config-rename-section repo (car rest) nil nil file) 0)
               (ngit--die "fatal: no such section: %s" (car rest)))
             0)

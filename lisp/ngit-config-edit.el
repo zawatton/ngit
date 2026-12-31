@@ -372,7 +372,7 @@ NAME (\"branch.x\"), else 0."
   "Rename section OLD (\"branch.x\") to NEW, remove it when NEW is nil, or
 copy it with COPY; return the number of sections matched.
 PATH names another file than the repository's configuration."
-  (when (and new (not (string-match-p "^[A-Za-z0-9-]+$" new)))
+  (when (and new (not (string-match-p "^[A-Za-z0-9.-]+$" new)))
     (ngit--die-with 255 "error: invalid section name: %s" new))
   (let* ((file (or path (ngit--config-file repo)))
          (count 0))
