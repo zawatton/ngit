@@ -80,7 +80,15 @@
           (ngit--config-invalidate))
       (ngit-unlock lock))))
 
-(defun ngit-config-cmd--set-file (file key value &optional add)
+(defun ngit-config-cmd--pair-with-comment (name value comment)
+  "Format a config NAME and VALUE with optional COMMENT text."
+  (let ((pair (ngit--cfg-pair name value)))
+    (if (null comment) pair
+      (concat (substring pair 0 -1)
+              (if (string-prefix-p "#" comment) " " " # ")
+              (replace-regexp-in-string "\n" "\\n" comment t t) "\n"))))
+
+(defun ngit-config-cmd--set-file (file key value &optional add comment)
   "Set KEY to VALUE in FILE, or unset it when VALUE is nil.
 With ADD, append a value.  Return nil when Git would report that nothing
 was set, including an unset miss and a single-value write over duplicates."
@@ -93,7 +101,7 @@ was set, including an unset miss and a single-value write over duplicates."
         (when value
           (ngit-config-cmd--write-file
            file (concat (ngit--cfg-section-header base)
-                        (ngit--cfg-pair (cdr split) value)))
+                        (ngit-config-cmd--pair-with-comment (cdr split) value comment)))
           t)
       (let* ((events (ngit--cfg-events text))
              (nev (length events))
@@ -150,7 +158,7 @@ was set, including an unset miss and a single-value write over duplicates."
               (setq k (1+ k)))
             (when value
               (unless section-seen (push (ngit--cfg-section-header base) out))
-              (push (ngit--cfg-pair (cdr split) value) out))
+              (push (ngit-config-cmd--pair-with-comment (cdr split) value comment) out))
             (when (< copy-begin n) (push (substring text copy-begin) out))
             (ngit-config-cmd--write-file file (apply #'concat (nreverse out)))
             t)))))))
@@ -251,6 +259,7 @@ was set, including an unset miss and a single-value write over duplicates."
          (cond ((equal (downcase (or value "")) "never") "0")
                ((equal (downcase (or value "")) "now") "18446744073709551615")
                (t
+                (require 'ngit-log)
                 (require 'ngit-date)
                 (let ((stamp (and (stringp value) (ngit--parse-approxidate value t))))
                   (if stamp (number-to-string stamp)
@@ -303,7 +312,7 @@ was set, including an unset miss and a single-value write over duplicates."
         (action nil) (rest nil) (show-origin nil) (show-scope nil)
         (show-names nil) (name-only nil) (null-output nil) (fixed-value nil)
         (default-set nil) (default-value nil) (value-type nil) (url nil)
-        (ngit--config-all-origin-lines nil))
+        (ngit--config-all-origin-lines nil) (comment nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
     (when (member (car args) '("get" "list" "set" "add" "unset"))
@@ -356,6 +365,11 @@ was set, including an unset miss and a single-value write over duplicates."
                (setq default-set t default-value (pop args)))
               ((string-prefix-p "--default=" arg)
                (setq default-set t default-value (substring arg 10)))
+              ((string= arg "--comment")
+               (unless args (ngit--option-missing "config" arg))
+               (setq comment (pop args)))
+              ((string-prefix-p "--comment=" arg)
+               (setq comment (substring arg 10)))
               ((member arg '("-z" "--null")) (setq null-output t))
               ((string= arg "--fixed-value") (setq fixed-value t))
               ((string= arg "--get-all") (setq action 'get all t))
@@ -596,11 +610,11 @@ was set, including an unset miss and a single-value write over duplicates."
                                    "       Use a regexp, --add or --replace-all to change %s.\n")
                            (ngit--config-normalize (car rest)) (car rest)))
                   5)
-              (if (ngit-config-cmd--set-file file (car rest) (cadr rest)) 0 5)))
+              (if (ngit-config-cmd--set-file file (car rest) (cadr rest) nil comment) 0 5)))
            ('add
             (unless (= (length rest) 2)
               (ngit--die-with 129 "error: wrong number of arguments"))
-            (ngit-config-cmd--set-file file (car rest) (cadr rest) t)
+            (ngit-config-cmd--set-file file (car rest) (cadr rest) t comment)
             0)
            ('unset
             (unless (= (length rest) 1)
