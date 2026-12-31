@@ -332,6 +332,11 @@ was set, including an unset miss and a single-value write over duplicates."
         (when (string= (car entry) key) (setq count (1+ count)))))
     count))
 
+(defun ngit-config-cmd--require-section-key (key)
+  "Reject KEY when it does not have the section separator Git requires."
+  (unless (string-search "." key)
+    (ngit--die-with 2 "error: key does not contain a section: %s" key)))
+
 (defun ngit-config-cmd--file-value-match-count (file key pattern fixed)
   (let ((count 0) (key (ngit--config-normalize key)))
     (when (file-readable-p file)
@@ -348,6 +353,8 @@ was set, including an unset miss and a single-value write over duplicates."
   "Implement config get/list/set/add/unset and --global."
   (when (equal args '("-h")) (ngit--option-help "config"))
   (ngit--config-startup repo)
+  (dolist (entry (ngit--config-command-parameters repo))
+    (ngit--config-validate-entry entry nil "config"))
   (let ((file (getenv "GIT_CONFIG")) (selection (and (getenv "GIT_CONFIG") t))
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
         (action nil) (rest nil) (show-origin nil) (show-scope nil)
@@ -463,6 +470,9 @@ was set, including an unset miss and a single-value write over duplicates."
     (when (and (consp file) (eq (car file) 'blob)
                (not (memq action '(list get get-all get-regexp get-urlmatch get-color get-colorbool))))
       (ngit--die "fatal: writing config blobs is not supported"))
+    (when (and value-type
+               (not (member value-type '("bool" "int" "bool-or-int" "bool-or-str" "color" "path" "expiry-date"))))
+      (ngit--die "fatal: unrecognized --type argument, %s" value-type))
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
     (when (and show-origin (not (memq action '(list get get-all get-regexp))) )
@@ -470,9 +480,6 @@ was set, including an unset miss and a single-value write over duplicates."
                                   "--get-all, --get-regexp, and --list")))
     (when (and value-type (memq action '(get-color get-colorbool)))
       (ngit--die-with 129 "error: --get-color and variable type are incoherent"))
-    (when (and value-type
-               (not (member value-type '("bool" "int" "bool-or-int" "bool-or-str" "color" "path" "expiry-date"))))
-      (ngit--die-with 129 "error: unrecognized --type argument, %s" value-type))
     (when (and default-set (or (not (eq action 'get)) all))
       (ngit--die-with 129 "error: --default is only applicable to --get"))
     (unless action
@@ -586,9 +593,9 @@ was set, including an unset miss and a single-value write over duplicates."
       ('get-regexp
        (unless (memq (length rest) '(1 2))
          (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
-       (when (and fixed-value (null (cadr rest)))
+       (when (and fixed-value (null (or (cadr rest) set-value-pattern)))
          (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
-       (let ((key-pattern (car rest)) (value-pattern (cadr rest))
+       (let ((key-pattern (car rest)) (value-pattern (or (cadr rest) set-value-pattern))
              (key-re nil) (matched nil))
          (setq key-re
                (condition-case nil (ngit-ere-compile key-pattern t)
@@ -676,6 +683,13 @@ was set, including an unset miss and a single-value write over duplicates."
            ('set
             (unless (memq (length rest) '(2 3))
               (ngit--die-with 129 "error: wrong number of arguments"))
+            (when (and fixed-value (null (or (caddr rest) set-value-pattern)))
+              (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
+            (ngit-config-cmd--require-section-key (car rest))
+            (let ((write-value (if value-type
+                                   (ngit-config-cmd--typed-value
+                                    (cadr rest) (car rest) value-type)
+                                 (cadr rest))))
             (if (> (if set-value-pattern
                        (ngit-config-cmd--file-value-match-count
                         file (car rest) set-value-pattern fixed-value)
@@ -690,23 +704,33 @@ was set, including an unset miss and a single-value write over duplicates."
                                      "       Use a regexp, --add or --replace-all to change %s.\n")
                              (ngit--config-normalize (car rest)) (car rest))))
                   5)
-              (if (ngit-config-cmd--set-file file (car rest) (cadr rest) nil comment
+              (if (ngit-config-cmd--set-file file (car rest) write-value nil comment
                                             (or (caddr rest) set-value-pattern) fixed-value)
-                  0 5)))
+                  0 5))))
            ('add
             (unless (= (length rest) 2)
               (ngit--die-with 129 "error: wrong number of arguments"))
-            (ngit-config-cmd--set-file file (car rest) (cadr rest) t comment)
+            (ngit-config-cmd--require-section-key (car rest))
+            (ngit-config-cmd--set-file
+             file (car rest) (if value-type
+                                 (ngit-config-cmd--typed-value (cadr rest) (car rest) value-type)
+                               (cadr rest)) t comment)
             0)
            ('replace-all
             (unless (memq (length rest) '(2 3))
               (ngit--die-with 129 "error: wrong number of arguments, should be from 2 to 3"))
-            (ngit-config-cmd--set-file file (car rest) (cadr rest) nil comment
+            (ngit-config-cmd--require-section-key (car rest))
+            (ngit-config-cmd--set-file file (car rest)
+                                       (if value-type
+                                           (ngit-config-cmd--typed-value
+                                            (cadr rest) (car rest) value-type)
+                                         (cadr rest)) nil comment
                                        (or (caddr rest) set-value-pattern) fixed-value t)
             0)
            ('unset
             (unless (memq (length rest) '(1 2))
               (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
+            (ngit-config-cmd--require-section-key (car rest))
             (let ((count (if (cadr rest)
                              (ngit-config-cmd--file-value-match-count
                               file (car rest) (cadr rest) fixed-value)
@@ -721,6 +745,7 @@ was set, including an unset miss and a single-value write over duplicates."
            ('unset-all
             (unless (memq (length rest) '(1 2))
               (ngit--die-with 129 "error: wrong number of arguments, should be from 1 to 2"))
+            (ngit-config-cmd--require-section-key (car rest))
             (if (ngit-config-cmd--set-file file (car rest) nil nil nil
                                            (cadr rest) fixed-value)
                 0 5))
