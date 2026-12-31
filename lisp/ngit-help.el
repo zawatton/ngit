@@ -3,9 +3,19 @@
 ;;; Code:
 
 (defconst ngit-help--guides
-  '("core-tutorial" "credentials" "cvs-migration" "diffcore" "everyday"
-    "faq" "glossary" "namespaces" "remote-helpers" "submodules"
-    "tutorial" "tutorial-2" "workflows"))
+  '(("core-tutorial" . "A Git core tutorial for developers")
+    ("credentials" . "Providing usernames and passwords to Git")
+    ("cvs-migration" . "Git for CVS users")
+    ("diffcore" . "Tweaking diff output")
+    ("everyday" . "A useful minimum set of commands for Everyday Git")
+    ("faq" . "Frequently asked questions about using Git")
+    ("glossary" . "A Git Glossary")
+    ("namespaces" . "Git namespaces")
+    ("remote-helpers" . "Helper programs to interact with remote repositories")
+    ("submodules" . "Mounting one repository inside another")
+    ("tutorial" . "A tutorial introduction to Git")
+    ("tutorial-2" . "A tutorial introduction to Git: part two")
+    ("workflows" . "An overview of recommended workflows with Git")))
 
 (declare-function ngit-config-get "ngit-config" (repo key))
 
@@ -28,10 +38,11 @@
    ((member "--help" args) (ngit--option-help "help"))
    ((or (member "-g" args) (member "--guides" args))
     (ngit--emit
-     "Git concept guides (manual pages):\n"
-     (mapconcat (lambda (name) (concat "   " name "\n"))
+     "The Git concept guides are:\n"
+     (mapconcat (lambda (entry)
+                 (format "   %-16s %s\n" (car entry) (cdr entry)))
                 ngit-help--guides "")
-     "Read a guide with: man git<guide>\n")
+     "\n\x27git help -a\x27 and \x27git help -g\x27 list available subcommands and some\nconcept guides. See \x27git help <command>\x27 or \x27git help <concept>\x27\nto read about a specific subcommand or concept.\nSee \x27git help git\x27 for an overview of the system.\n")
     0)
    ((member "--config" args)
     (ngit--emit "Read the installed configuration variable manual with: man git-config\n")
