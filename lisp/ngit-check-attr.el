@@ -73,6 +73,9 @@
                (unless tree (ngit--die "error: '%s' does not resolve to a tree" source))
                (if (= (length tree) ngit-hash-hex) (ngit-unhex tree) tree)))))
       (dolist (p paths)
+        (when (and top
+                   (not (file-in-directory-p (expand-file-name p) top)))
+          (ngit--die "fatal: '%s' is outside repository at '%s'" p (directory-file-name top)))
         (let* ((bp (encode-coding-string p 'utf-8))
                (path (if top (encode-coding-string (file-relative-name (expand-file-name p) top) 'utf-8)
                        bp))

@@ -262,6 +262,12 @@ untracked file, with a warning."
 
 (defun ngit-sparse--check (repo cone args)
   "Die or warn about questionable ARGS, as git's sanity checks do."
+  (when cone
+    (let ((top (ngit-repo-toplevel repo)))
+      (dolist (arg args)
+        (when (and (string-prefix-p "/" arg)
+                   (not (file-in-directory-p (expand-file-name arg) top)))
+          (ngit--die "fatal: '%s' is outside repository at '%s'" arg (directory-file-name top))))))
   (let ((entries (ngit-index-entries repo)))
     (when cone (mapc #'ngit-sparse--check-shape args))
     (dolist (arg args)
