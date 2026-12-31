@@ -492,6 +492,8 @@ was set, including an unset miss and a single-value write over duplicates."
     (when (and (string= (symbol-name action) "get") (car rest)
                (not (ngit-config-cmd--key-valid-p (car rest))))
       (ngit--die-with 1 "error: invalid key: %s" (car rest)))
+    (when (and value-type (memq action '(get-color get-colorbool)))
+      (ngit--die-with 129 "error: --get-color and variable type are incoherent"))
     (when (and name-only (not (memq action '(list get-regexp))))
       (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
     (when (and show-origin (not (memq action '(list get get-all get-regexp))) )
@@ -525,6 +527,10 @@ was set, including an unset miss and a single-value write over duplicates."
                (or (eq action (intern "rename-section"))
                    (eq action (intern "remove-section"))))
       (ngit-config-cmd--write-file file ""))
+    (when (and url (or all (eq action 'get-regexp) set-value-pattern))
+      (ngit--die "fatal: --url= cannot be used with --all, --regexp or --value"))
+    (when (and value-type (memq action '(get-color get-colorbool)))
+      (ngit--die-with 129 "error: --get-color and variable type are incoherent"))
     (pcase action
       ('list
        (when rest (ngit--die-with 129 "error: wrong number of arguments"))
@@ -731,6 +737,10 @@ was set, including an unset miss and a single-value write over duplicates."
                (or (eq action (intern "rename-section"))
                    (eq action (intern "remove-section"))))
       (ngit-config-cmd--write-file file ""))
+    (when (and url (or all (eq action 'get-regexp) set-value-pattern))
+      (ngit--die "fatal: --url= cannot be used with --all, --regexp or --value"))
+    (when (and value-type (memq action '(get-color get-colorbool)))
+      (ngit--die-with 129 "error: --get-color and variable type are incoherent"))
     (pcase action
            ('set
             (unless (memq (length rest) '(2 3))
