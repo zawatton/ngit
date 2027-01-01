@@ -8,4 +8,5 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cache=$(mktemp -d)
 trap 'rm -rf -- "$cache"' EXIT
 NGIT_NATIVE_CODEC_CACHE_DIR=$cache sh "$root/tools/build-native-codecs.sh" checksum inflate deflate
-"${EMACS:-emacs}" --batch -Q -l "$root/tools/make-nl-deflate-code.el" "$root" "$cache"
+"${EMACS:-emacs}" --batch -Q -l "$root/tools/make-nl-code.el" "$root" "$cache" \
+  nl-deflate "" checksum inflate deflate
