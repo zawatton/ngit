@@ -1,0 +1,19 @@
+#+TITLE: nl-xdiff
+
+Line diff of two strings in memory, exactly as git 2.47's default diff, without starting a program.
+Runs on NeLisp and GNU Emacs.  On NeLisp on x86-64 Linux the changed lines are found by machine code
+that NeLisp's compiler made from Lisp; elsewhere, and for very large inputs, by Lisp with the same result.
+
+Inputs are unibyte strings; anything else signals =nl-xdiff-error=.
+
+- =(nl-xdiff-changes OLD NEW &optional OPTIONS)=: list of =(OLD-START OLD-COUNT NEW-START NEW-COUNT)=, lines counted from 0.
+- =(nl-xdiff-unified OLD NEW &optional CONTEXT OPTIONS)=: the hunks as a unibyte string, without file headers;
+  "" when equal.  =CONTEXT= is 3 by default.
+- =(nl-xdiff-stat OLD NEW &optional OPTIONS)=: =(ADDED . DELETED)=, as =git diff --numstat=.
+- =(nl-xdiff-native-p)=: non-nil when the machine code is used.
+
+=OPTIONS= is a plist: =:minimal= (=--minimal=) and =:no-indent-heuristic= (=--no-indent-heuristic=).
+
+Derived from git's xdiff (LibXDiff by Davide Libenzi, LGPL-2.1-or-later).
+
+=nl-xdiff-code.el= is generated: run =tools/make-nl-xdiff-code.sh= of ngit after a change of =lisp/ngit-codec-xdiff-source.el=.

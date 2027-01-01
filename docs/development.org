@@ -935,6 +935,13 @@ holds ngit's kernels as machine code in a Lisp file.  After a change of
 =lisp/ngit-codec-{checksum,inflate,deflate}-source.el= run
 =tools/make-nl-deflate-code.sh=; =test/nl-deflate-random.py NELISP= checks that
 and compares the package with Python's zlib.
+=nl-xdiff= (git's line diff of two strings) is the algorithm of =ngit-xdiff.el=
+without the options: =lisp/nl-xdiff.el= is used by ngit, and the options, the
+trimmed diffs and ngit's kernel cache stay in ngit.  The package carries the
+kernel as machine code; after a change of =lisp/ngit-codec-xdiff-source.el= run
+=tools/make-nl-xdiff-code.sh=.  =test/nl-xdiff-random.py NELISP= checks that and
+compares the package with git.  Both code files come from
+=tools/make-nl-code.el=.
 
 - They must not use an =ngit-*= name.  =sh test/packages.sh PROGRAM= runs their
   tests on NeLisp or Emacs with only the package on the load path.  A runtime
