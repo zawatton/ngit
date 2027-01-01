@@ -1576,12 +1576,16 @@ before status prints anything."
 
 (declare-function ngit-filter--stop-all "ngit-filter" ())
 
+(defvar ngit-at-exit nil
+  "Functions to call once the command has finished.")
+
 (defun ngit-cli--run (args)
   (unwind-protect
       (if (fboundp 'ngit--config-main)
           (ngit--config-main #'ngit-cli--main args)
         (ngit-cli--main args))
-    (when (fboundp 'ngit-filter--stop-all) (ngit-filter--stop-all))))
+    (when (fboundp 'ngit-filter--stop-all) (ngit-filter--stop-all))
+    (while ngit-at-exit (funcall (pop ngit-at-exit)))))
 
 (defun ngit-main (args)
   "Run the git-style command line ARGS; return the exit status."

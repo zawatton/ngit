@@ -468,6 +468,18 @@ SAY reports a message under --verbose."
     (ngit-native-write-stderr (if ok " OK\n" " directory stat info does not change\n"))
     (if ok 0 1)))
 
+(defun ngit-update-index--split (repo index mode)
+  "Apply --split-index or --no-split-index, MODE, and return t."
+  (let ((config (and (ngit-config-get repo "core.splitindex")
+                     (if (ngit-config-bool repo "core.splitindex" nil) 'true 'false))))
+    (when (and (eq mode 'enable) (eq config 'false))
+      (ngit-native-write-stderr "warning: core.splitIndex is set to false; remove or change it, if you really want to enable split index\n"))
+    (when (and (eq mode 'disable) (eq config 'true))
+      (ngit-native-write-stderr "warning: core.splitIndex is set to true; remove or change it, if you really want to disable split index\n")))
+  (ngit-index-put index :split-option mode)
+  (ngit-index-put index :split-new (eq mode 'enable))
+  t)
+
 (defun ngit-update-index-command (repo args)
   "Run update-index options and literal paths in command-line order."
   (let* ((lock (ngit-add--hold-index-lock repo))
@@ -652,7 +664,10 @@ SAY reports a message under --verbose."
               (unless (and (>= version 2) (<= version 4))
                 (ngit--die "fatal: index-version %d not in range: 2..4" version))
               (funcall say "index-version: was %d, set to %d" (aref index 2) version)
-              (unless (= version (aref index 2)) (setq changed t))
+              (unless (= version (aref index 2))
+                (setq changed t)
+                ;; Git stores a converted index whole.
+                (ngit-index-put index :split-option 'disable))
               (aset index 2 version)
               (ngit-index-put index :version t))
             (when split
@@ -689,9 +704,6 @@ SAY reports a message under --verbose."
               (ngit-write-index repo index entries root nil lock))))
       (ngit-unlock lock))
     status))
-
-(defun ngit-update-index--split (_repo _index _mode)
-  nil)
 
 (provide 'ngit-update-index)
 ;;; ngit-update-index.el ends here

@@ -40,6 +40,9 @@ def state(repo):
            run(GIT, repo, "update-index", "--show-index-version")[1]]
     debug = run(GIT, repo, "ls-files", "--stage", "--debug")[1]
     out.append(re.sub(rb"(ctime|mtime|dev|uid).*\n", b"", debug))
+    # Git also lists its in-memory note that an entry came from a shared index.
+    out[-1] = re.sub(rb"flags: ([0-9a-f]+)",
+                     lambda m: b"flags: %x" % (int(m[1], 16) & ~0x8000000), out[-1])
     fsck = run(GIT, repo, "fsck", "--no-dangling")
     out.append(fsck[0:1] + (fsck[2],))
     index = os.path.join(repo, ".git/index")
@@ -219,7 +222,74 @@ def update_cases(fmt):
     t.close()
 
 
-SECTIONS = {"update": update_cases}
+def split_cases(fmt):
+    t = Twins(BASE + " && for i in $(seq 100 140); do echo $i >f$i; done && "
+              f"{GIT} add . && {GIT} commit -qm many", fmt)
+    u = lambda *a, **k: t.check("update-index", *a, **k)
+    c = t.check
+    shared = lambda: [len([n for n in os.listdir(os.path.join(r, ".git"))
+                           if n.startswith("sharedindex.")]) for r in t.repos]
+    u("--split-index")
+    c("status", "--porcelain")
+    t.sh("echo x >>a && echo new >n && rm f100")
+    c("add", "a", "n")
+    c("rm", "-q", "f101")
+    c("ls-files", "--stage")
+    c("status", "--porcelain")
+    c("diff", "--cached", "--stat")
+    u("--remove", "f100")
+    c("commit", "-qm", "c1")
+    # The other program reads what this one wrote.
+    t.sh(f"{GIT} fsck --no-dangling && echo y >>b && {GIT} add b")
+    c("ls-files", "--stage")
+    c("diff", "--cached")
+    c("reset", "-q", "--hard")
+    c("checkout", "-q", "HEAD~1")
+    c("status", "--porcelain")
+    c("checkout", "-q", "-")
+    u("--index-version", "4")
+    c("ls-files", "--stage")
+    u("--index-version", "2")
+    u("--no-split-index")
+    u("--split-index")
+    for percent in ("0", "100"):
+        t.sh(f"{GIT} config splitIndex.maxPercentChange {percent}")
+        t.sh("echo z >>a")
+        c("add", "a")
+        c("status", "--porcelain")
+    t.sh(f"{GIT} config splitIndex.maxPercentChange 200 && echo q >>a")
+    c("add", "a")
+    t.sh(f"{GIT} config --unset splitIndex.maxPercentChange")
+    t.sh(f"{GIT} config splitIndex.sharedIndexExpire now && "
+         f"{GIT} config splitIndex.maxPercentChange 0 && echo e >>a")
+    c("add", "a")
+    global total, failed
+    total += 1
+    if len(set(shared())) != 1:
+        failed += 1
+        print("FAIL shared files after expiry", shared())
+    t.sh(f"{GIT} config core.splitIndex false")
+    u("--split-index")
+    t.sh("echo f >>a")
+    c("add", "a")
+    t.sh(f"{GIT} config core.splitIndex true")
+    u("--no-split-index")
+    t.sh("echo g >>a")
+    c("add", "a")
+    t.sh(f"{GIT} worktree add -q ../w HEAD")
+    t.repos = [os.path.join(os.path.dirname(r), "w") for r in t.repos]
+    t.sh("echo w >>a")
+    for tool, repo in zip((GIT, NGIT), t.repos):
+        run(tool, repo, "add", "a")
+    a, b = (run(GIT, r, "ls-files", "--stage")[1] for r in t.repos)
+    total += 1
+    if a != b:
+        failed += 1
+        print("FAIL linked worktree add")
+    t.close()
+
+
+SECTIONS = {"update": update_cases, "split": split_cases}
 
 for name in sys.argv[2:] or SECTIONS:
     for object_format in ("sha1", "sha256"):

@@ -102,6 +102,11 @@ root) to (ENTRY-COUNT . BIN-OR-NIL)."
   "Record VALUE under KEY in INDEX's rarely used data."
   (aset index 11 (plist-put (aref index 11) key value)))
 
+(defvar ngit-index--merged nil
+  "(BYTES MTIME VERSION SHARED-HEX) while a split index is read.")
+
+(autoload 'ngit-split-read "ngit-split-index")
+
 (defun ngit-read-index (repo)
   "Return REPO's index as [ENTRIES RAW VERSION CACHE-TREE MTIME-S MTIME-NS
 NATIVE-ADDRESS TREE-RANGE RESOLVE-UNDO UNMERGED NATIVE-OWNER EXTRA], or an
@@ -112,18 +117,23 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
   (or (aref repo 6)
       (aset repo 6
             (let ((file (ngit-index-file repo)))
-              (if (not (file-exists-p file))
+              (if (not (or ngit-index--merged (file-exists-p file)))
                   (vector [] "" 2 nil 0 0 nil nil nil nil nil nil)
-                (let* ((size (file-attribute-size (file-attributes file)))
+                (let* ((merged ngit-index--merged)
+                       (size (if merged (length (car merged))
+                               (file-attribute-size (file-attributes file))))
                        ;; The index stays in native memory too: its NUL-padded
                        ;; names serve directly as C paths for fstatat(2).
                        (native (nl-ffi-memory-allocate (max size 1)))
                        (raw nil) (mtime nil) (result nil))
                   (unwind-protect
                    (progn
-                    (setq raw (progn (ngit-native--pread file native 0 size)
+                    (setq raw (progn (if merged
+                                         (ngit-native--write-bytes
+                                          (nl-ffi-memory-address native) (car merged))
+                                       (ngit-native--pread file native 0 size))
                                      (ngit-native-lisp-copy (nl-ffi-memory-address native) size))
-                          mtime (ngit--file-mtime file))
+                          mtime (if merged (nth 1 merged) (ngit--file-mtime file)))
                   (unless (string= (substring raw 0 4) "DIRC")
                     (error "fatal: index file corrupt"))
                   (let* ((version (ngit--be32 raw 4))
@@ -184,6 +194,7 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                          ((string= sig "FSMN")
                           (setq extra (plist-put extra :fsmn (cons (+ pos 8) len))))
                          ((string= sig "sdir") (setq sparse-dirs t))
+                         ((string= sig "link") (setq extra (plist-put extra :link t)))
                          ((<= ?a (aref sig 0) ?z)
                           (ngit-native-write-stderr
                            (format "error: index uses %s extension, which we do not understand\n"
@@ -192,9 +203,18 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                          (t (ngit-native-write-stderr
                              (format "ignoring %s extension\n" sig))))
                         (setq pos (+ pos 8 len))))
-                    (let ((index (vector entries raw version tree (car mtime) (cdr mtime)
+                    (if (plist-get extra :link)
+                        ;; The result owns its own copy of the merged file.
+                        (progn (nl-ffi-memory-release native)
+                               (setq native nil
+                                     result (ngit-split-read repo raw mtime)))
+                    (let ((index (vector entries raw (if merged (nth 2 merged) version)
+                                         tree (car mtime) (cdr mtime)
                                          (nl-ffi-memory-address native) tree undo
-                                         (nreverse unmerged) native extra)))
+                                         (nreverse unmerged) native
+                                         (if merged
+                                             (plist-put extra :split (nth 3 merged))
+                                           extra))))
                       (when sparse-dirs
                         (require 'ngit-sparse)
                         (ngit-sparse-expand repo index))
@@ -207,9 +227,9 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                         (setq ngit-ignore-sparse (cons repo (aref index 0))))
                       (when ngit-index-read-observer
                         (funcall ngit-index-read-observer index))
-                      (setq result index))))
+                      (setq result index)))))
                    (ngit-native-close file)
-                   (unless result (nl-ffi-memory-release native)))))))))
+                   (unless (or result (null native)) (nl-ffi-memory-release native)))))))))
 
 (defvar ngit-merge--restoring-local nil
   "Non-nil while a stash is applied: uncommitted changes are written out

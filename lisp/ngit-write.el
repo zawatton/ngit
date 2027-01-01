@@ -498,6 +498,7 @@ Hash trees covering OMIT-PATHS without storing those objects."
 
 (autoload 'ngit-index-ext-default-version "ngit-index-ext")
 (autoload 'ngit-index-ext-tail "ngit-index-ext")
+(autoload 'ngit-split-output "ngit-split-index")
 
 (defun ngit--entry-bytes (raw e version prev smudge)
   (let* ((name (aref e 0))
@@ -646,8 +647,13 @@ the entry vectors: `puthash' of a vector key costs ~1 ms in NeLisp.)"
               (ngit-config-get repo "core.fsmonitor")
               (ngit-config-get repo "feature.manyfiles"))
       (push (ngit-index-ext-tail repo index entries) parts))
-    (let ((body (apply #'concat (nreverse parts))))
-      (concat body (ngit-native-hash body)))))
+    (let* ((body (apply #'concat (nreverse parts)))
+           (bytes (concat body (ngit-native-hash body))))
+      (if (or (plist-get (ngit-index-extra index) :split)
+              (plist-get (ngit-index-extra index) :split-option)
+              (ngit-config-get repo "core.splitindex"))
+          (ngit-split-output repo (ngit-index-extra index) bytes)
+        bytes))))
 
 (defun ngit-write-index (repo index entries root &optional checked held-lock)
   "Write ENTRIES and ROOT as REPO's index through index.lock."
