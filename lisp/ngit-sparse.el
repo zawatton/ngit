@@ -126,7 +126,7 @@ git's report after a checkout does not look at those files.")
   (let ((file (ngit-sparse-file repo)))
     (and (file-exists-p file)
          (ngit-sparse-compile (ngit-sparse-lines (ngit--read-file file))
-                              (ngit-config-bool repo "core.sparseCheckoutCone" t)))))
+                              (ngit-config-bool repo "core.sparseCheckoutCone" nil)))))
 
 (defun ngit-sparse-in-p (m path)
   "Non-nil when the file PATH belongs in the checkout described by M."

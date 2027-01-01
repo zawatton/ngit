@@ -333,6 +333,7 @@ mtime is not older than the index file, and its content differs."
   (let ((raw (aref index 1)) (pos (aref e 4)) (ts (aref index 4)))
     (and pos (/= ts 0)
          (/= (aref e 2) ngit-mode-gitlink)
+         (not (ngit-index-assume-p index e))
          (<= ts (ngit--be32 raw (+ pos 8)))
          (let ((st (ngit-wt-lstat (aref e 0))))
            (and st (ngit--stat-match-p raw pos st)

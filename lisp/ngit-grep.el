@@ -530,8 +530,15 @@ Files without them can be searched as bytes."
                     (push f files)))
                 (when (and (not (equal prev path)) (not (and cached (> (aref e 3) 0)))
                            (memq (aref e 2) '(#o100644 #o100755))
-                           (funcall path-matches path))
-                  (push (vector nil (and cached (aref e 1)) path nil e) files))
+                           (funcall path-matches path)
+                           ;; Outside the cached search, an entry that is not
+                           ;; checked out is left alone, and an
+                           ;; assume-unchanged one is searched in the index.
+                           (or cached (not (memq 'skip-worktree (aref e 5)))))
+                  (push (vector nil (and (or cached (ngit-index-assume-p index e))
+                                         (aref e 1))
+                                path nil e)
+                        files))
                 (setq prev path))))))
       (when (and opts (not (ngit-grep--fast-options-p opts)))
         (setq hit-any

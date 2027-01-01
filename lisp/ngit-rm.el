@@ -59,7 +59,8 @@
          (if (= mode ngit-mode-gitlink)
              (let ((head (ngit--gitlink-head repo path)))
                (or (null head) (equal head (aref entry 1))))
-           (or (and index (ngit--stat-clean-p index entry st))
+           (or (and index (or (ngit-index-assume-p index entry)
+                              (ngit--stat-clean-p index entry st)))
                (equal (ngit-hash-blob (ngit-wt-content repo path st))
                       (aref entry 1)))))))
 
@@ -152,6 +153,8 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
                                     (not directory))))
                (local-change
                 (and present
+                     (not (ngit-index-assume-p index entry))
+                     (not (memq 'skip-worktree (aref entry 5)))
                      (or (memq 'ita (aref entry 5))
                          (and (= (aref entry 2) ngit-mode-gitlink)
                               (progn (require 'ngit-submodule-move)
@@ -354,9 +357,9 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
             (let ((i 0))
               (dolist (original paths)
                 (cond
-                 ((and (not (aref seen i)) m
+                 ((and (not (aref seen i))
                        (seq-some (lambda (e)
-                                   (and (ngit-sparse-blocked-p m e)
+                                   (and (funcall blocked e)
                                         (ngit-command-path-class
                                          (list (nth i items)) (aref e 0) nil)))
                                  old))

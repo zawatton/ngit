@@ -341,6 +341,7 @@ element is the certified core.filemode boolean; nil reads current config."
          (raw (aref index 1))
          ;; Version 2/3 names are NUL-terminated in place (see ngit-index).
          (native (and (/= (aref index 2) 4) (aref index 6)))
+         (flags-at (+ 40 ngit-hash-raw))
          (out nil) (k 0) (n (length entries)))
     (ngit-wt-setup (ngit-repo-toplevel repo))
     (while (< k n)
@@ -362,7 +363,12 @@ element is the certified core.filemode boolean; nil reads current config."
                 (setq wmode mode))
               (push (ngit-change name ?U 0 nil wmode nil (cdr group) data) out)
               (setq k (1- (car group))))
-          (when (and (not (memq 'skip-worktree (aref e 5))) (ngit-wt--selected-p items e))
+          (when (and (not (memq 'skip-worktree (aref e 5)))
+                     (let ((pos (aref e 4)))
+                       (if pos
+                           (< (aref raw (+ pos flags-at)) 128)
+                         (not (memq 'assume-unchanged (aref e 5)))))
+                     (ngit-wt--selected-p items e))
           (let ((st (if (and native (aref e 4))
                         (let ((pos (aref e 4)))
                           (ngit-wt-lstat-at

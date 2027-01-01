@@ -285,6 +285,14 @@ STAGES is a four-slot vector indexed by stage, with nil for absent sides."
   (logior (if (aref stages 1) 1 0) (if (aref stages 2) 2 0)
           (if (aref stages 3) 4 0)))
 
+(defun ngit-index-assume-p (index entry)
+  "Non-nil when ENTRY of INDEX is marked assume-unchanged.
+Commands that compare with the work tree take such an entry as unchanged."
+  (let ((pos (aref entry 4)))
+    (if pos
+        (>= (aref (aref index 1) (+ pos 40 ngit-hash-raw)) 128)
+      (memq 'assume-unchanged (aref entry 5)))))
+
 (defun ngit-index-stat (index entry)
   "Return the cached stat data of ENTRY as [CTIME MTIME MTIME-NS INO SIZE]."
   (let ((raw (aref index 1)) (pos (aref entry 4))

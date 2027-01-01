@@ -121,7 +121,9 @@ bit of regular index entries."
         (while (and (not inside) (< i (length entries)))
           (let ((e (aref entries i)))
             (when (and e (ngit-command-path-class items (aref e 0) nil))
-              (if (ngit-sparse-blocked-p m e) (setq outside t) (setq inside t))))
+              (if (if m (ngit-sparse-blocked-p m e) (memq 'skip-worktree (aref e 5)))
+                  (setq outside t)
+                (setq inside t))))
           (setq i (1+ i)))
         (when (and outside (not inside)) (push arg out))))))
 
@@ -144,13 +146,19 @@ Return the list of items that matched an entry."
       (let* ((e (aref entries k))
              (name (aref e 0))
              (covering (or all (and (aref wanted k) (ngit--matching-items items name)))))
-        (when (and covering sparse (not all) (ngit-sparse-blocked-p sparse e))
+        (when (and covering (not all)
+                   (if sparse (ngit-sparse-blocked-p sparse e)
+                     (and (not ngit-add--allow-sparse) (memq 'skip-worktree (aref e 5)))))
           (dolist (item covering)
             (unless (member item ngit-add--outside) (push item ngit-add--outside))))
+        ;; An entry outside the checkout still counts as matched.
+        (when (and covering (not all) ngit-add--allow-sparse
+                   (memq 'skip-worktree (aref e 5)))
+          (dolist (item covering)
+            (unless (member item matched) (push item matched))))
         (when (and covering
                    (not (if sparse (ngit-sparse-blocked-p sparse e)
-                          (and (not ngit-add--allow-sparse)
-                               (memq 'skip-worktree (aref e 5))))))
+                          (memq 'skip-worktree (aref e 5)))))
           (when (and (> (aref e 3) 0)
                      (not (and ngit-add--keep-removed (null (ngit-entry-lstat index e)))))
             (let* ((group (ngit-index-group entries k)) (j (1+ k))
@@ -172,6 +180,8 @@ Return the list of items that matched an entry."
              ((and st (null (aref e 5)) (= (aref e 3) 0) filemode
                    (= mode (ngit-wt-mode st)) (ngit--stat-clean-p index e st))
               (puthash (aref e 4) t checked))
+             ;; Assume-unchanged: whatever the work tree holds, keep it.
+             ((and (= (aref e 3) 0) (ngit-index-assume-p index e)))
              ((or (null st)
                   (and (= fmt ngit-s-ifdir) (/= mode ngit-mode-gitlink)))
               (when st (push name ngit-add--directories))
@@ -708,7 +718,7 @@ SPEC, the file of a pathspec, is refused."
                    (mapconcat (lambda (p) (concat (decode-coding-string p 'utf-8) "\n")) ignored "")
                    "hint: Use -f if you really want to add them.\n"
                    "hint: Disable this message with \"git config advice.addIgnoredFile false\"\n")))
-        (when skipping
+        (when (or skipping ngit-add--outside)
           ;; Arguments that match only tracked paths outside the checkout are
           ;; listed, then every untracked path that was left out.
           (let ((only (ngit-add--outside-arguments repo paths result-entries skipping)))

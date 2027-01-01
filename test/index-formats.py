@@ -353,7 +353,31 @@ def sparse_cases(fmt):
     t.close()
 
 
-SECTIONS = {"update": update_cases, "split": split_cases, "sparse": sparse_cases}
+def assume_cases(fmt):
+    """Assume-unchanged and skip-worktree entries without a sparse checkout."""
+    setup = ("for f in a c e s/f; do mkdir -p s; echo $f >$f; done; "
+             f"{GIT} add . && {GIT} commit -qm x && "
+             f"{GIT} update-index --assume-unchanged c s/f && "
+             f"{GIT} update-index --skip-worktree e && "
+             "echo z >>c && echo z >>e && echo z >>s/f")
+    commands = (
+        "add -A", "add -u", "add .", "add c", "add e", "add --sparse e", "add s e",
+        "commit -am m", "status", "status --porcelain", "diff", "diff HEAD",
+        "diff-files", "stash", "stash push c", "rm c", "rm e", "rm --cached e",
+        "rm --sparse e", "rm -r s", "mv c c2", "ls-files -m -t", "ls-files -d -m",
+        "grep z", "grep c", "describe --dirty --always")
+    for command, missing in ([(c, False) for c in commands]
+                             + [(c, True) for c in ("status", "add -A", "diff",
+                                                    "diff-files", "stash")]):
+        t = Twins(setup + (" && rm c" if missing else ""), fmt)
+        label = command + (" (c removed)" if missing else "")
+        t.check(*command.split(), label=label)
+        t.check("ls-files", "-v", "--stage", label=label + ": index")
+        t.close()
+
+
+SECTIONS = {"update": update_cases, "split": split_cases, "sparse": sparse_cases,
+            "assume": assume_cases}
 
 for name in sys.argv[2:] or SECTIONS:
     for object_format in ("sha1", "sha256"):
