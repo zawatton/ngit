@@ -496,6 +496,9 @@ Hash trees covering OMIT-PATHS without storing those objects."
 
 ;;;; Writing the index
 
+(autoload 'ngit-index-ext-default-version "ngit-index-ext")
+(autoload 'ngit-index-ext-tail "ngit-index-ext")
+
 (defun ngit--entry-bytes (raw e version prev smudge)
   (let* ((name (aref e 0))
          (nlen (length name))
@@ -590,8 +593,13 @@ the entry vectors: `puthash' of a vector key costs ~1 ms in NeLisp.)"
                                (let ((flags (aref e 5)))
                                  (or (memq 'ita flags) (memq 'skip-worktree flags))))
                              entries))
-         (version (cond ((= (aref index 2) 4) 4) (extended 3) (t 2)))
-         (reuse (/= version 4))
+         (preferred (if (and (equal raw "")
+                             (not (plist-get (ngit-index-extra index) :version)))
+                        (ngit-index-ext-default-version repo)
+                      (aref index 2)))
+         (version (cond ((= preferred 4) 4) (extended 3) (t 2)))
+         (reuse (and (/= version 4)
+                     (or (equal raw "") (/= (ngit--be32 raw 4) 4))))
          (ts (aref index 4))
          (filemode (ngit-config-bool repo "core.filemode" t))
          (parts (list (concat "DIRC" (ngit--be32-bytes version) (ngit--be32-bytes n))))
@@ -633,6 +641,11 @@ the entry vectors: `puthash' of a vector key costs ~1 ms in NeLisp.)"
     (let ((undo (ngit-index-resolve-undo index entries)))
       (when undo
         (push (concat "REUC" (ngit--be32-bytes (length undo)) undo) parts)))
+    (when (or (ngit-index-extra index)
+              (ngit-config-get repo "core.untrackedcache")
+              (ngit-config-get repo "core.fsmonitor")
+              (ngit-config-get repo "feature.manyfiles"))
+      (push (ngit-index-ext-tail repo index entries) parts))
     (let ((body (apply #'concat (nreverse parts))))
       (concat body (ngit-native-hash body)))))
 

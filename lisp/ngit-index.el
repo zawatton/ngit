@@ -94,9 +94,18 @@ root) to (ENTRY-COUNT . BIN-OR-NIL)."
     (aset index 10 nil)
     (aset index 6 nil)))
 
+(defun ngit-index-extra (index)
+  "Return the property list of INDEX's rarely used data, or nil."
+  (and (> (length index) 11) (aref index 11)))
+
+(defun ngit-index-put (index key value)
+  "Record VALUE under KEY in INDEX's rarely used data."
+  (aset index 11 (plist-put (aref index 11) key value)))
+
 (defun ngit-read-index (repo)
   "Return REPO's index as [ENTRIES RAW VERSION CACHE-TREE MTIME-S MTIME-NS
-NATIVE-ADDRESS TREE-RANGE RESOLVE-UNDO UNMERGED NATIVE-OWNER], or an empty index when
+NATIVE-ADDRESS TREE-RANGE RESOLVE-UNDO UNMERGED NATIVE-OWNER EXTRA], or an
+empty index when
 the file does not exist.  Cached in the repo.  TREE-RANGE is (POS . LEN)
 of the TREE extension data in RAW, or nil.  RESOLVE-UNDO holds raw REUC
 data; UNMERGED lists the original stage 1-3 entries in index order."
@@ -104,7 +113,7 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
       (aset repo 6
             (let ((file (ngit-index-file repo)))
               (if (not (file-exists-p file))
-                  (vector [] "" 2 nil 0 0 nil nil nil nil nil)
+                  (vector [] "" 2 nil 0 0 nil nil nil nil nil nil)
                 (let* ((size (file-attribute-size (file-attributes file)))
                        ;; The index stays in native memory too: its NUL-padded
                        ;; names serve directly as C paths for fstatat(2).
@@ -120,6 +129,7 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                   (let* ((version (ngit--be32 raw 4))
                          (count (ngit--be32 raw 8))
                          (entries (make-vector count nil))
+                         (extra nil)
                          (pos 12) (k 0) (prev "") (tree nil) (undo nil) (unmerged nil)
                          (end (- (length raw) ngit-hash-raw))
                          ;; Entry offsets: 40 bytes of stat data, the
@@ -168,17 +178,23 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                           (setq undo (substring raw (+ pos 8) (+ pos 8 len))))
                         ;; A lower case signature marks an extension that a
                         ;; reader must understand.
-                        (when (<= ?a (aref sig 0) ?z)
-                          (if (string= sig "sdir")
-                              (setq sparse-dirs t)
-                            (ngit-native-write-stderr
-                             (format "error: index uses %s extension, which we do not understand\n"
-                                     sig))
-                            (ngit--die "fatal: index file corrupt")))
+                        (cond
+                         ((member sig '("TREE" "REUC" "EOIE" "IEOT")))
+                         ((string= sig "UNTR") (setq extra (plist-put extra :untr t)))
+                         ((string= sig "FSMN")
+                          (setq extra (plist-put extra :fsmn (cons (+ pos 8) len))))
+                         ((string= sig "sdir") (setq sparse-dirs t))
+                         ((<= ?a (aref sig 0) ?z)
+                          (ngit-native-write-stderr
+                           (format "error: index uses %s extension, which we do not understand\n"
+                                   sig))
+                          (ngit--die "fatal: index file corrupt"))
+                         (t (ngit-native-write-stderr
+                             (format "ignoring %s extension\n" sig))))
                         (setq pos (+ pos 8 len))))
                     (let ((index (vector entries raw version tree (car mtime) (cdr mtime)
                                          (nl-ffi-memory-address native) tree undo
-                                         (nreverse unmerged) native)))
+                                         (nreverse unmerged) native extra)))
                       (when sparse-dirs
                         (require 'ngit-sparse)
                         (ngit-sparse-expand repo index))
