@@ -199,14 +199,15 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 (declare-function ngit-init--repository-format "ngit-init" (dir &optional repo))
 
-(defun ngit--discovery-format (repo format)
-  "Select the object format of REPO, whose config names FORMAT or nil."
-  (if (null format)
+(defun ngit--discovery-format (repo format &optional storage)
+  "Select the object format of REPO, whose config names FORMAT or nil.
+STORAGE is the configured ref storage format or nil."
+  (if (and (null format) (member storage '(nil "files")))
       (ngit-hash-use "sha1")
     (require 'ngit-init)
     (let ((problem (ngit-init--repository-format (ngit-repo-commondir repo) repo)))
       (when problem (ngit--die "fatal: %s" problem)))
-    (ngit-hash-use format)
+    (ngit-hash-use (or format "sha1"))
     (when (and (= ngit-hash-raw 32)
                (not (member ngit-command-name ngit-sha256-commands)))
       (ngit--die "ngit: %s is not supported in a SHA-256 repository"
@@ -232,7 +233,7 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
   "Read core.bare and core.worktree from REPO's repository format."
   (require 'ngit-config)
   (ngit--config-startup repo)
-  (let (version worktree-config bare worktree format)
+  (let (version worktree-config bare worktree format storage)
     (dolist (entry ngit--config-startup-entries)
       (let ((key (car entry)))
         (cond
@@ -240,10 +241,11 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
          ((string= key "core.worktree") (setq worktree (cdr entry)))
          ((string= key "core.repositoryformatversion") (setq version (cdr entry)))
          ((string= key "extensions.objectformat") (setq format (cdr entry)))
+         ((string= key "extensions.refstorage") (setq storage (cdr entry)))
          ((string= key "extensions.worktreeconfig")
           (setq worktree-config (ngit--config-boolean-value
                                  (cdr entry) "extensions.worktreeconfig"))))))
-    (ngit--discovery-format repo format)
+    (ngit--discovery-format repo format storage)
     (cond
      ((or (null version) (< (string-to-number version) 0))
       (setq bare nil worktree nil))
