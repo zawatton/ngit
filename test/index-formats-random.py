@@ -38,9 +38,10 @@ def listed(repo):
     out = run(GIT, repo, ["ls-files", "--stage", "-v", "--debug"])[1]
     # Times, inode data and sizes (racy entries) differ between repositories.
     out = re.sub(rb"(  ctime|  mtime|  dev|  uid).*\n|  size: \d+", b"", out)
-    # Git also shows its note that an entry came from a shared index.
+    # Git also shows its note that an entry came from a shared index, and
+    # keeps the "extended" bit when the extended flags are gone.
     return re.sub(rb"flags: ([0-9a-f]+)",
-                  lambda m: b"flags: %x" % (int(m[1], 16) & ~0x8000000), out)
+                  lambda m: b"flags: %x" % (int(m[1], 16) & ~0x8004000), out)
 
 
 def step(rng, shape):
