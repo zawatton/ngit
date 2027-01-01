@@ -201,7 +201,11 @@ git's report after a checkout does not look at those files.")
             (when (and (or (not dir) (cdr cache)) (ngit-wt-lstat path))
               (unless copy (setq copy (copy-sequence entries)))
               (aset copy i (ngit-sparse-mark-entry index e nil)))))))
-    (when copy (aset index 0 copy))
+    (when copy
+      (aset index 0 copy)
+      ;; Git expands a sparse index for good when such a file is there.
+      (when (> (length index) 11)
+        (ngit-index-put index :expanded t)))
     index))
 
 ;;;; Sparse index
@@ -319,6 +323,14 @@ unmerged paths, or no directory lies wholly outside it."
                 (aset node 1 (cdr d))))
             (ngit-ct-update repo root new)
             (cons new root)))))))
+
+(defun ngit-sparse-expanded-p (repo index dirs)
+  "Non-nil when git would expand INDEX, whose directory entries are DIRS:
+one of them exists in the work tree, or a file of a skipped entry did."
+  (or (plist-get (ngit-index-extra index) :expanded)
+      (progn
+        (ngit-wt-setup (ngit-repo-toplevel repo))
+        (seq-some (lambda (dir) (ngit-wt-lstat (substring dir 0 -1))) dirs))))
 
 ;;;; Updating the index outside the checkout
 

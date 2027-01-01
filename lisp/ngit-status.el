@@ -454,6 +454,8 @@ Bind it only around code that does not change the object store.")
 
 ;;;; Sparse checkout
 
+(declare-function ngit-sparse-expanded-p "ngit-sparse" (repo index dirs))
+
 (defun ngit--status-sparse (repo)
   "Say how much of the index of REPO's sparse checkout is present."
   (let* ((entries (ngit-index-entries repo))
@@ -462,7 +464,13 @@ Bind it only around code that does not change the object store.")
       (dotimes (i total)
         (when (memq 'skip-worktree (aref (aref entries i) 5))
           (setq skipped (1+ skipped))))
-      (ngit--emit (format (if (plist-get (ngit-index-extra (ngit-read-index repo)) :trees)
+      (ngit--emit (format (if (let* ((index (ngit-read-index repo))
+                                   (trees (plist-get (ngit-index-extra index) :trees))
+                                   (dirs nil))
+                              (when trees
+                                (require 'ngit-sparse)
+                                (maphash (lambda (dir _) (push dir dirs)) trees)
+                                (not (ngit-sparse-expanded-p repo index dirs))))
                               "You are in a sparse checkout.\n\n"
                             "You are in a sparse checkout with %d%% of tracked files present.\n\n")
                           (- 100 (/ (* 100 skipped) total)))))))

@@ -105,9 +105,6 @@ root) to (ENTRY-COUNT . BIN-OR-NIL)."
 (defvar ngit-index--merged nil
   "(BYTES MTIME VERSION SHARED-HEX) while a split index is read.")
 
-(defvar ngit-index-keep-sparse nil
-  "Non-nil to keep the directory entries of a sparse index as stored.")
-
 (autoload 'ngit-split-read "ngit-split-index")
 
 (defun ngit-read-index (repo)
@@ -218,11 +215,10 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                                          (if merged
                                              (plist-put extra :split (nth 3 merged))
                                            extra))))
-                      (when (and sparse-dirs (not ngit-index-keep-sparse))
+                      (when sparse-dirs
                         (require 'ngit-sparse)
                         (ngit-sparse-expand repo index))
                       (when (and (ngit-repo-toplevel repo)
-                                 (not (and sparse-dirs ngit-index-keep-sparse))
                                  (ngit-config-bool repo "core.sparseCheckout" nil)
                                  (not (ngit-config-bool
                                        repo "sparse.expectFilesOutsideOfPatterns" nil)))

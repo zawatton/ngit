@@ -310,29 +310,36 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
       (setq out (concat out value)))
     (concat out (substring spec start))))
 
-(defvar ngit-index-keep-sparse) ; ngit-index
-
 (declare-function ngit-sparse-collapse "ngit-sparse" (repo index entries))
+(declare-function ngit-sparse-expanded-p "ngit-sparse" (repo index dirs))
 
-(defun ngit-ls-files--entries (repo)
+(defun ngit-ls-files--entries (repo sparse)
   "Return the index entries to list.
 Under --sparse, an index that may be sparse is collapsed in memory, as git
-does on reading it."
-  (let ((entries (ngit-index-entries repo)))
-    (or (and ngit-index-keep-sparse
-             (ngit-config-bool repo "index.sparse" nil)
-             (not (ngit-config-get repo "core.splitindex"))
-             (not (plist-get (ngit-index-extra (ngit-read-index repo)) :split))
-             (progn (require 'ngit-sparse)
-                    (car (ngit-sparse-collapse repo (ngit-read-index repo) entries))))
-        entries)))
+does on reading it, unless the work tree makes git expand it again."
+  (let* ((entries (ngit-index-entries repo))
+         (short (and sparse
+                     (ngit-config-bool repo "index.sparse" nil)
+                     (not (ngit-config-get repo "core.splitindex"))
+                     (not (plist-get (ngit-index-extra (ngit-read-index repo)) :split))
+                     (progn (require 'ngit-sparse)
+                            (car (ngit-sparse-collapse
+                                  repo (ngit-read-index repo) entries))))))
+    (if (and short
+             (not (ngit-sparse-expanded-p
+                   repo (ngit-read-index repo)
+                   (delq nil (mapcar (lambda (e)
+                                       (and (= (aref e 2) ngit-mode-tree) (aref e 0)))
+                                     (append short nil))))))
+        short
+      entries)))
 
 (defun ngit-cmd-list-files (repo args)
   "Implement ls-files selection and invocation-relative display."
   (let ((stage nil) (unmerged nil) (modified nil) (deleted nil) (others nil)
         (eol nil) (directory nil) (noempty nil) (cached nil) (standard nil) (ignored nil) (full nil) (nul nil) (paths nil)
         (recurse nil) (tags nil) (killed nil) (undo nil) (dedup nil) (debug nil)
-        (abbrev nil) (with-tree nil) (asked-cached nil) (error-unmatch nil) (cmdline nil) (per-directory nil)
+        (abbrev nil) (with-tree nil) (asked-cached nil) (error-unmatch nil) (cmdline nil) (sparse nil) (per-directory nil)
         (global nil) (format-spec nil))
     (when (and (member "--recurse-submodules" args) (member "--error-unmatch" args))
       (ngit--die "fatal: ls-files --recurse-submodules does not support --error-unmatch"))
@@ -350,7 +357,7 @@ does on reading it."
               ((string= arg "-t") (setq tags 'status cached (or cached stage)))
               ((string= arg "-v") (setq tags 'valid cached (or cached stage)))
               ((member arg '("--sparse" "--no-sparse"))
-               (setq ngit-index-keep-sparse (equal arg "--sparse")))
+               (setq sparse (equal arg "--sparse")))
               ((string= arg "--eol") (setq eol t))
               ((string= arg "--no-eol") (setq eol nil))
               ((string= arg "--directory") (setq directory t))
@@ -449,7 +456,7 @@ does on reading it."
                               (if (or (string-prefix-p ":" path)
                                       (equal (getenv "GIT_LITERAL_PATHSPECS") "1"))
                                   path (concat ":()" path))) paths)))
-           (entries (ngit-ls-files--entries repo))
+           (entries (ngit-ls-files--entries repo sparse))
            (index (and tags (ngit-read-index repo)))
            (changes (and modified (ngit-wt-changes repo nil t)))
            (filemode (and modified (ngit-config-bool repo "core.filemode" t)))
