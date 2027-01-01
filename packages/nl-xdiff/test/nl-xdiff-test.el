@@ -35,6 +35,13 @@
    (should (equal (nl-xdiff-unified "a\n" "a\n") ""))
    (should (equal (nl-xdiff-unified "" "") ""))))
 
+;; git keeps 80 bytes of a function name.
+(ert-deftest nl-xdiff-test-long-function-name ()
+  (let ((old (concat (make-string 100 ?f) "\n 1\n 2\n 3\n a\n")))
+    (nl-xdiff-test--both
+     (should (equal (nl-xdiff-unified old (concat old " b\n") 1)
+                    (concat "@@ -5 +5,2 @@ " (make-string 80 ?f) "\n  a\n+ b\n"))))))
+
 (ert-deftest nl-xdiff-test-changes-and-stat ()
   (nl-xdiff-test--both
    (should (equal (nl-xdiff-changes nl-xdiff-test--old nl-xdiff-test--new)
