@@ -180,6 +180,10 @@ git's report after a checkout does not look at those files.")
       (vector (aref entry 0) (aref entry 1) (aref entry 2) (aref entry 3) nil flags
               (if pos (substring (aref index 1) pos (+ pos 40)) (aref entry 6))))))
 
+(defvar ngit-sparse-expanded-here nil
+  "Non-nil once this command expanded a sparse index because a file was there.
+Git keeps the index expanded for the rest of the command.")
+
 (defun ngit-sparse-clear-present (repo index)
   "Drop skip-worktree from INDEX entries whose file exists, as git does."
   (let ((entries (aref index 0)) (copy nil) (cache nil))
@@ -205,7 +209,9 @@ git's report after a checkout does not look at those files.")
       (aset index 0 copy)
       ;; Git expands a sparse index for good when such a file is there.
       (when (> (length index) 11)
-        (ngit-index-put index :expanded t)))
+        (ngit-index-put index :expanded t)
+        (when (plist-get (ngit-index-extra index) :trees)
+          (setq ngit-sparse-expanded-here t))))
     index))
 
 ;;;; Sparse index
@@ -328,6 +334,7 @@ unmerged paths, or no directory lies wholly outside it."
   "Non-nil when git would expand INDEX, whose directory entries are DIRS:
 one of them exists in the work tree, or a file of a skipped entry did."
   (or (plist-get (ngit-index-extra index) :expanded)
+      ngit-sparse-expanded-here
       (progn
         (ngit-wt-setup (ngit-repo-toplevel repo))
         (seq-some (lambda (dir) (ngit-wt-lstat (substring dir 0 -1))) dirs))))

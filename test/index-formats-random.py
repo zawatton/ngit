@@ -45,11 +45,7 @@ def listed(repo):
 
 def step(rng, shape):
     """Return ("edit", path, text-or-None) or ("run", args)."""
-    # In a sparse checkout, work stays inside the cone: files written outside
-    # it reach differences ngit's sparse checkout has with a full index too.
-    inside = ("in/", "a", "b", "n")
-    path = rng.choice([p for p in FILES + NEW
-                       if not shape["sparse"] or p.startswith(inside)])
+    path = rng.choice(FILES + NEW)
     kind = rng.randrange(20)
     if kind < 5:
         return ("edit", path, None if kind == 0 else "v%d\n" % rng.randrange(5))
@@ -67,10 +63,10 @@ def step(rng, shape):
         ["update-index", "--verbose", "--force-remove", "--", path],
         ["update-index", "--force-write-index"], ["read-tree", "HEAD"],
     ]
-    if not shape["sparse"]:
-        choices.append(["checkout", "-q", rng.choice(["main", "side"])])
+    choices.append(["checkout", "-q", rng.choice(["main", "side"])])
     if shape["sparse"]:
-        choices += [["sparse-checkout", "reapply"],
+        choices += [["add", "--", path], ["status"], ["ls-files", "-t"],
+                    ["sparse-checkout", "reapply"],
                     ["sparse-checkout", "set", *rng.choice([["in"], ["in", "p/q"], ["out"]])],
                     ["ls-files", "--sparse", "--stage"]] * 2
     else:

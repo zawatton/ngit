@@ -16,6 +16,8 @@
 
 (autoload 'ngit-sparse-blocked-p "ngit-sparse")
 (autoload 'ngit-sparse-advise "ngit-sparse")
+(declare-function ngit-index-extra "ngit-index" (index))
+(declare-function ngit-sparse-expanded-p "ngit-sparse" (repo index dirs))
 (declare-function ngit-command-path-class "ngit-command-paths")
 (declare-function ngit-command-path-items "ngit-command-paths")
 (require 'ngit-write)
@@ -362,6 +364,25 @@ directory also matches.  ENTRIES are the index entries."
             (setq start (1+ slash)))))
       (unless update (ngit-pathspec-directory-warning repo items t)))))
 
+(defun ngit-add--buried (repo items)
+  "Return the literal ITEMS lying inside a directory a sparse index keeps whole.
+Git does not look inside such a directory to match a path, so they match
+nothing while the directory stays out of the work tree."
+  (let* ((index (ngit-read-index repo))
+         (trees (plist-get (ngit-index-extra index) :trees))
+         (dirs nil))
+    (when trees
+      (require 'ngit-sparse)
+      (maphash (lambda (dir _) (push dir dirs)) trees)
+      (unless (ngit-sparse-expanded-p repo index dirs)
+        (seq-filter (lambda (item)
+                      (and (stringp item)
+                           (seq-some (lambda (dir)
+                                       (and (> (length item) (length dir))
+                                            (string-prefix-p dir item)))
+                                     dirs)))
+                    items)))))
+
 (defun ngit--check-pathspecs (repo items names)
   "Die before any object is written when an item names neither a work
 tree path nor an index entry, as git does.  NAMES maps items to arguments."
@@ -621,6 +642,13 @@ SPEC, the file of a pathspec, is refused."
              (_ (when absent
                   (dolist (item (car absent)) (setq items (delete item items)))))
              (_ (ngit--check-pathspecs repo items names))
+             ;; Only arguments as typed: what a wildcard expanded to is kept.
+             (_ (dolist (item (ngit-add--buried repo items))
+                  (let ((arg (cdr (assoc item names))))
+                    (when (and arg (not (string-match-p "[*?\\[]" arg)))
+                      (unless ignore-missing
+                        (ngit--die "fatal: pathspec '%s' did not match any files" arg))
+                      (setq items (delete item items) paths (remove arg paths))))))
              (errors (and ignore-errors (list nil)))
              (ngit-add--directories nil)
              (matched (if renormalize

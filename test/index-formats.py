@@ -376,8 +376,38 @@ def assume_cases(fmt):
         t.close()
 
 
+def cone_cases(fmt):
+    """Work-tree commands with paths outside the cone of a sparse index."""
+    base = ("for d in in out out/deep other; do mkdir -p $d; echo $d >$d/f; "
+            f"echo 2$d >$d/g; done; echo top >top && {GIT} add . && "
+            f"{GIT} commit -qm x && {GIT} config advice.sparseIndexExpanded false && "
+            f"{GIT} sparse-checkout set --cone --sparse-index in")
+    present = " && mkdir out && echo new >out/f"
+    staged = " && echo n >in/n && " + GIT + " add in/n && echo mod >in/n && " + \
+        GIT + " sparse-checkout set other 2>/dev/null"
+    for setup, command in (
+            ("", "add out/deep"), ("", "add other"), ("", "add -u other/f"),
+            ("", "add --sparse other/f"), ("", "add --ignore-missing -n other/f"),
+            ("", "add in/f other/f"), ("", "add other/*"),
+            (present, "status"), (present, "commit -m m"),
+            (present, "update-index --refresh"), (present, "add -u"),
+            (staged, "reset --hard"), (staged, "checkout -f")):
+        t = Twins(base + setup, fmt)
+        label = command + (" (present)" if setup == present else
+                           " (staged)" if setup else "")
+        t.check(*command.split(), label=label)
+        if setup == present:
+            # What reached the disk shows once the file is gone again.
+            t.sh("rm -rf out")
+        # After the staged removal git writes the emptied directory out in
+        # full where ngit collapses it: compare the entries, not the form.
+        form = [] if setup == staged else ["--sparse"]
+        t.check("ls-files", *form, "-t", "--stage", label=label + ": index")
+        t.close()
+
+
 SECTIONS = {"update": update_cases, "split": split_cases, "sparse": sparse_cases,
-            "assume": assume_cases}
+            "assume": assume_cases, "cone": cone_cases}
 
 for name in sys.argv[2:] or SECTIONS:
     for object_format in ("sha1", "sha256"):

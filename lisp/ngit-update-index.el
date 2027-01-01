@@ -739,7 +739,9 @@ SAY reports a message under --verbose."
                 (funcall say "fsmonitor disabled"))
               (ngit-index-put index :fsmonitor-option fsmonitor)
               (setq changed t))
-            (when (or force changed (not (eq original entries)))
+            (when (or force changed (not (eq original entries))
+                      ;; Reading cleared skip-worktree of a file that is there.
+                      (plist-get (ngit-index-extra index) :expanded))
               (ngit-write-index repo index entries root nil lock))))
       (ngit-unlock lock))
     status))

@@ -362,6 +362,17 @@ FORCE-PATHS identifies paths that a caller's temporary checkout would have chang
           (clrhash ngit--checkout-leading-cache)
           ;; Remove tracked paths first, so file/directory replacements can be
           ;; materialized without removing unrelated untracked siblings.
+          ;; As Git, name a changed file outside the checkout that goes away.
+          (when sparse
+            (dolist (e removed)
+              (let ((path (aref e 0)))
+                (when (and (= (aref e 3) 0) (not (memq 'skip-worktree (aref e 5)))
+                           (not (ngit-sparse-in-p sparse path))
+                           (ngit-wt-lstat path)
+                           (not (ngit--checkout-stat-clean-p repo index e stat-options)))
+                  (ngit-native-write-stderr
+                   (format "error: Path '%s' not uptodate; will not remove from working tree.\n"
+                           path))))))
           (dolist (e removed) (ngit--unlink-entry repo e t))
           (dolist (e withheld) (ngit--unlink-entry repo e t))
           (aset index 0 entries)
