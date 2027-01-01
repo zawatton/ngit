@@ -165,6 +165,22 @@
                (push line out))))
     (nreverse out)))
 
+(defun ngit-rebase-todo--buffer-rest (text lines number rest)
+  "Return TEXT from where REST starts in line NUMBER of LINES.
+LINES are the lines of TEXT without comments; the result keeps them, as git
+quotes the buffer it read."
+  (let ((case-fold-search nil)
+        (line (nth (1- number) lines))
+        (count 0) (from 0) (at nil))
+    (dolist (other (seq-take lines number))
+      (when (equal other line) (setq count (1+ count))))
+    (let ((re (concat "^" (regexp-quote line) "$")))
+      (while (and (> count 0) (setq at (string-match re text from)))
+        (setq count (1- count) from (match-end 0))))
+    (if at
+        (substring text (+ at (- (length line) (length rest))))
+      (concat rest "\n"))))
+
 (defvar ngit-rebase-todo-mute nil)
 
 (defun ngit-rebase-todo-complain (text)
@@ -193,8 +209,12 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
               (if (equal rest "") (push command lines)
                 (setq error (format "error: %s does not accept arguments: '%s'\n" command
                                     ;; git prints the rest of its buffer.
-                                    (mapconcat (lambda (l) (concat l "\n"))
-                                               (cons rest (nthcdr number all)) "")))))
+                                    (if reload
+                                        (ngit-rebase-todo--buffer-rest
+                                         text all number rest)
+                                      ;; A just edited list has no comments.
+                                      (mapconcat (lambda (l) (concat l "\n"))
+                                                 (cons rest (nthcdr number all)) ""))))))
              ((equal rest "")
               (setq error (if (and reload
                                    (string-match-p "\\`\\(?:label\\|l\\)[ \t]+\\'" raw))
@@ -528,7 +548,9 @@ and signal the exit."
          (replace (equal command "fixup"))
          (keep (or (equal command "squash") flag))
          body)
-    (when (and flag (ngit-rebase-value repo "signoff"))
+    ;; After a squash in the chain git adds no sign-off for `fixup -C'.
+    (when (and flag (ngit-rebase-value repo "signoff")
+               (not (seq-some (lambda (l) (string-prefix-p "squash " l)) chain)))
       (require 'ngit-format-patch-mail)
       (setq message (ngit-patch-mail-signoff repo message)))
     (unless previous

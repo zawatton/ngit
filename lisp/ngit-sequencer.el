@@ -1825,15 +1825,6 @@ A signing failure also puts it back after staging the replayed changes."
           (ngit-seq-remove repo "REBASE_HEAD"))
         (let* ((autostash (ngit-rebase-value repo "autostash"))
                (status (ngit-rebase-run repo lines)))
-          ;; Applying the autostash records an AUTO_MERGE of its own.
-          (when (and (equal control "--skip") (eql status 0) (not autostash)
-                     (not (seq-some
-                           (lambda (line)
-                             (and (string-match-p
-                                   "\\`\\(?:pick\\|p\\|reword\\|r\\|edit\\|e\\|squash\\|s\\|fixup\\|f\\|drop\\|d\\) " line)
-                                  (not (string-match-p " # empty\\(?:[ \t].*\\)?\\'" line))))
-                           lines)))
-            (ngit-seq-remove repo "AUTO_MERGE"))
           status))))))
 
 ;;;###autoload
