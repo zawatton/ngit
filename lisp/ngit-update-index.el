@@ -483,6 +483,40 @@ SAY reports a message under --verbose."
   (ngit-index-put index :split-new (eq mode 'enable))
   t)
 
+(defconst ngit-update-index--long
+  ;; The long options in usage order; t marks those with a "no-" form.
+  '(("ignore-submodules" . t) ("add" . t) ("replace" . t) ("remove" . t)
+    ("unmerged" . t) ("refresh") ("really-refresh") ("cacheinfo") ("chmod")
+    ("assume-unchanged") ("no-assume-unchanged") ("skip-worktree")
+    ("no-skip-worktree") ("ignore-skip-worktree-entries" . t) ("info-only" . t)
+    ("force-remove" . t) ("stdin") ("index-info") ("unresolve") ("again")
+    ("ignore-missing" . t) ("verbose" . t) ("clear-resolve-undo")
+    ("index-version" . t) ("show-index-version" . t) ("split-index" . t)
+    ("untracked-cache" . t) ("test-untracked-cache" . t)
+    ("force-untracked-cache" . t) ("force-write-index" . t) ("fsmonitor" . t)
+    ("fsmonitor-valid") ("no-fsmonitor-valid")))
+
+(defun ngit-update-index--expand (arg)
+  "Return the long option ARG with its name spelled out, as git reads it."
+  (let* ((equal (string-search "=" arg))
+         (name (substring arg 2 equal))
+         (rest (if equal (substring arg equal) ""))
+         (names nil))
+    (dolist (option ngit-update-index--long)
+      (push (car option) names)
+      (when (cdr option) (push (concat "no-" (car option)) names)))
+    (if (member name names)
+        arg
+      (let ((found (seq-filter (lambda (full) (string-prefix-p name full))
+                               (nreverse names))))
+        (cond ((null found) arg)
+              ((null (cdr found)) (concat "--" (car found) rest))
+              ;; Git names the last two matches, and adds the usage.
+              (t (ngit--emit ngit-update-index--usage)
+                 (ngit--die-with 129 "error: ambiguous option: %s (could be --%s or --%s)"
+                                 (substring arg 2) (car (last found 2))
+                                 (car (last found)))))))))
+
 (defun ngit-update-index-command (repo args)
   "Run update-index options and literal paths in command-line order."
   (let* ((lock (ngit-add--hold-index-lock repo))
@@ -559,6 +593,8 @@ SAY reports a message under --verbose."
                              nil)))))
           (while args
             (let ((arg (pop args)))
+              (when (and options (string-prefix-p "--" arg) (> (length arg) 2))
+                (setq arg (ngit-update-index--expand arg)))
               (cond
                ((and options (ngit--option-stop-p arg)) (setq options nil))
                ((not (and options (string-prefix-p "-" arg) (not (equal arg "-"))))

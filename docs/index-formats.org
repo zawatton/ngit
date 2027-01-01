@@ -1,0 +1,20 @@
+#+title: Index formats
+
+ngit reads and writes the index in versions 2, 3 and 4, split indexes and
+sparse indexes, and has the options of =git update-index= from Git 2.47.
+
+- Split index: =core.splitIndex=, =--split-index=,
+  =splitIndex.maxPercentChange= and =splitIndex.sharedIndexExpire= work as in
+  Git.  Expired =sharedindex.*= files are removed when the command ends, and
+  the one named by =$GIT_DIR/index= is always kept.
+- Sparse index: with =index.sparse= and a cone-mode sparse checkout, whole
+  directories outside the cone are stored as one entry each.  ngit expands
+  them on reading, so no command works on the short form.
+- The untracked cache is written empty (Git fills it again), and the file
+  system monitor data marks every changed entry as not verified.  ngit starts
+  no monitor.
+- A repository with =extensions.refStorage=reftable= is refused.
+
+Tests: =test/index-formats.py NGIT [update|split|sparse]=,
+=test/index-formats-random.py NGIT [--seeds A,B] [--seconds N]= and
+=test/reftable-refused.sh NGIT=.
