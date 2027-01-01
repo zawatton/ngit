@@ -211,20 +211,114 @@ git's report after a checkout does not look at those files.")
 Every write of the result is a full index; the cache tree, whose counts
 describe the sparse form, is dropped."
   (require 'ngit-changes)
-  (let ((out nil))
+  (let ((out nil)
+        ;; Directory name to (TREE . ENTRIES), for writing it collapsed again.
+        (trees (make-hash-table :test 'equal)))
     (dolist (e (append (aref index 0) nil))
       (if (/= (aref e 2) ngit-mode-tree)
           (push e out)
+       (let ((before out))
         (ngit--flatten-tree
          repo (aref e 1) (aref e 0)
          (lambda (path mode bin)
            (push (vector path bin mode 0 nil (list 'skip-worktree)
                          (concat (make-string 24 0) (ngit--be32-bytes mode)
                                  (make-string 12 0)))
-                 out)))))
+                 out)))
+        (let ((files nil) (at out))
+          (while (not (eq at before))
+            (push (pop at) files))
+          (puthash (aref e 0) (cons (aref e 1) files) trees)))))
+    (ngit-index-put index :trees trees)
     (aset index 0 (vconcat (sort out #'ngit--entry-less)))
     (aset index 3 nil)
     (aset index 7 nil)))
+
+;;;; Writing a sparse index
+
+(declare-function ngit--ct-update "ngit-write"
+                  (repo node entries lo hi base omit-paths))
+(declare-function ngit--ct-sub "ngit-write" (node name create))
+(declare-function ngit-ct-new "ngit-write" ())
+(declare-function ngit-ct-update "ngit-write" (repo root entries &optional omit-paths))
+(declare-function ngit-index-extra "ngit-index" (index))
+
+(defun ngit-sparse--collapsible-p (entries lo hi)
+  (let ((ok t))
+    (while (and ok (< lo hi))
+      (let ((e (aref entries lo)))
+        (setq ok (and (= (aref e 3) 0) (/= (aref e 2) ngit-mode-gitlink)
+                      (memq 'skip-worktree (aref e 5)))
+              lo (1+ lo))))
+    ok))
+
+(defun ngit-sparse--tree (repo index entries lo hi dir)
+  "Return the tree object of directory DIR, whose ENTRIES run from LO to HI."
+  (let* ((trees (plist-get (ngit-index-extra index) :trees))
+         (known (and trees (gethash dir trees)))
+         (files (cdr known))
+         (i lo))
+    (while (and files (< i hi) (eq (car files) (aref entries i)))
+      (setq files (cdr files) i (1+ i)))
+    (if (and known (null files) (= i hi))
+        (car known)
+      (let ((node (ngit-ct-new)))
+        (ngit--ct-update repo node entries lo (length entries) dir nil)
+        (aref node 1)))))
+
+(defun ngit-sparse-collapse (repo index entries)
+  "Return (ENTRIES . CACHE-TREE) of the sparse form of ENTRIES, or nil.
+CACHE-TREE is nil when no directory was collapsed.
+Nil means the index stays full: the checkout is not a cone, there are
+unmerged paths, or no directory lies wholly outside it."
+  (let ((m (and (ngit-config-bool repo "core.sparseCheckout" nil)
+                (ngit-config-bool repo "core.sparseCheckoutCone" nil)
+                (ngit-sparse-load repo)))
+        (n (length entries)) (i 0) (unmerged nil))
+    (while (and (< i n) (not unmerged))
+      (setq unmerged (> (aref (aref entries i) 3) 0) i (1+ i)))
+    (when (and m (aref m 0) (not (aref m 1)) (not unmerged))
+      (let ((out nil) (dirs nil) (seen (make-hash-table :test 'equal)))
+        (setq i 0)
+        (while (< i n)
+          (let* ((e (aref entries i))
+                 (name (aref e 0))
+                 (start 0) (slash nil) (done nil))
+            ;; Find the outermost directory of NAME to collapse.
+            (while (and (not done) (setq slash (ngit--byte-pos name ?/ start)))
+              (let ((dir (substring name 0 (1+ slash))))
+                (unless (gethash dir seen)
+                  (puthash dir t seen)
+                  ;; NAME equal to DIR is a directory entry already.
+                  (unless (or (string= name dir)
+                              (ngit-sparse-in-p m (concat dir "x")))
+                    (let ((end (ngit-index-find entries (concat (substring dir 0 -1) "0"))))
+                      (when (ngit-sparse--collapsible-p entries i end)
+                        (let ((tree (ngit-sparse--tree repo index entries i end dir)))
+                          (push (vector dir tree ngit-mode-tree 0 nil (list 'skip-worktree)
+                                        (concat (make-string 24 0)
+                                                (ngit--be32-bytes ngit-mode-tree)
+                                                (make-string 12 0)))
+                                out)
+                          (push (cons dir tree) dirs)
+                          (setq done t i end)))))))
+              (setq start (1+ slash)))
+            (unless done
+              (push e out)
+              (setq i (1+ i)))))
+        (if (not dirs)
+            ;; Git marks the index sparse even with nothing to collapse.
+            (list entries)
+          (let ((root (ngit-ct-new))
+                (new (vconcat (nreverse out))))
+            (dolist (d dirs)
+              (let ((node root))
+                (dolist (part (split-string (car d) "/" t))
+                  (setq node (ngit--ct-sub node part t)))
+                (aset node 0 1)
+                (aset node 1 (cdr d))))
+            (ngit-ct-update repo root new)
+            (cons new root)))))))
 
 ;;;; Updating the index outside the checkout
 
@@ -380,6 +474,11 @@ nothing changed."
             (let* ((index (progn (aset repo 6 nil) (ngit-read-index repo)))
                    (root (ngit-ct-root index))
                    (entries (ngit-sparse-settle repo index m stat-only merged)))
+              ;; The form of the index may have to change on its own.
+              (unless entries
+                (when (or (plist-get (ngit-index-extra index) :trees)
+                          (ngit-config-bool repo "index.sparse" nil))
+                  (setq entries (aref index 0))))
               (when entries
                 (ngit-commit-lock
                  lock (ngit-index-bytes repo index entries root))

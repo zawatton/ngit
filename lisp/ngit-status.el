@@ -462,7 +462,9 @@ Bind it only around code that does not change the object store.")
       (dotimes (i total)
         (when (memq 'skip-worktree (aref (aref entries i) 5))
           (setq skipped (1+ skipped))))
-      (ngit--emit (format "You are in a sparse checkout with %d%% of tracked files present.\n\n"
+      (ngit--emit (format (if (plist-get (ngit-index-extra (ngit-read-index repo)) :trees)
+                              "You are in a sparse checkout.\n\n"
+                            "You are in a sparse checkout with %d%% of tracked files present.\n\n")
                           (- 100 (/ (* 100 skipped) total)))))))
 
 ;;;; Short and porcelain formats

@@ -310,6 +310,23 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
       (setq out (concat out value)))
     (concat out (substring spec start))))
 
+(defvar ngit-index-keep-sparse) ; ngit-index
+
+(declare-function ngit-sparse-collapse "ngit-sparse" (repo index entries))
+
+(defun ngit-ls-files--entries (repo)
+  "Return the index entries to list.
+Under --sparse, an index that may be sparse is collapsed in memory, as git
+does on reading it."
+  (let ((entries (ngit-index-entries repo)))
+    (or (and ngit-index-keep-sparse
+             (ngit-config-bool repo "index.sparse" nil)
+             (not (ngit-config-get repo "core.splitindex"))
+             (not (plist-get (ngit-index-extra (ngit-read-index repo)) :split))
+             (progn (require 'ngit-sparse)
+                    (car (ngit-sparse-collapse repo (ngit-read-index repo) entries))))
+        entries)))
+
 (defun ngit-cmd-list-files (repo args)
   "Implement ls-files selection and invocation-relative display."
   (let ((stage nil) (unmerged nil) (modified nil) (deleted nil) (others nil)
@@ -332,7 +349,8 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
               ((member arg '("-i" "--ignored")) (setq ignored t))
               ((string= arg "-t") (setq tags 'status cached (or cached stage)))
               ((string= arg "-v") (setq tags 'valid cached (or cached stage)))
-              ((member arg '("--sparse" "--no-sparse")) nil)
+              ((member arg '("--sparse" "--no-sparse"))
+               (setq ngit-index-keep-sparse (equal arg "--sparse")))
               ((string= arg "--eol") (setq eol t))
               ((string= arg "--no-eol") (setq eol nil))
               ((string= arg "--directory") (setq directory t))
@@ -431,7 +449,7 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
                               (if (or (string-prefix-p ":" path)
                                       (equal (getenv "GIT_LITERAL_PATHSPECS") "1"))
                                   path (concat ":()" path))) paths)))
-           (entries (ngit-index-entries repo))
+           (entries (ngit-ls-files--entries repo))
            (index (and tags (ngit-read-index repo)))
            (changes (and modified (ngit-wt-changes repo nil t)))
            (filemode (and modified (ngit-config-bool repo "core.filemode" t)))

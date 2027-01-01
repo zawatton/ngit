@@ -420,7 +420,12 @@ untracked file, with a warning."
        (ngit-sparse--update repo (ngit-sparse-compile '("/*") nil))
        (ngit-sparse--config repo '(("core.sparseCheckout" . "false")
                                    ("core.sparseCheckoutCone" . "false")
-                                   ("index.sparse" . "false")))))
+                                   ("index.sparse" . "false")))
+       ;; Store a sparse index whole again.
+       (aset repo 6 nil)
+       (let ((index (ngit-read-index repo)))
+         (when (plist-get (ngit-index-extra index) :trees)
+           (ngit-write-index repo index (aref index 0) (ngit-ct-root index))))))
   0))
 
 (provide 'ngit-sparse-cmd)

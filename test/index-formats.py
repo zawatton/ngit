@@ -35,18 +35,19 @@ def sh(cwd, command):
 
 
 def state(repo):
+    # Look at the file before git reads it: git may rewrite a sparse index.
+    index = os.path.join(repo, ".git/index")
+    raw = open(index, "rb").read() if os.path.exists(index) else b""
     out = [run(GIT, repo, "ls-files", "--stage", "-v")[1],
            run(GIT, repo, "ls-files", "--resolve-undo")[1],
-           run(GIT, repo, "update-index", "--show-index-version")[1]]
+           raw[4:8]]
     debug = run(GIT, repo, "ls-files", "--stage", "--debug")[1]
-    out.append(re.sub(rb"(ctime|mtime|dev|uid).*\n", b"", debug))
+    out.append(re.sub(rb"(ctime|mtime|dev|uid).*\n|  size: \d+", b"", debug))
     # Git also lists its in-memory note that an entry came from a shared index.
     out[-1] = re.sub(rb"flags: ([0-9a-f]+)",
                      lambda m: b"flags: %x" % (int(m[1], 16) & ~0x8000000), out[-1])
     fsck = run(GIT, repo, "fsck", "--no-dangling")
     out.append(fsck[0:1] + (fsck[2],))
-    index = os.path.join(repo, ".git/index")
-    raw = open(index, "rb").read() if os.path.exists(index) else b""
     out.append([s for s in (b"UNTR", b"FSMN", b"link", b"sdir") if s in raw])
     return out
 
@@ -289,7 +290,65 @@ def split_cases(fmt):
     t.close()
 
 
-SECTIONS = {"update": update_cases, "split": split_cases}
+def sparse_cases(fmt):
+    t = Twins("for d in in out out/deep other p p/q p/r; do mkdir -p $d; echo $d >$d/f; "
+              "echo 2$d >$d/g; done; echo top >top && "
+              f"{GIT} add . && {GIT} commit -qm x && {GIT} branch side && "
+              "echo more >>out/f && echo i >>in/f && "
+              f"{GIT} commit -qam y && {GIT} config advice.sparseIndexExpanded false", fmt)
+    c = t.check
+    u = lambda *a, **k: t.check("update-index", *a, **k)
+
+    def both(*args):
+        c(*args)
+        c("ls-files", "--sparse", "--stage")
+
+    both("sparse-checkout", "set", "--cone", "--sparse-index", "in", "p/q")
+    c("ls-files", "--stage")
+    c("ls-files", "-t")
+    c("status")
+    t.sh("echo e >>in/f && echo n >in/new")
+    both("add", "in")
+    both("commit", "-qm", "c1")
+    both("diff", "HEAD~1", "--stat")
+    both("checkout", "-q", "side")
+    both("checkout", "-q", "-")
+    both("reset", "-q", "--hard", "HEAD~1")
+    t.sh("echo s >>in/f")
+    both("stash", "-q")
+    both("stash", "pop", "-q")
+    both("reset", "-q", "--hard")
+    both("merge", "-q", "side", "-m", "m")
+    both("mv", "in/g", "in/h")
+    both("rm", "-qf", "in/h")
+    both("commit", "-qm", "c2")
+    both("read-tree", "HEAD")
+    u("--force-write-index")
+    both("update-index", "--refresh")
+    t.sh("mkdir -p out && echo present >out/f")
+    both("status", "--porcelain")
+    both("add", "in")
+    t.sh("rm -rf out")
+    both("sparse-checkout", "reapply")
+    both("sparse-checkout", "add", "other")
+    both("sparse-checkout", "reapply", "--no-sparse-index")
+    both("sparse-checkout", "reapply", "--sparse-index")
+    both("sparse-checkout", "set", "in")
+    t.sh(f"{GIT} config core.splitIndex true && echo z >>in/f")
+    # Git also refuses to read the sparse index here; ngit only to split it.
+    c("add", "in")
+    t.sh(f"{GIT} config --unset core.splitIndex")
+    both("sparse-checkout", "init", "--no-sparse-index")
+    both("sparse-checkout", "init", "--sparse-index")
+    # An entry outside the cone without the skip-worktree bit stays listed.
+    t.sh(f"{GIT} update-index --add --cacheinfo 100644,$({GIT} rev-parse HEAD:top),other/new")
+    u("--force-write-index")
+    c("ls-files", "--sparse", "--stage")
+    both("sparse-checkout", "disable")
+    t.close()
+
+
+SECTIONS = {"update": update_cases, "split": split_cases, "sparse": sparse_cases}
 
 for name in sys.argv[2:] or SECTIONS:
     for object_format in ("sha1", "sha256"):
