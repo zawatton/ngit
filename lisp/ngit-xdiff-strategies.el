@@ -4,11 +4,11 @@
 
 (defvar ngit-xdiff-algorithm)
 (defvar ngit-xdiff-anchors)
-(defvar ngit-xdiff--koff)
-(defvar ngit-xdiff--kvdb)
-(defvar ngit-xdiff--kvdf)
-(defvar ngit-xdiff--mxcost)
-(defvar ngit-xdiff--max-cost-min)
+(defvar nl-xdiff--koff)
+(defvar nl-xdiff--kvdb)
+(defvar nl-xdiff--kvdf)
+(defvar nl-xdiff--mxcost)
+(defvar nl-xdiff--max-cost-min)
 (defun ngit-xdiff--strategy-unique-pairs (ha1 ha2 a b c d)
   "Return unique matching pairs in A..B and C..D.
 This follows `fill_hashmap' in xpatience.c."
@@ -152,11 +152,11 @@ This follows `fall_back_to_classic_diff' in xpatience.c."
 This follows `patience_diff' and `histogram_diff' in xpatience.c and
 xhistogram.c."
   (let* ((n1 (length ha1)) (n2 (length ha2)))
-    (setq ngit-xdiff--kvdf (make-vector (+ n1 n2 4) 0)
-          ngit-xdiff--kvdb (make-vector (+ n1 n2 4) 0)
-          ngit-xdiff--koff (1+ n2)
-          ngit-xdiff--mxcost (max (ngit-xdiff--bogosqrt (+ n1 n2))
-                                  ngit-xdiff--max-cost-min))
+    (setq nl-xdiff--kvdf (make-vector (+ n1 n2 4) 0)
+          nl-xdiff--kvdb (make-vector (+ n1 n2 4) 0)
+          nl-xdiff--koff (1+ n2)
+          nl-xdiff--mxcost (max (nl-xdiff--bogosqrt (+ n1 n2))
+                                  nl-xdiff--max-cost-min))
     (let ((stack (list (vector 0 n1 0 n2 nil))) (steps 0))
       (while stack
         (setq steps (1+ steps))
@@ -191,7 +191,7 @@ xhistogram.c."
               (when (or (< left1 b) (< left2 d))
                 (push (vector left1 b left2 d t) segments))
               (setq stack (nconc (nreverse segments) stack))))))
-    (setq ngit-xdiff--kvdf nil ngit-xdiff--kvdb nil))))
+    (setq nl-xdiff--kvdf nil nl-xdiff--kvdb nil))))
 
 (provide 'ngit-xdiff-strategies)
 ;;; ngit-xdiff-strategies.el ends here

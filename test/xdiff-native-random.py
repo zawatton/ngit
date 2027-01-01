@@ -89,7 +89,7 @@ def run(args, repo, env=None):
 
 def calls(env, repo, command):
     env = dict(env, NGIT_PROFILE="1", NGIT_DIFF_PARALLEL="0",
-               NGIT_PROFILE_FNS="ngit-xdiff--unified-kernel "
+               NGIT_PROFILE_FNS="nl-xdiff--unified-kernel "
                "ngit-xdiff--unified-lisp ngit-xdiff--mark-changes "
                "ngit-codec-xdiff-changed-lines")
     out, err = run([NGIT] + command, repo, env)
@@ -135,7 +135,7 @@ def main():
                           want[max(head, 0):].split(b"\n")[0])
         # The kernel is used: no Lisp classification in these commands.
         for command, used, unused in (
-                (["diff"], "ngit-xdiff--unified-kernel", "ngit-xdiff--mark-changes"),
+                (["diff"], "nl-xdiff--unified-kernel", "ngit-xdiff--mark-changes"),
                 (["diff", "--numstat"], "ngit-codec-xdiff-changed-lines",
                  "ngit-xdiff--mark-changes")):
             _, n = calls(env, repo, command)
@@ -168,7 +168,7 @@ def main():
                 got, n = calls(e, repo, command)
                 quiet = run([NGIT] + command, repo, e)
                 if (got != want or quiet != (want, b"")
-                        or n("ngit-xdiff--unified-kernel") != 0):
+                        or n("nl-xdiff--unified-kernel") != 0):
                     failures += 1
                     print("BAD with a %s kernel: %s" % (damage, command))
             if damage == "missing" and any(

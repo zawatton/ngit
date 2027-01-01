@@ -231,7 +231,7 @@ As parse_config_key: NAME may itself contain dots."
 
 (defun ngit-userdiff--trimmed (line start end)
   "LINE from START to END cut to the header size, trailing space removed."
-  (let ((end (min end (+ start ngit-xdiff--func-buf-size))))
+  (let ((end (min end (+ start nl-xdiff--func-buf-size))))
     (while (and (> end start) (ngit-userdiff--isspace-p (aref line (1- end))))
       (setq end (1- end)))
     (substring line start end)))

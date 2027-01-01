@@ -1134,7 +1134,7 @@ when the command fails before committing; return 2."
                             (if (aref change 5) (ngit-hex (aref change 5)) ngit-hash-null)) parts)
             (push (concat (if (= om 0) "---/dev/null" (concat "---a/" path))
                           (if (= nm 0) "+++/dev/null" (concat "+++b/" path))) parts)
-            (let* ((lines nil) (a (ngit-xdiff--split old)) (b (ngit-xdiff--split new))
+            (let* ((lines nil) (a (nl-xdiff--split old)) (b (nl-xdiff--split new))
                    (script (ngit-xdiff--diff-script a b nil)))
               (dolist (line (split-string (if script (ngit-xdiff--emit a b script 3) "") "\n"))
                 (unless (or (string-prefix-p "@@" line) (string-prefix-p "\\ " line))

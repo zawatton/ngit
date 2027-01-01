@@ -222,7 +222,7 @@ first part like a/, tells it."
 
 (defun ngit-patch--parse (data &optional p-value retain-hunks)
   "Parse DATA into patch plists, ignoring mail and diffstat headers."
-  (let* ((lines (ngit-xdiff--split data)) (n (length lines)) (i 0)
+  (let* ((lines (nl-xdiff--split data)) (n (length lines)) (i 0)
          (ngit-patch--p-value (or p-value 1)) (p-known (not (null p-value)))
          (patches nil) (no-newlines 0) current hunk malformed-traditional)
     (while (< i n)
@@ -696,7 +696,7 @@ APPLIED tells whether the patches were applied."
 (defun ngit-patch--apply-one (source patch reverse &optional no-add reject quiet)
   ;; apply.c's `apply_fragments' emits each reject diagnostic before moving
   ;; on to the next hunk.
-  (let* ((lines (ngit-xdiff--split source))
+  (let* ((lines (nl-xdiff--split source))
          (patched (make-vector (length lines) nil))
          (hunks (plist-get patch :hunks)) (failed nil) (offsets nil) (nth 0))
     (dolist (h hunks)

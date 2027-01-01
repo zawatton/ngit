@@ -7,7 +7,7 @@
 (declare-function ngit-native-write-stderr "ngit-native" (string))
 (declare-function ngit-patch--strip-line "ngit-patch" (line))
 (declare-function ngit-patch--unquote "ngit-patch" (text))
-(declare-function ngit-xdiff--split "ngit-xdiff" (s))
+(declare-function nl-xdiff--split "ngit-xdiff" (s))
 
 (defvar ngit-patch--whitespace-rules)
 (defvar ngit-patch--whitespace-tabwidth)
@@ -165,7 +165,7 @@ file show only when the patch is applied."
         (plain (cond (reverse '(?\s ?+)) ((equal ngit-patch--whitespace-mode "fix") '(?-)) (t '(?\s ?-))))
         (default-rules ngit-patch--whitespace-rules)
         (default-tabwidth ngit-patch--whitespace-tabwidth))
-    (dolist (line (append (ngit-xdiff--split data) (list "")))
+    (dolist (line (append (nl-xdiff--split data) (list "")))
       (setq line-no (1+ line-no))
       ;; The lines of a hunk are counted: "--- a/x" can follow at once.
       (cond ((not in-hunk) nil)

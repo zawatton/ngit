@@ -138,7 +138,7 @@
           (setq i (* i 2) n (/ n 4)))
         i))
 
-    ;; Port of `ngit-xdiff--clean-mmatch'; non-zero means discard.
+    ;; Port of `nl-xdiff--clean-mmatch'; non-zero means discard.
     (defun ngitXdiffClean (dis i s e)
       (let ((r 1) (rdis0 0) (rpdis0 1) (rdis1 0) (rpdis1 1) (stop 0) (v 0)
             (result 0))
@@ -165,7 +165,7 @@
                     (if (< (* rpdis1 4) (+ rpdis1 rdis1)) (setq result 1))))))
         result))
 
-    ;; Port of one half of `ngit-xdiff--cleanup' and `--discard'.  CTX 48
+    ;; Port of one half of `nl-xdiff--cleanup' and `--discard'.  CTX 48
     ;; is the record count of this side and CTX 56 the offset of the other
     ;; side's count in a class.  Return the number of records kept.
     (defun ngitXdiffCleanup (ha dis rchg rindex rha ctx)
@@ -197,7 +197,7 @@
           (setq i (+ i 1)))
         nreff))
 
-    ;; Port of `ngit-xdiff--split-point'.  C holds ha1, ha2, kvdf, kvdb
+    ;; Port of `nl-xdiff--split-point'.  C holds ha1, ha2, kvdf, kvdb
     ;; (the two already biased by koff), mxcost, then receives i1, i2,
     ;; min-lo and min-hi.
     (defun ngitXdiffSplit (c off1 lim1 off2 lim2 need-min)
@@ -353,7 +353,7 @@
         (ptr-write-u64 c 64 hi)
         0))
 
-    ;; Port of `ngit-xdiff--recs-cmp' with an explicit stack of boxes of
+    ;; Port of `nl-xdiff--recs-cmp' with an explicit stack of boxes of
     ;; five words.  C as in ngitXdiffSplit, plus rindex1, rindex2, rchg1,
     ;; rchg2 at 72 to 96, the stack at 104 and its capacity at 112.
     (defun ngitXdiffCompare (c n1 n2 need-min)

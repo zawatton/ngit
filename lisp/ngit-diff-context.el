@@ -23,7 +23,7 @@ When FUNCTION-CONTEXT is non-nil, include the preceding function header.
 This is the xdl_get_hunk/xdl_emit_diff path in xemit.c.  The regular
 `ngit-xdiff-unified' path stays specialized for the common default case."
   (when (and (eql context 0) (not function-context))
-    (let ((cut (ngit-xdiff--trim-common-tail old new)))
+    (let ((cut (nl-xdiff--trim-common-tail old new)))
       (setq old (car cut) new (cdr cut))))
   (let* ((recs1 (ngit-xdiff--split-shared old))
          (recs2 (ngit-xdiff--split-shared new))
@@ -131,8 +131,8 @@ This is the xdl_get_hunk/xdl_emit_diff path in xemit.c.  The regular
             (when found (setq func found))
             (setq funclineprev (1- start1)))
           (push (format "@@ -%s +%s @@%s\n"
-                        (ngit-xdiff--hunk-range (1+ start1) (- end1 start1))
-                        (ngit-xdiff--hunk-range (1+ start2) (- end2 start2))
+                        (nl-xdiff--hunk-range (1+ start1) (- end1 start1))
+                        (nl-xdiff--hunk-range (1+ start2) (- end2 start2))
                         (if (and func (> (length func) 0)) (concat " " func) "")) out)
           ;; Stop at this hunk's last change: the next group's changes are
           ;; outside [start, end), and walking into them never advanced.

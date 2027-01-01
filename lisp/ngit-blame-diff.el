@@ -108,7 +108,7 @@ side of a split.")
         (aset raws n (or (gethash rec records) (ngit-blame-diff--intern state rec)))
         (setq i next n (1+ n))
         (when (or (= n ngit-blame-diff--chunk) (= i end))
-          (push (ngit-blame-diff--chunk-of state (- i from) n (ngit-xdiff--subvec raws 0 n))
+          (push (ngit-blame-diff--chunk-of state (- i from) n (nl-xdiff--subvec raws 0 n))
                 chunks)
           (setq from i n 0))))
     (nreverse chunks)))
@@ -207,7 +207,7 @@ The files are equal before P, and OLD from QA equals NEW from QB."
     (while (and chunks (<= (+ at (aref (car chunks) 0)) pos))
       (setq at (+ at (aref (car chunks) 0)) lines (+ lines (aref (car chunks) 1))
             chunks (cdr chunks)))
-    (+ lines (ngit-xdiff--count-lines s at pos))))
+    (+ lines (nl-xdiff--count-lines s at pos))))
 
 ;;;; Record counts of the whole file
 
@@ -253,11 +253,11 @@ The files are equal before P, and OLD from QA equals NEW from QB."
     tables))
 
 (defun ngit-blame-diff--discard (state keys dstart dend counts other from to total tables rchg)
-  "Do `ngit-xdiff--cleanup' for the middle of KEYS from DSTART to DEND.
+  "Do `nl-xdiff--cleanup' for the middle of KEYS from DSTART to DEND.
 COUNTS counts the other whole file, TABLES its cut tail, so that their
 difference counts it as shortened.  Its middle is OTHER from FROM below TO.
 TOTAL is the record count of the shortened file of KEYS."
-  (let ((mlim (ngit-xdiff--mlim total))
+  (let ((mlim (nl-xdiff--mlim total))
         (dis (make-vector (1+ (length keys)) 0))
         (i dstart) c nm)
     (if (not tables)
@@ -291,7 +291,7 @@ TOTAL is the record count of the shortened file of KEYS."
               (aset kept c nm)))
           (aset dis i (cond ((= nm 0) 0) ((>= nm mlim) 2) (t 1)))
           (setq i (1+ i)))))
-    (ngit-xdiff--discard keys dis dstart dend rchg)))
+    (nl-xdiff--discard keys dis dstart dend rchg)))
 
 ;;;; The diff of one window
 
@@ -311,7 +311,8 @@ STATE hold the two whole files."
                state keys1 at (1- end1) (aref state 8) keys2 at end2 n1 tables rchg1))
           (r2 (ngit-blame-diff--discard
                state keys2 at (1- end2) (aref state 10) keys1 at end1 n2 tables rchg2)))
-      (ngit-xdiff--do-diff r1 r2 rchg1 rchg2))))
+      (nl-xdiff--do-diff r1 r2 rchg1 rchg2
+                         (eq ngit-xdiff-algorithm 'minimal)))))
 
 (defun ngit-blame-diff--reached-edge-p (reach len head tail)
   "Whether REACH came near a cut edge of a window of LEN records.
@@ -338,7 +339,7 @@ files.  The head and tail are first widened by records with equal keys."
          (reach1 (cons w1 0)) (reach2 (cons w2 0))
          (at (- p lo)) (end1 (- qa lo)) (end2 (- qb lo))
          head tail
-         (ngit-xdiff--record-strings (aref state 3)))
+         (nl-xdiff--record-strings (aref state 3)))
     ;; As xdl_trim_ends, head first.
     (while (and (< at end1) (< at end2) (eq (aref ha1 at) (aref ha2 at)))
       (setq at (1+ at)))
@@ -348,30 +349,30 @@ files.  The head and tail are first widened by records with equal keys."
     (setq head (> lo 0) tail (> rest width))
     (ngit-blame-diff--mark-middle state ha1 ha2 at end1 end2 s1 s2 tables
                                   rchg1 rchg2)
-    (let ((ngit-xdiff--compact-reach reach1))
-      (ngit-xdiff--change-compact xdf1 xdf2 t))
-    (let ((ngit-xdiff--compact-reach reach2))
-      (ngit-xdiff--change-compact xdf2 xdf1 t))
+    (let ((nl-xdiff--compact-reach reach1))
+      (nl-xdiff--change-compact xdf1 xdf2 t))
+    (let ((nl-xdiff--compact-reach reach2))
+      (nl-xdiff--change-compact xdf2 xdf1 t))
     (if (or (ngit-blame-diff--reached-edge-p reach1 w1 head tail)
             (ngit-blame-diff--reached-edge-p reach2 w2 head tail))
         'wider
       (mapcar (lambda (e)
                 (vector (+ (aref e 0) lo) (+ (aref e 1) lo) (aref e 2) (aref e 3)))
-              (ngit-xdiff--build-script rchg1 w1 rchg2 w2)))))
+              (nl-xdiff--build-script rchg1 w1 rchg2 w2)))))
 
 (defun ngit-blame-diff (state oldbin old newbin new)
   "Return the edit script between blobs OLDBIN and NEWBIN of bytes OLD and NEW."
   (let* ((small (min (length old) (length new)))
          (tail (ngit-xdiff--common-tail old new (length old) (length new) small))
-         (cut (ngit-xdiff--tail-cut old tail))
+         (cut (nl-xdiff--tail-cut old tail))
          (ea (- (length old) cut)) (eb (- (length new) cut)))
     (if (or ngit-xdiff-algorithm ngit-xdiff--whitespace-options ngit-xdiff-ignore-regexes)
         (let ((ngit-xdiff--whitespace-options
                (if (aref state 2)
                    (cons 'ignore-all-space ngit-xdiff--whitespace-options)
                  ngit-xdiff--whitespace-options)))
-          (ngit-xdiff--diff-script (ngit-xdiff--split (substring old 0 ea))
-                                   (ngit-xdiff--split (substring new 0 eb)) t))
+          (ngit-xdiff--diff-script (nl-xdiff--split (substring old 0 ea))
+                                   (nl-xdiff--split (substring new 0 eb)) t))
       (ngit-blame-diff--fast state oldbin old newbin new ea eb (- tail cut)))))
 
 (defun ngit-blame-diff--fast (state oldbin old newbin new ea eb tail)

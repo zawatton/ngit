@@ -53,7 +53,7 @@
 
 (defun ngit-blame--lines (data)
   "Split DATA into records, retaining newlines."
-  (ngit-xdiff--split data))
+  (nl-xdiff--split data))
 
 (defvar ngit-blame--convert nil
   "Whether diff.<driver>.textconv and ngit's own conversions apply.")
